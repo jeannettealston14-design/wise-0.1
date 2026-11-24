@@ -9,8 +9,6 @@ from __future__ import annotations
 
 import ast
 import io
-import json
-import math
 import sys
 import unittest
 import zipfile
@@ -24,7 +22,6 @@ sys.path.insert(0, str(BACKEND_DIR))
 sys.path.insert(0, str(SCRIPTS_DIR))
 
 from app.assessment.engine import (
-    compute_question_fingerprint,
     generate_grounded_items_from_blocks,
     grade_answer,
 )
@@ -68,8 +65,6 @@ from app.tutor.pedagogy import build_system_prompt, classify_socratic_turn, want
 from app.verifier.critic import (
     HONEST_FALLBACK_MESSAGE,
     EvidenceCandidate,
-    detect_prompt_injection,
-    sanitize_untrusted_source_text,
     verify_and_ground_response,
 )
 from app.vision_ocr.ocr_engine import evaluate_ocr_confidence

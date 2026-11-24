@@ -27,6 +27,10 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+      - name: Install system tools (psql, ffmpeg, tesseract)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends postgresql-client ffmpeg tesseract-ocr tesseract-ocr-fra
       - name: Install backend dependencies
         run: |
           pip install --upgrade pip
@@ -37,14 +41,18 @@ jobs:
         env:
           DATABASE_MIGRATOR_URL: postgresql://postgres:postgres@localhost:5432/agent_pedagogique
         run: bash scripts/migrate.sh
-      - name: Run backend, RLS & AI corpus tests
+      - name: Run SQL/RLS static verifier + full PostgreSQL 16, RLS, E2E & Multimodal tests
         env:
+          PYTHONPATH: backend
+          RUN_POSTGRES_TESTS: "1"
           DATABASE_URL: postgresql://app_runtime:change_me_runtime@localhost:5432/agent_pedagogique
           DATABASE_WORKER_URL: postgresql://app_worker:change_me_worker@localhost:5432/agent_pedagogique
           DATABASE_ADMIN_URL: postgresql://app_admin:change_me_admin@localhost:5432/agent_pedagogique
           DATABASE_MIGRATOR_URL: postgresql://postgres:postgres@localhost:5432/agent_pedagogique
           LLM_PROVIDER: mock
-        run: pytest -v backend/tests
+        run: |
+          python scripts/verify_sql_migrations.py
+          pytest -v backend/tests
 
   frontend:
     runs-on: ubuntu-latest
@@ -56,7 +64,7 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
-      - run: npm install
+      - run: npm install --legacy-peer-deps
       - run: npm run lint
       - run: npm test
       - run: npm run build
