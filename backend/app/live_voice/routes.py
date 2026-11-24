@@ -219,7 +219,15 @@ async def _run_gemini_38_live_proxy(websocket: WebSocket, state: LiveVoiceSessio
     from google.genai import types
 
     settings = get_settings()
-    client = genai.Client(api_key=settings.gemini_api_key)
+    use_vertex = (
+        settings.gemini_use_vertexai == "true"
+        or (settings.gemini_use_vertexai == "auto" and settings.gemini_api_key.startswith("AQ."))
+    )
+    client = (
+        genai.Client(vertexai=True, api_key=settings.gemini_api_key)
+        if use_vertex
+        else genai.Client(api_key=settings.gemini_api_key)
+    )
     sys_inst = build_live_system_instruction(tutor_mode=state.tutor_mode)
     config = build_gemini_live_connect_config(sys_inst)
 

@@ -99,8 +99,9 @@ class Settings(BaseSettings):  # type: ignore[misc]
 
     # Live Bidirectional Voice & Google Gemini Provider
     gemini_api_key: str = ""
-    gemini_chat_model: str = "gemini-2.5-flash"
+    gemini_chat_model: str = "gemini-4-hydrogen"
     gemini_live_model: str = "gemini-3.8-live"
+    gemini_use_vertexai: str = "auto"  # auto | true | false
     live_voice_max_session_minutes: int = 15
 
     # Configurable ingestion limits (P0 + activated multimodal extensions D-30)
