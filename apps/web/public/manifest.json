@@ -1,0 +1,10 @@
+{
+  "name": "Agent Pédagogique Multimodal v2.0",
+  "short_name": "Agent Pédago",
+  "description": "Tuteur pédagogique ancré dans vos supports versionnés avec citations vérifiables et maîtrise mesurée.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#f8fafc",
+  "theme_color": "#3730a3",
+  "lang": "fr"
+}

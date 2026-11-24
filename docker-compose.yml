@@ -1,0 +1,180 @@
+services:
+  postgres:
+    image: pgvector/pgvector:pg16
+    container_name: apm_postgres
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgres}
+      POSTGRES_DB: ${POSTGRES_DB:-agent_pedagogique}
+    ports:
+      - "5432:5432"
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+      - ./backend/migrations:/migrations:ro
+      - ./infrastructure/docker/postgres/init-all.sh:/docker-entrypoint-initdb.d/01-init-all.sh:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-postgres} -d ${POSTGRES_DB:-agent_pedagogique} && psql -U ${POSTGRES_USER:-postgres} -d ${POSTGRES_DB:-agent_pedagogique} -tAc \"SELECT count(*) FROM information_schema.tables WHERE table_schema='public'\" | grep -q 39"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  pgbouncer:
+    image: edoburu/pgbouncer:v1.23.1-p0
+    container_name: apm_pgbouncer
+    depends_on:
+      postgres:
+        condition: service_healthy
+    volumes:
+      - ./infrastructure/docker/pgbouncer/pgbouncer.ini:/etc/pgbouncer/pgbouncer.ini:ro
+      - ./infrastructure/docker/pgbouncer/userlist.txt:/etc/pgbouncer/userlist.txt:ro
+    ports:
+      - "6432:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -p 5432"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  redis:
+    image: redis:7-alpine
+    container_name: apm_redis
+    command: ["redis-server", "--appendonly", "yes", "--maxmemory", "256mb", "--maxmemory-policy", "allkeys-lru"]
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  minio:
+    image: minio/minio:latest
+    container_name: apm_minio
+    command: server /data --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER: ${S3_ACCESS_KEY_ID:-minioadmin}
+      MINIO_ROOT_PASSWORD: ${S3_SECRET_ACCESS_KEY:-minioadmin}
+    ports:
+      - "9000:9000"
+      - "9001:9001"
+    volumes:
+      - minio_data:/data
+
+  minio-init:
+    image: minio/mc:latest
+    depends_on:
+      - minio
+    entrypoint: >
+      /bin/sh -c "
+      sleep 3;
+      mc alias set local http://minio:9000 ${S3_ACCESS_KEY_ID:-minioadmin} ${S3_SECRET_ACCESS_KEY:-minioadmin};
+      mc mb --ignore-existing local/${S3_BUCKET_NAME:-agent-pedagogique-private};
+      mc version enable local/${S3_BUCKET_NAME:-agent-pedagogique-private};
+      mc anonymous set none local/${S3_BUCKET_NAME:-agent-pedagogique-private};
+      exit 0;
+      "
+
+  sqs-local:
+    image: roribio16/alpine-sqs:latest
+    container_name: apm_sqs
+    ports:
+      - "9324:9324"
+      - "9325:9325"
+    volumes:
+      - ./infrastructure/docker/elasticmq.conf:/opt/custom/elasticmq.conf:ro
+
+  api:
+    build:
+      context: ./backend
+      dockerfile: ../infrastructure/docker/Dockerfile.backend
+    container_name: apm_api
+    depends_on:
+      postgres:
+        condition: service_healthy
+      pgbouncer:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    env_file:
+      - path: ./.env
+        required: false
+    environment:
+      DATABASE_URL: postgresql://app_runtime:change_me_runtime@pgbouncer:5432/agent_pedagogique
+      DATABASE_WORKER_URL: postgresql://app_worker:change_me_worker@pgbouncer:5432/agent_pedagogique
+      DATABASE_ADMIN_URL: postgresql://app_admin:change_me_admin@pgbouncer:5432/agent_pedagogique
+      DATABASE_MIGRATOR_URL: postgresql://postgres:postgres@postgres:5432/agent_pedagogique
+      REDIS_URL: redis://redis:6379/0
+      STORAGE_BACKEND: s3
+      S3_ENDPOINT_URL: http://minio:9000
+      S3_BUCKET_NAME: ${S3_BUCKET_NAME:-agent-pedagogique-private}
+      S3_ACCESS_KEY_ID: ${S3_ACCESS_KEY_ID:-minioadmin}
+      S3_SECRET_ACCESS_KEY: ${S3_SECRET_ACCESS_KEY:-minioadmin}
+      QUEUE_BACKEND: sqs
+      SQS_ENDPOINT_URL: http://sqs-local:9324
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      GEMINI_CHAT_MODEL: ${GEMINI_CHAT_MODEL:-gemini-2.5-flash}
+      GEMINI_LIVE_MODEL: ${GEMINI_LIVE_MODEL:-gemini-3.8-live}
+      ENABLE_P1_XLSX: ${ENABLE_P1_XLSX:-true}
+      ENABLE_P1_AUDIO: ${ENABLE_P1_AUDIO:-true}
+      ENABLE_P2_VIDEO: ${ENABLE_P2_VIDEO:-true}
+      ENABLE_P2_LIVE_VOICE: ${ENABLE_P2_LIVE_VOICE:-true}
+    ports:
+      - "8000:8000"
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/v1/ready')\""]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  worker:
+    build:
+      context: ./backend
+      dockerfile: ../infrastructure/docker/Dockerfile.backend
+    container_name: apm_worker
+    command: ["python", "-m", "workers.runner"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+      pgbouncer:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    env_file:
+      - path: ./.env
+        required: false
+    environment:
+      DATABASE_WORKER_URL: postgresql://app_worker:change_me_worker@pgbouncer:5432/agent_pedagogique
+      REDIS_URL: redis://redis:6379/0
+      STORAGE_BACKEND: s3
+      S3_ENDPOINT_URL: http://minio:9000
+      S3_BUCKET_NAME: ${S3_BUCKET_NAME:-agent-pedagogique-private}
+      S3_ACCESS_KEY_ID: ${S3_ACCESS_KEY_ID:-minioadmin}
+      S3_SECRET_ACCESS_KEY: ${S3_SECRET_ACCESS_KEY:-minioadmin}
+      QUEUE_BACKEND: sqs
+      SQS_ENDPOINT_URL: http://sqs-local:9324
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      ENABLE_P1_XLSX: ${ENABLE_P1_XLSX:-true}
+      ENABLE_P1_AUDIO: ${ENABLE_P1_AUDIO:-true}
+      ENABLE_P2_VIDEO: ${ENABLE_P2_VIDEO:-true}
+
+  web:
+    build:
+      context: ./apps/web
+      dockerfile: ../../infrastructure/docker/Dockerfile.web
+    container_name: apm_web
+    depends_on:
+      api:
+        condition: service_healthy
+    environment:
+      NEXT_PUBLIC_API_URL: http://localhost:8000/api/v1
+    ports:
+      - "3000:3000"
+
+volumes:
+  pg_data:
+  redis_data:
+  minio_data:

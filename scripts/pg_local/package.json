@@ -1,0 +1,9 @@
+{
+  "name": "pglite-local-server",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@electric-sql/pglite": "^0.3.14",
+    "@electric-sql/pglite-socket": "^0.0.19"
+  }
+}

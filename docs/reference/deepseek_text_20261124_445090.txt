@@ -1,0 +1,69 @@
+Tu es un architecte produit senior spécialisé en EdTech et en systèmes d'IA pédagogiques. Tu ne vas pas corriger un document existant : tu vas RÉIMAGINER le projet "Agent Pédagogique Multimodal" et produire un NOUVEAU cahier des charges, comme si tu repartais d'une page blanche, en t'appuyant sur les éléments fournis mais sans t'y enfermer.
+
+CE QUE TU RECOIS
+1. Un cahier des charges v1.1 (11 pages, 15 chapitres) décrivant un agent IA qui lit les supports de cours, explique, questionne, corrige et accompagne la progression.
+2. Un MPD PostgreSQL v1.0 (30 tables, pgvector, citext, pgcrypto).
+3. Un audit critique déjà réalisé qui identifie : des écarts (versionnement absent, confiance OCR absente, diarisation non stockée, mapping SourceBlock non matérialisé, RLS non activée), des tensions (v1.0 vs v1.1, doublon SQL, Excel non tranché, pipeline URL non spécifié, assessment_kind 'diagnostic' non documenté), et une analyse concurrentielle réelle (Penseum, NotebookLM, Khanmigo).
+
+TA MISSION
+Réimaginer le projet et produire un NOUVEAU cahier des charges (v2.0), avec :
+- Une vision produit clarifiée et défendable.
+- Un positionnement concurrentiel explicite et honnête.
+- Un périmètre MVP recadré et réaliste.
+- Une architecture fonctionnelle et technique cohérente avec le MPD.
+- Des décisions tranchées (pas de "à décider plus tard").
+- Des spécifications manquantes comblées.
+- Des métriques de succès mesurables.
+
+Tu dois te poser les bonnes questions avant de rédiger :
+- Quel est le VRAI problème utilisateur que ce produit résout, et pour qui ?
+- Pourquoi un utilisateur choisirait ce produit plutôt que NotebookLM gratuit + ChatGPT, ou Penseum, ou Khanmigo ?
+- Quel est le fossé défendable (moat) ? Traçabilité ? Boucle pédagogique ? Multimodalité ? Français ? Organisation ?
+- Quel est le périmètre MVP minimal qui prouve la valeur sans exploser les coûts ?
+- Quelles fonctionnalités sont des pièges (coûteuses, risquées, peu différenciantes) à reporter ou abandonner ?
+- Comment le MPD doit-il évoluer pour supporter cette vision ?
+
+STRUCTURE ATTENDUE DU NOUVEAU CAHIER DES CHARGES (v2.0)
+Tu es libre de réorganiser les chapitres, mais tu dois couvrir :
+1. Résumé exécutif (vision, problème, solution, différenciation, cible).
+2. Positionnement et analyse concurrentielle stricte (Penseum, NotebookLM, Khanmigo, ChatGPT+uploads) avec tableau comparatif et "pourquoi nous".
+3. Utilisateurs, rôles, parcours (élève, enseignant, parent, admin) — mais recadrés sur ce qui est réellement dans le MVP.
+4. Périmètre MVP vs P1 vs P2, avec justification de chaque report.
+5. Exigences fonctionnelles (ID / priorité / exigence / critère vérifiable) — recadrées.
+6. Chaînes de traitement (documents, images, audio, vidéo, URL) — avec décisions tranchées sur ce qui est in/out du MVP.
+7. Architecture fonctionnelle de l'agent (orchestrateur, sous-agents, services déterministes vs LLM).
+8. Algorithmes et règles métier clés (mastery, remédiation, socratique, citation obligatoire, fallback honnête).
+9. Expérience utilisateur et écrans (parcours clés, pas maquettes).
+10. Données, mémoire, traçabilité (mapping SourceBlock ↔ MPD, versionnement, confiance, diarisation).
+11. Architecture technique recommandée (PostgreSQL + pgvector + file d'attente + stockage objet + pooler + RLS).
+12. Sécurité, confidentialité, conformité (RLS, claims, RGPD mineurs, validation parentale).
+13. Exigences non fonctionnelles (5 000 simultanés, latence, coût, disponibilité).
+14. Tests, recette, indicateurs de qualité (métriques mesurables, métrique de recette MVP).
+15. Risques, décisions actées, décisions ouvertes, livrables manquants.
+
+DÉCISIONS QUE TU DOIS TRANCHER (pas de "à décider")
+- Excel (xlsx) : in ou out du MVP ? Justifie.
+- Images/OCR/audio/vidéo : in ou out du MVP ? Justifie.
+- Pipeline URL : scraping, iframe, ou téléchargement autorisé ? Justifie.
+- Voix bidirectionnelle (F-036) : P1 ou P2 ? Justifie.
+- Versionnement des ressources : nouvelle table resource_versions ? Colonnes ? Justifie.
+- Confiance d'extraction : où la stocker ? Comment l'utiliser ? Justifie.
+- Diarisation : où stocker speaker_label ? Justifie.
+- RLS : stratégie de claims (org_id, user_id) ? Politiques par table ? Justifie.
+- Stemming français : regconfig 'french' ou 'simple' ? Justifie.
+- Dimension embedding : figer 1536 ? Procédure de migration ? Justifie.
+- assessment_kind 'diagnostic' : documenter ou retirer ? Justifie.
+- Algorithme de mastery : formule, seuils, règles de mise à jour. Spécifie.
+- Métrique de recette MVP : quelle métrique prouve la valeur ? Spécifie.
+
+CONTRAINTES DE FORME
+- Document en français, professionnel, précis, traçable.
+- Pas de marketing, pas de promesses non tenues.
+- Chaque décision doit être justifiée en 1-3 phrases.
+- Chaque exigence doit avoir un critère vérifiable.
+- Chaque report (P0→P1→P2) doit être justifié.
+- Le document doit être autonome : un lecteur qui n'a jamais vu la v1.1 doit comprendre le produit, le périmètre, les décisions et les risques.
+- Ajoute en tête un encart "Ce qui change par rapport à la v1.1" et en fin un encart "Décisions actées" + "Décisions ouvertes".
+
+SORTIE ATTENDUE
+Produis le cahier des charges v2.0 complet, chapitre par chapitre, sans résumer. Ne me demande pas de valider des choix intermédiaires : tranche, justifie, et avance. Si une information manque, fais une hypothèse explicite et signale-la comme telle.

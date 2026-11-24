@@ -1,0 +1,73 @@
+name: CI — Agent Pedagogique Multimodal v2.0
+
+on:
+  push:
+    branches: [main, develop]
+  pull_request:
+
+jobs:
+  backend-and-rls:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: agent_pedagogique
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install backend dependencies
+        run: |
+          pip install --upgrade pip
+          pip install -r backend/requirements.txt
+      - name: Run Ruff lint
+        run: ruff check backend/app backend/workers backend/tests
+      - name: Apply PostgreSQL migrations (000 -> 001 -> 002 -> 003)
+        env:
+          DATABASE_MIGRATOR_URL: postgresql://postgres:postgres@localhost:5432/agent_pedagogique
+        run: bash scripts/migrate.sh
+      - name: Run backend, RLS & AI corpus tests
+        env:
+          DATABASE_URL: postgresql://app_runtime:change_me_runtime@localhost:5432/agent_pedagogique
+          DATABASE_WORKER_URL: postgresql://app_worker:change_me_worker@localhost:5432/agent_pedagogique
+          DATABASE_ADMIN_URL: postgresql://app_admin:change_me_admin@localhost:5432/agent_pedagogique
+          DATABASE_MIGRATOR_URL: postgresql://postgres:postgres@localhost:5432/agent_pedagogique
+          LLM_PROVIDER: mock
+        run: pytest -v backend/tests
+
+  frontend:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: apps/web
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - run: npm install
+      - run: npm run lint
+      - run: npm test
+      - run: npm run build
+
+  terraform-validate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: hashicorp/setup-terraform@v3
+      - name: Terraform format & validate
+        working-directory: infrastructure/terraform
+        run: |
+          terraform init -backend=false
+          terraform validate
