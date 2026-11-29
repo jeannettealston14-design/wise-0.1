@@ -1,7 +1,7 @@
 {
-  "name": "agent-pedagogue",
+  "name": "wise",
   "version": "1.0.0",
-  "description": "Agent Pédagogue — Plateforme locale d'étude IA par documents PDF, fiches, quiz, concentration et composition",
+  "description": "WISE — Plateforme locale d'étude IA par documents PDF, fiches, quiz, concentration et composition",
   "type": "module",
   "scripts": {
     "start": "node --use-system-ca backend/server.mjs",

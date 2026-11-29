@@ -14,6 +14,7 @@ export const GEMINI_TTS_VOICES = [
 ];
 
 const ttsCache = new Map();
+let tts38ExhaustedUntil = 0;
 
 function buildTtsStyleForLanguage(language = 'fr') {
   const code = String(language || 'fr').toLowerCase().trim();
@@ -26,6 +27,28 @@ function buildTtsStyleForLanguage(language = 'fr') {
     ar: 'warm, calm, attentive human mentor speaking clear natural Modern Standard Arabic with gentle warmth'
   };
   return styles[code] || styles.fr;
+}
+
+// Encapsule du PCM 16-bit linéaire brut (audio/L16) en vrai fichier WAV RIFF lisible par tous les navigateurs
+function wrapPcm16AsWavBase64(pcmBase64, sampleRate = 24000, channels = 1) {
+  const pcmBuf = Buffer.from(pcmBase64, 'base64');
+  const byteRate = sampleRate * channels * 2;
+  const blockAlign = channels * 2;
+  const header = Buffer.alloc(44);
+  header.write('RIFF', 0, 'ascii');
+  header.writeUInt32LE(36 + pcmBuf.length, 4);
+  header.write('WAVE', 8, 'ascii');
+  header.write('fmt ', 12, 'ascii');
+  header.writeUInt32LE(16, 16);
+  header.writeUInt16LE(1, 20);
+  header.writeUInt16LE(channels, 22);
+  header.writeUInt32LE(sampleRate, 24);
+  header.writeUInt32LE(byteRate, 28);
+  header.writeUInt16LE(blockAlign, 32);
+  header.writeUInt16LE(16, 34);
+  header.write('data', 36, 'ascii');
+  header.writeUInt32LE(pcmBuf.length, 40);
+  return Buffer.concat([header, pcmBuf]).toString('base64');
 }
 
 export function cleanTextForNaturalSpeech(rawText) {
@@ -45,7 +68,7 @@ export function cleanTextForNaturalSpeech(rawText) {
     .slice(0, 900);
 }
 
-// Synthèse vocale neuronale humaine via Gemini 3.8 Flash TTS (Interactions API)
+// Synthèse vocale neuronale humaine via Gemini TTS (3.8 Flash TTS puis repli transparent 2.5 Flash Preview TTS)
 export async function synthesizeSpeechGemini({ text, voice = 'Sulafat', language = 'fr' }) {
   const cfg = loadEnv();
   const apiKey = (cfg.GOOGLE_API_KEY || '').trim();
@@ -66,69 +89,87 @@ export async function synthesizeSpeechGemini({ text, voice = 'Sulafat', language
   }
 
   const style = buildTtsStyleForLanguage(language);
-  const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 22000);
+  const candidateModels = Date.now() < tts38ExhaustedUntil
+    ? ['gemini-2.5-flash-preview-tts']
+    : ['gemini-3.8-flash-tts', 'gemini-2.5-flash-preview-tts'];
 
-  try {
-    const res = await fetch('https://generativelanguage.googleapis.com/v1beta/interactions', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'x-goog-api-key': apiKey,
-        'Api-Revision': '2026-05-20'
-      },
-      body: JSON.stringify({
-        model: 'gemini-3.8-flash-tts',
-        store: false,
-        input: [{
-          type: 'user_input',
-          content: [{
-            type: 'text',
-            text: cleanText,
-            annotations: [{ type: 'speech_metadata', style }]
-          }]
-        }],
-        response_format: { type: 'audio' },
-        generation_config: {
-          speech_config: [{ voice: safeVoice }]
+  let lastErr = null;
+  for (const model of candidateModels) {
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 24000);
+    const supportsAnnotations = model.includes('3.8');
+    const contentItem = supportsAnnotations
+      ? { type: 'text', text: cleanText, annotations: [{ type: 'speech_metadata', style }] }
+      : { type: 'text', text: cleanText };
+
+    try {
+      const res = await fetch('https://generativelanguage.googleapis.com/v1beta/interactions', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-goog-api-key': apiKey,
+          'Api-Revision': '2026-05-20'
+        },
+        body: JSON.stringify({
+          model,
+          store: false,
+          input: [{ type: 'user_input', content: [contentItem] }],
+          response_format: { type: 'audio' },
+          generation_config: { speech_config: [{ voice: safeVoice }] }
+        }),
+        signal: controller.signal
+      });
+      clearTimeout(timeout);
+
+      if (!res.ok) {
+        const errTxt = await res.text().catch(() => '');
+        if (model === 'gemini-3.8-flash-tts' && (res.status === 429 || res.status === 404)) {
+          tts38ExhaustedUntil = Date.now() + 2 * 3600 * 1000;
         }
-      }),
-      signal: controller.signal
-    });
-    clearTimeout(timeout);
+        lastErr = new Error(`TTS HTTP ${res.status} (${model}): ${errTxt.slice(0, 180)}`);
+        continue;
+      }
 
-    if (!res.ok) {
-      const errTxt = await res.text().catch(() => '');
-      throw new Error(`TTS HTTP ${res.status}: ${errTxt.slice(0, 180)}`);
+      const data = await res.json();
+      const audioBlock = (data.steps || [])
+        .flatMap(st => st.content || [])
+        .find(c => c.type === 'audio' && c.data)
+        || (data.output_audio?.data ? { mime_type: data.output_audio.mime_type || 'audio/wav', data: data.output_audio.data } : null);
+
+      if (!audioBlock?.data) {
+        lastErr = new Error(`TTS_AUDIO_VIDE (${model})`);
+        continue;
+      }
+
+      const rawMime = String(audioBlock.mime_type || 'audio/wav');
+      let finalMime = rawMime;
+      let finalB64 = audioBlock.data;
+      if (/l16|pcm/i.test(rawMime)) {
+        const rateMatch = rawMime.match(/rate=(\d+)/i);
+        finalB64 = wrapPcm16AsWavBase64(audioBlock.data, rateMatch ? Number(rateMatch[1]) : 24000, 1);
+        finalMime = 'audio/wav';
+      }
+
+      const result = {
+        mime_type: finalMime,
+        audio_base64: finalB64,
+        voice: safeVoice,
+        modele: model
+      };
+
+      if (ttsCache.size >= 40) {
+        const oldest = ttsCache.keys().next().value;
+        if (oldest) ttsCache.delete(oldest);
+      }
+      ttsCache.set(cacheKey, result);
+      return { ...result, cache: false };
+    } catch (err) {
+      clearTimeout(timeout);
+      lastErr = err;
     }
-
-    const data = await res.json();
-    const audioBlock = (data.steps || [])
-      .flatMap(st => st.content || [])
-      .find(c => c.type === 'audio' && c.data)
-      || (data.output_audio?.data ? { mime_type: data.output_audio.mime_type || 'audio/wav', data: data.output_audio.data } : null);
-
-    if (!audioBlock?.data) {
-      throw new Error('TTS_AUDIO_VIDE');
-    }
-
-    const result = {
-      mime_type: audioBlock.mime_type || 'audio/wav',
-      audio_base64: audioBlock.data,
-      voice: safeVoice,
-      modele: 'gemini-3.8-flash-tts'
-    };
-
-    if (ttsCache.size >= 40) {
-      const oldest = ttsCache.keys().next().value;
-      if (oldest) ttsCache.delete(oldest);
-    }
-    ttsCache.set(cacheKey, result);
-    return { ...result, cache: false };
-  } catch (err) {
-    clearTimeout(timeout);
-    throw err;
   }
+
+  throw lastErr || new Error('ECHEC_TTS_GEMINI');
 }
 
 // Vérifie qu'aucun secret ni numéro de téléphone n'est envoyé au fournisseur d'IA (Section 8.4 & 9.2)
@@ -811,4 +852,77 @@ export function verifyCitationsInCourse(citations, cours, notions, opts = {}) {
     }
   }
   return verified;
+}
+
+// Correction locale stricte et honnête (0/20 pour charabia ou hors-sujet, jamais de plancher factice à 7/20)
+export function evaluateCompositionLocally(enonce, copieTexte) {
+  const rawCopy = String(copieTexte || '').trim();
+  const words = tokenizeFr(rawCopy);
+  const examWords = new Set(tokenizeFr(enonce));
+  const overlapWords = words.filter(w => examWords.has(w));
+  const uniqueCopyWords = new Set(words);
+  const vowelValidWords = words.filter(w => /[aeiouy]{1,4}/i.test(w)).length;
+  const hasRealWords = vowelValidWords >= Math.ceil(words.length * 0.65);
+  const isGibberish =
+    words.length < 8 ||
+    uniqueCopyWords.size < 5 ||
+    !hasRealWords ||
+    (overlapWords.length === 0 && words.length < 25);
+
+  if (isGibberish) {
+    return {
+      note_sur_20: 0,
+      bareme_estime: true,
+      bareme: [
+        'Pertinence face aux consignes : 0 / 8 pts — aucune réponse cohérente au sujet',
+        'Exactitude & concepts du cours : 0 / 8 pts — notions attendues absentes',
+        'Méthode, clarté & unités : 0 / 4 pts — texte insuffisant ou illisible'
+      ],
+      commentaires: [
+        'La copie remise ne contient pas de réponse structurée ni de lien détectable avec l’énoncé.',
+        'Relis d’abord la première question du sujet puis rédige au moins le principe ou les données connues.'
+      ],
+      points_forts: ['Remise effectuée — lance maintenant une vraie tentative guidée par l’énoncé'],
+      erreurs_types: ['Copie vide, hors-sujet ou texte aléatoire non exploitable (0/20)'],
+      conseils: [
+        'Commence par recopier les données de l’énoncé avec leurs unités.',
+        'Identifie le chapitre correspondant dans WISE pour retrouver la loi directrice.',
+        'Rédige une phrase complète par question avant de remettre.'
+      ]
+    };
+  }
+
+  const relevanceRatio = Math.min(1, overlapWords.length / Math.max(4, Math.min(20, examWords.size * 0.25)));
+  const hasStructure = /[=:]|donc|car|parce que|soit|alors|calcul|reponse|loi|theoreme/i.test(rawCopy);
+  const pertPts = Math.min(8, Math.round(relevanceRatio * 6) + (words.length >= 25 ? 2 : 0));
+  const exactPts = Math.min(8, Math.round(relevanceRatio * 5) + (hasStructure ? 2 : 0));
+  const clartePts = Math.min(4, words.length >= 25 && hasStructure ? 3 : 1);
+  const total = Math.min(19, Math.max(1, pertPts + exactPts + clartePts));
+
+  return {
+    note_sur_20: total,
+    bareme_estime: true,
+    bareme: [
+      `Pertinence face aux consignes : ${pertPts} / 8 pts`,
+      `Exactitude & mobilisation des concepts : ${exactPts} / 8 pts`,
+      `Rédaction, rigueur & présentation : ${clartePts} / 4 pts`
+    ],
+    commentaires: [
+      `${overlapWords.length} terme(s) clé(s) du sujet identifié(s) dans ta rédaction.`,
+      hasStructure
+        ? 'Effort d’enchaînement logique détecté.'
+        : 'Ajoute des connecteurs logiques (donc, car, d’après...) pour justifier chaque étape.'
+    ],
+    points_forts: overlapWords.length >= 3
+      ? ['Réponse liée aux notions demandées dans l’énoncé']
+      : ['Tentative rédigée avec quelques éléments de contexte'],
+    erreurs_types: overlapWords.length < 4
+      ? ['Couverture encore trop partielle des notions clés de l’énoncé']
+      : ['Vérifier la justification complète et les unités sur chaque calcul'],
+    conseils: [
+      'Traite chaque partie numérotée du sujet dans l’ordre.',
+      'Justifie chaque relation avant de passer aux calculs numériques.',
+      'Relis la correction détaillée avec le tuteur dans Étude PDF.'
+    ]
+  };
 }

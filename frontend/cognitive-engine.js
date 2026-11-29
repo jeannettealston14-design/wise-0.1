@@ -209,22 +209,30 @@ export function computeFsrsMetrics(card, elapsedDays = 1) {
   return { difficulty, stability, retrievability: Math.max(12, Math.min(99, retrievability)) };
 }
 
-// Génère localement un Dossier Cognitif Approfondi ("Grosse Fiche Cognitive") structuré à partir des vraies pages du PDF
+// Génère localement un Dossier Cognitif Approfondi structuré à partir des définitions, formules et pages réelles du chapitre
 export function buildLocalDeepCognitiveDossier(coursData, notion, calibration) {
   const d = coursData;
   const startP = notion?.page_debut || 1;
-  const endP = Math.min(d.cours.nb_pages, notion?.page_fin || startP + 3);
+  const endP = Math.min(d.cours.nb_pages, notion?.page_fin || startP + 4);
   const pages = (d.cours.pages || []).filter(p => p.page >= startP && p.page <= endP);
   const rawLines = pages
     .flatMap(p =>
       String(p.text || '')
         .split(/\n+/)
         .map(l => ({ page: p.page, text: l.trim().replace(/^Ñ\s*/, '') }))
-        .filter(x => x.text.length > 20)
+        .filter(x => x.text.length > 22 && !/^(table des matières|sommaire|\d+\s+chapitre)/i.test(x.text))
     );
 
-  const coreStatements = rawLines.slice(0, 4).map(x => `${x.text} (p. ${x.page})`);
-  const formulas = rawLines.filter(x => /[=∑Δ²∧]|cos|sin|loi|principe|théorème/i.test(x.text)).slice(0, 4);
+  const extractedDefs = Array.isArray(notion?.definitions) ? notion.definitions.slice(0, 3) : [];
+  const extractedFormulas = Array.isArray(notion?.formules) ? notion.formules.slice(0, 4) : [];
+  const coreStatements = [
+    ...extractedDefs.map(def => `${def} (p. ${startP})`),
+    ...rawLines.slice(0, 4).map(x => `${x.text} (p. ${x.page})`)
+  ].slice(0, 4);
+  const formulas = [
+    ...extractedFormulas.map(f => ({ text: f, page: startP })),
+    ...rawLines.filter(x => /[=∑Δ²∧]|cos|sin|loi|principe|théorème/i.test(x.text)).slice(0, 4)
+  ].slice(0, 4);
   const tier = COGNITIVE_TIERS.find(t => t.level === calibration.currentTier) || COGNITIVE_TIERS[1];
   const age = AGE_BRACKETS.find(a => a.id === calibration.ageId) || AGE_BRACKETS[2];
 
@@ -232,35 +240,35 @@ export function buildLocalDeepCognitiveDossier(coursData, notion, calibration) {
     titre: notion?.titre || d.cours.titre,
     plage_pages: `Pages ${startP} à ${endP}`,
     calibrage: `${age.label} • ${tier.shortLabel}`,
-    ancrage_concret: coreStatements[0] || notion?.resume || `Étude structurée du chapitre « ${notion?.titre || d.cours.titre} ».`,
+    ancrage_concret: notion?.resume || coreStatements[0] || `Étude structurée du chapitre « ${notion?.titre || d.cours.titre} ».`,
     chaine_deductive: coreStatements.length >= 2
       ? coreStatements
       : [
-          `1. Observation du système étudié à la page ${startP} et identification des grandeurs pertinentes.`,
-          `2. Mise en relation des variables et formulation de la loi directrice du chapitre.`,
-          `3. Déduction des conséquences mesurables et vérification des unités du Système International.`
+          `1. Repérage du cadre étudié dans « ${notion?.titre || d.cours.titre} » (page ${startP}).`,
+          `2. Mise en relation des notions et lois directrices du document.`,
+          `3. Vérification des conditions d’application et conclusion raisonnée.`
         ],
     relations_fondamentales: (formulas.length ? formulas : rawLines.slice(0, 3)).map(f => ({
-      formule: f.text.slice(0, 110),
-      page: f.page,
-      condition_validite: 'Vérifier le référentiel, le domaine de validité et l’orientation des axes avant application.'
+      formule: String(f.text || f).slice(0, 120),
+      page: f.page || startP,
+      condition_validite: `Repère page ${f.page || startP} : vérifier les hypothèses, le domaine de validité et les unités.`
     })),
     analyse_heuer_ach: [
       {
-        hypothese_erronee: 'Appliquer mécaniquement la formule sans vérifier les conditions initiales ni le signe.',
-        refutation_factuelle: `Réfuté par la structure du chapitre (p. ${startP}) : le sens physique et l'orientation gouvernent le signe du résultat.`
+        hypothese_erronee: `Appliquer mécaniquement un résultat de « ${notion?.titre || d.cours.titre} » sans vérifier ses conditions d’application.`,
+        refutation_factuelle: `Réfuté par le cours (p. ${startP}) : toute loi ou règle dépend du cadre posé au départ.`
       },
       {
-        hypothese_erronee: 'Confondre proportionnalité directe et variation non linéaire lorsque l’un des paramètres double.',
-        refutation_factuelle: 'Tester mentalement le doublement d’une variable dans la relation met immédiatement en évidence l’exposant réel.'
+        hypothese_erronee: 'Confondre corrélation simple ou proportionnalité directe sans tester le comportement des variables.',
+        refutation_factuelle: 'Tester mentalement un cas nul ou le doublement d’un paramètre révèle immédiatement la vraie structure.'
       }
     ],
     estompage_sweller: {
-      niveau_1_guide: `Exemple décodé (p. ${startP}) : on identifie d'abord les données connues en unités SI, on pose la relation littérale du cours, puis on remplace chaque terme pas à pas.`,
-      niveau_2_completion: `Étape semi-guidée : les données et la loi de la page ${startP} sont posées ; isole toi-même la grandeur inconnue avant tout calcul numérique.`,
-      niveau_3_transfert: `Défi d'abstraction (Palier ${Math.min(5, calibration.currentTier + 1)}) : que devient le comportement du système dans un cas limite extrême (paramètre nul ou doublé) ? Justifie sans calculatrice.`
+      niveau_1_guide: `Exemple décodé (p. ${startP}) : identifier les données du passage, relier à la notion centrale, puis dérouler chaque étape sans raccourci.`,
+      niveau_2_completion: `Étape semi-guidée : le cadre de la page ${startP} est posé ; formule toi-même le lien intermédiaire avant de conclure.`,
+      niveau_3_transfert: `Défi d’abstraction (Palier ${Math.min(5, calibration.currentTier + 1)}) : que devient le phénomène dans un cas limite ou contraire ? Justifie sans support.`
     },
-    defense_oxford: `Explique à voix haute en 45 secondes pourquoi la relation principale de « ${notion?.titre || d.cours.titre} » est cohérente physiquement, comme si tu la défendais devant un jury.`
+    defense_oxford: `Explique à voix haute en 45 secondes l’idée directrice de « ${notion?.titre || d.cours.titre} » et son utilité concrète, comme face à un jury.`
   };
 }
 

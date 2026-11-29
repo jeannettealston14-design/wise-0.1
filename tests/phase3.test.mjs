@@ -5,7 +5,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { store } from '../backend/db.mjs';
-import { classifyPageRole, selectRelevantChunks, verifyCitationsInCourse } from '../backend/ia.mjs';
+import { classifyPageRole, selectRelevantChunks, verifyCitationsInCourse, evaluateCompositionLocally } from '../backend/ia.mjs';
 import { COGNITIVE_PHASES, inferConversationPhase } from '../frontend/cognitive-engine.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -105,4 +105,27 @@ test('Phase 3.6 : Synthèse vocale neuronale Gemini 3.8 Flash TTS via POST /api/
 
   const wavHead = Buffer.from(data.audio_base64, 'base64').subarray(0, 4).toString('ascii');
   assert.equal(wavHead, 'RIFF', 'Audio décodé valide au format WAV RIFF');
+});
+
+test('Phase 3.7 : Branding WISE, micro-interactions, diagramme SVG et notation stricte 0/20 sur charabia', () => {
+  const html = fs.readFileSync(path.join(ROOT, 'frontend/index.html'), 'utf8');
+  const appJs = fs.readFileSync(path.join(ROOT, 'frontend/app.js'), 'utf8');
+  const css = fs.readFileSync(path.join(ROOT, 'frontend/styles.css'), 'utf8');
+
+  assert.equal(html.includes('>WISE</span>'), true, 'Marque WISE affichée dans la sidebar');
+  assert.equal(appJs.includes('btn-ripple-wave'), true, 'Onde de clic sur boutons présente');
+  assert.equal(appJs.includes('buildMasteryCurveSvg'), true, 'Courbe SVG de maîtrise présente');
+  assert.equal(appJs.includes('exam-answer-pad'), true, 'Zone rédaction composition stylée');
+  assert.equal(css.includes('--glass-specular'), true, 'Translucidité lumineuse présente');
+  assert.equal(/backdrop-filter\s*:/i.test(css), false, 'Toujours zéro backdrop-filter');
+
+  const enonce = 'Exercice 1 : Déterminer la force de Lorentz F = q V vectoriel B agissant sur une particule chargée en mouvement dans un champ magnétique uniforme B en tesla.';
+  const gib = evaluateCompositionLocally(enonce, 'asdfghjkl qwerty zxcvb dfgdfg dfgdfg');
+  assert.equal(gib.note_sur_20, 0, 'Charabia clavier strictement noté 0/20');
+
+  const realAnswer = evaluateCompositionLocally(
+    enonce,
+    'D après le cours sur la force de Lorentz, la particule chargée de charge q animée d une vitesse V dans un champ magnétique uniforme B subit la force F = q V B sin alpha en newton.'
+  );
+  assert.ok(realAnswer.note_sur_20 >= 10, `Réponse pertinente doit obtenir >= 10/20 (reçu ${realAnswer.note_sur_20})`);
 });

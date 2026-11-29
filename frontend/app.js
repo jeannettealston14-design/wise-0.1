@@ -1,7 +1,7 @@
-// Agent Pédagogue v3.0 — Architecture Pure d'Apprentissage & d'Élévation Cognitive
-// Intègre : Visionneuse PDF visuelle côte-à-côte + ciblage direct, Graphe Graphify,
-// Fiches Visuelles & Dossiers Cognitifs Approfondis, Échelle d'Exercices Progressifs (Palier 1 -> 5),
-// Répétition FSRS (DSR), Composition 4h et Planning Hebdomadaire 100% créé par l'apprenant.
+// WISE v3.5 — Architecture Pure d'Apprentissage & d'Élévation Cognitive
+// Intègre : Visionneuse PDF visuelle côte-à-côte + ciblage doux à l'arrivée, Voix Neuronale Gemini,
+// Fiches Visuelles SVG & Dossiers Cognitifs Approfondis, Échelle d'Exercices Progressifs (Palier 1 -> 5),
+// Répétition FSRS-6 (DSR), Composition Chronométrée et Planning Hebdomadaire personnalisable.
 
 import {
   COGNITIVE_PRISMS,
@@ -100,9 +100,11 @@ const state = {
   quizAnswers: {},
   quizSubmitted: null,
   quizStartMs: 0,
-  // Composition 4h
+  // Composition
   compositionsData: { epreuves: [], compositions: [] },
   activeComp: null,
+  examDrafts: {},
+  generatedPreviewExam: null,
   stagedCopyImage: null,
   examZoom: 100,
   serverClockOffsetMs: 0,
@@ -417,10 +419,44 @@ async function renderApp() {
 }
 
 // ================= 1. SUIVI D'APPRENTISSAGE (ZÉRO TITRE BAVARD, ZÉRO EMOJI) =================
+function buildMasteryCurveSvg(themes = []) {
+  const vals = themes.length
+    ? themes.slice(0, 7).map(t => (t.etat === 'non_evaluee' ? 12 : Math.max(8, Math.min(100, Number(t.pourcentage) || 12))))
+    : [18, 28, 34, 42];
+  if (vals.length === 1) vals.unshift(Math.max(8, Math.round(vals[0] * 0.6)));
+  const w = 320;
+  const h = 76;
+  const padX = 10;
+  const padY = 10;
+  const pts = vals.map((v, i) => {
+    const x = padX + (i / Math.max(1, vals.length - 1)) * (w - padX * 2);
+    const y = h - padY - (v / 100) * (h - padY * 2);
+    return { x, y, v };
+  });
+  const lineD = pts.map((p, i) => `${i === 0 ? 'M' : 'L'} ${p.x.toFixed(1)} ${p.y.toFixed(1)}`).join(' ');
+  const areaD = `${lineD} L ${pts[pts.length - 1].x.toFixed(1)} ${h - 2} L ${pts[0].x.toFixed(1)} ${h - 2} Z`;
+
+  return `
+    <svg viewBox="0 0 ${w} ${h}" style="width:100%; height:76px; display:block; margin-bottom:10px;" aria-label="Courbe de maîtrise">
+      <defs>
+        <linearGradient id="wiseCurveGrad" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stop-color="#4481b5" stop-opacity="0.26" />
+          <stop offset="100%" stop-color="#3a8b68" stop-opacity="0.02" />
+        </linearGradient>
+      </defs>
+      <path d="${areaD}" fill="url(#wiseCurveGrad)" />
+      <path d="${lineD}" fill="none" stroke="var(--accent)" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" />
+      ${pts.map(p => `<circle cx="${p.x.toFixed(1)}" cy="${p.y.toFixed(1)}" r="3.4" fill="var(--bg-card)" stroke="var(--green)" stroke-width="2" />`).join('')}
+    </svg>
+  `;
+}
+
 function renderAccueil(root) {
   const a = state.accueil;
   const shortDays = ['Dim', 'Lun', 'Mar', 'Mer', 'Jeu', 'Ven', 'Sam'];
   const tierObj = COGNITIVE_TIERS.find(t => t.level === state.calibration.currentTier) || COGNITIVE_TIERS[1];
+  const prenom = a.utilisateur?.prenom || 'Charles';
+  const dateLabel = new Date().toLocaleDateString('fr-FR', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
 
   const filteredPlan = state.activeDossierId
     ? a.plan_du_jour.filter(t => {
@@ -431,15 +467,15 @@ function renderAccueil(root) {
 
   root.innerHTML = `
     <div class="page-wrap">
-      <section class="card" style="margin-bottom:16px;">
-        <div class="section-label"><span>${icon('globe', 13)} ${cleanText(t('profile_lang_title'))}</span></div>
-        <div style="font-size:12.5px; color:var(--text-muted); margin-bottom:10px;">${cleanText(t('profile_lang_hint'))}</div>
-        <label class="field" style="max-width:340px;">
-          <span>${cleanText(t('lang_label'))}</span>
-          <select id="prof-lang-sel">
-            ${SUPPORTED_LANGUAGES.map(l => `<option value="${escapeHtml(l.code)}" ${l.code === state.lang ? 'selected' : ''}>${cleanText(l.label)}</option>`).join('')}
-          </select>
-        </label>
+      <section class="hero-welcome-bar">
+        <div>
+          <h1 class="hero-greeting">Bonjour, ${cleanText(prenom)}</h1>
+          <div class="hero-date-sub" style="text-transform:capitalize;">${escapeHtml(dateLabel)} • ${escapeHtml(tierObj.shortLabel)}</div>
+        </div>
+        <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
+          <button type="button" class="btn-outline btn-sm" id="home-goto-fiches">${icon('layoutGrid', 13)} Fiches & Dossiers</button>
+          <button type="button" class="btn-primary btn-sm" id="home-goto-study">${icon('bookOpen', 13)} Étudier le PDF</button>
+        </div>
       </section>
 
       <div class="bento-grid-2">
@@ -447,9 +483,7 @@ function renderAccueil(root) {
           <section class="card">
             <div class="section-label">
               <span>${icon('activity', 13)} Discipline & Régularité</span>
-              <button type="button" class="btn-primary btn-sm" id="home-goto-study">
-                ${icon('bookOpen', 13)} Étudier le PDF
-              </button>
+              <span class="subtle-badge green">${a.serie} jour${a.serie > 1 ? 's' : ''}</span>
             </div>
             <div class="metric-large">${a.serie} jour${a.serie > 1 ? 's' : ''} d'entraînement</div>
             <div class="week-rings">
@@ -458,13 +492,15 @@ function renderAccueil(root) {
                 return `
                   <div class="day-col">
                     <span>${label}</span>
-                    <div class="ring-sq ${d.actif ? 'active' : ''}"></div>
+                    <svg width="26" height="26" viewBox="0 0 26 26" aria-hidden="true">
+                      <circle cx="13" cy="13" r="10" fill="${d.actif ? 'var(--green-soft)' : 'var(--bg-muted)'}" stroke="${d.actif ? 'var(--green)' : 'var(--border-strong)'}" stroke-width="1.8" />
+                      ${d.actif ? '<path d="M8.8 13.2l2.8 2.8 5.6-5.8" fill="none" stroke="var(--green)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />' : ''}
+                    </svg>
                   </div>
                 `;
               }).join('')}
             </div>
             <div style="display:flex; gap:6px; margin-top:14px; flex-wrap:wrap;">
-              <button type="button" class="btn-outline btn-xs" id="home-goto-fiches">${icon('layoutGrid', 12)} Fiches & Dossiers</button>
               <button type="button" class="btn-outline btn-xs" id="home-goto-exos">${icon('listChecks', 12)} Exercices progressifs</button>
               <button type="button" class="btn-outline btn-xs" id="home-goto-plan">${icon('calendar', 12)} Mon planning</button>
             </div>
@@ -501,7 +537,8 @@ function renderAccueil(root) {
               <button type="button" class="btn-outline btn-xs" id="home-cal-btn">Calibrer</button>
             </div>
             <div style="font-weight:600; font-size:14px; margin-bottom:4px;">${escapeHtml(tierObj.shortLabel)}</div>
-            <div style="font-size:12px; color:var(--text-muted); margin-bottom:12px;">${escapeHtml(tierObj.desc)}</div>
+            <div style="font-size:12px; color:var(--text-muted); margin-bottom:10px;">${escapeHtml(tierObj.desc)}</div>
+            ${buildMasteryCurveSvg(a.comprehension_themes)}
             ${a.progression_matieres.map(m => `
               <div style="margin-bottom:11px;">
                 <div style="display:flex; justify-content:space-between; font-size:12.5px; font-weight:500; margin-bottom:4px;">
@@ -969,31 +1006,60 @@ async function renderVisualChapterSheetTab(box, d, hideSelector = false) {
 }
 
 function buildInstantVisualSheetPreview(d, notion) {
-  const pageObj = d.cours.pages.find(p => p.page === (notion?.page_debut || 1)) || d.cours.pages[0];
-  const lines = String(pageObj?.text || '').split(/\n+/).map(l => l.trim().replace(/^Ñ\s*/, '')).filter(l => l.length > 16);
-  const formulas = lines.filter(l => /[=∑Δ²∧]|cos|sin/.test(l)).slice(0, 3);
-  const safeTitle = String(notion?.titre || d.cours.titre).replace(/["[\]()]/g, '').slice(0, 36);
-  const mmd = `flowchart LR\n  A["1. Système & Cadre"] --> B["2. ${safeTitle}"]\n  B --> C["3. Loi & Unités SI"]\n  C --> D["4. Application"]`;
+  const startP = notion?.page_debut || 1;
+  const endP = Math.min(d.cours.nb_pages, notion?.page_fin || startP + 4);
+  const pages = d.cours.pages.filter(p => p.page >= startP && p.page <= endP);
+  const lines = pages
+    .flatMap(p =>
+      String(p.text || '')
+        .split(/\n+/)
+        .map(l => ({ page: p.page, text: l.trim().replace(/^Ñ\s*/, '') }))
+    )
+    .filter(x => x.text.length > 18 && !/^(table des matières|sommaire|\d+\s+chapitre)/i.test(x.text));
+
+  const extractedFormulas = Array.isArray(notion?.formules) ? notion.formules.slice(0, 4) : [];
+  const extractedDefs = Array.isArray(notion?.definitions) ? notion.definitions.slice(0, 3) : [];
+  const extractedLessons = Array.isArray(notion?.lecons) ? notion.lecons.slice(0, 4) : [];
+
+  const matchedFormulaLines = lines
+    .filter(x => /[=∑Δ²∧]|cos|sin|loi|théorème/i.test(x.text))
+    .slice(0, 4)
+    .map(x => ({ expression: x.text.slice(0, 105), sens_physique: `Page ${x.page} — relation clé extraite du chapitre.` }));
+
+  const formulaEntries = [
+    ...extractedFormulas.map(f => ({ expression: String(f).slice(0, 105), sens_physique: `Pages ${startP}–${endP} — relation structurante du cours.` })),
+    ...matchedFormulaLines
+  ].slice(0, 4);
+
+  const safeTitle = String(notion?.titre || d.cours.titre).replace(/["[\]()]/g, '').slice(0, 34);
+  const flowLabels = extractedLessons.length >= 2
+    ? extractedLessons.map((l, idx) => `${idx + 1}. ${String(l.titre || l).slice(0, 26)}`)
+    : [`1. Cadre (p.${startP})`, `2. ${safeTitle}`, '3. Relations & Preuves', '4. Cas pratique'];
+
+  const mmd = `flowchart LR\n  ${flowLabels.map((lbl, i) => `N${i}["${lbl.replace(/"/g, '')}"]`).join(' --> ')}`;
 
   return renderVisualSheetHtml({
     titre: notion?.titre || d.cours.titre,
-    image_mentale: lines.slice(0, 2).join(' — ') || notion?.resume,
-    analogie_express: "Identifier le système, les interactions et leur orientation avant de poser la relation formelle.",
-    formules_cles: (formulas.length ? formulas : lines.slice(1, 4)).map(f => ({
-      expression: f.slice(0, 95),
-      sens_physique: `Page ${pageObj?.page || 1} — contrôler l'homogénéité et les unités SI.`
-    })),
+    image_mentale: notion?.resume || extractedDefs[0] || lines.slice(0, 2).map(x => x.text).join(' — '),
+    analogie_express: extractedDefs[0]
+      ? `À partir du texte (p. ${startP}) : ${extractedDefs[0]}`
+      : `Relier chaque notion de « ${notion?.titre || d.cours.titre} » à sa cause et à ses conditions d'application (pages ${startP} à ${endP}).`,
+    formules_cles: formulaEntries.length
+      ? formulaEntries
+      : lines.slice(0, 3).map(x => ({ expression: x.text.slice(0, 105), sens_physique: `Repère clé (Page ${x.page})` })),
     vrai_vs_faux: {
-      a_retenir: 'Définir le référentiel et orienter les axes sur un schéma clair.',
-      piege_a_eviter: 'Projeter une relation vectorielle sans vérifier le signe algébrique.'
+      a_retenir: extractedDefs[1] || extractedDefs[0] || lines[0]?.text || `Maîtriser le mécanisme central de « ${notion?.titre || d.cours.titre} » (p. ${startP}).`,
+      piege_a_eviter: 'Appliquer un résultat hors de ses hypothèses de validité ou confondre signe, unité et sens de variation.'
     },
-    etapes_methode: [
-      'Isoler le système étudié et convertir les données en unités SI.',
-      'Tracer le schéma orienté des grandeurs en jeu.',
-      'Écrire la relation littérale puis isoler l’inconnue avant le calcul.'
-    ],
+    etapes_methode: extractedLessons.length >= 2
+      ? extractedLessons.slice(0, 4).map(l => `${l.titre || l}${l.page ? ` (Page ${l.page})` : ''}`)
+      : [
+          `1. Poser le cadre et les données exactes du passage (Page ${startP}).`,
+          `2. Relier la notion aux lois clés du chapitre sans sauter d’étape.`,
+          `3. Vérifier la cohérence du résultat, le signe et les unités.`
+        ],
     mermaid_code: mmd,
-    defi_flash: `Restituer sans support l'idée maîtresse de « ${notion?.titre || d.cours.titre} » (page ${pageObj?.page || 1}).`
+    defi_flash: `Restituer de mémoire les points directeurs de « ${notion?.titre || d.cours.titre} » (pages ${startP}–${endP}) puis cliquer sur « Générer via Gemini » pour une synthèse complète.`
   });
 }
 
@@ -1212,22 +1278,68 @@ async function renderMermaidInBox(el, code) {
   if (!el || !code) return;
   const cleaned = String(code).replace(/```mermaid|```/g, '').trim();
   const labels = [...cleaned.matchAll(/"([^"]{2,65})"/g)].map(m => m[1]);
-  const nodes = labels.length
+  const nodes = (labels.length
     ? labels
-    : cleaned.split(/\n+/).map(l => l.replace(/^flowchart\s+\w+|^mindmap/i, '').trim()).filter(Boolean).slice(0, 6);
+    : cleaned.split(/\n+/).map(l => l.replace(/^flowchart\s+\w+|^mindmap/i, '').trim()).filter(Boolean)
+  ).slice(0, 5);
 
   if (nodes.length >= 2) {
+    const boxW = 158;
+    const gap = 30;
+    const h = 72;
+    const padX = 8;
+    const totalW = padX * 2 + nodes.length * boxW + (nodes.length - 1) * gap;
+    const tones = [
+      { fill: 'rgba(68, 129, 181, 0.14)', stroke: '#4481b5' },
+      { fill: 'rgba(52, 135, 148, 0.14)', stroke: '#348794' },
+      { fill: 'rgba(58, 139, 104, 0.14)', stroke: '#3a8b68' },
+      { fill: 'rgba(184, 121, 46, 0.14)', stroke: '#b8792e' },
+      { fill: 'rgba(68, 129, 181, 0.14)', stroke: '#4481b5' }
+    ];
+
+    const wrapLines = txt => {
+      const words = String(txt).split(/\s+/);
+      const out = [];
+      let cur = '';
+      for (const w of words) {
+        if (cur && (cur.length + w.length + 1 > 21)) {
+          out.push(cur);
+          cur = w;
+          if (out.length >= 2) break;
+        } else {
+          cur = cur ? `${cur} ${w}` : w;
+        }
+      }
+      if (cur && out.length < 2) out.push(cur);
+      return out.length ? out : [txt.slice(0, 21)];
+    };
+
     el.innerHTML = `
-      <div style="display:flex; flex-wrap:wrap; align-items:center; gap:8px; padding:6px 2px;">
-        ${nodes.map((lbl, idx) => `
-          <div style="padding:7px 11px; border-radius:8px; background:var(--bg-muted); border:1px solid var(--border); font-size:12px; font-weight:500;">
-            ${cleanText(lbl)}
-          </div>
-          ${idx < nodes.length - 1 ? '<span style="color:var(--accent); font-weight:700;">→</span>' : ''}
-        `).join('')}
-      </div>
+      <svg viewBox="0 0 ${totalW} ${h}" style="width:100%; min-width:${Math.min(540, totalW)}px; height:auto; display:block;" role="img" aria-label="Schéma visuel de la leçon">
+        <defs>
+          <marker id="diag-arrow" markerWidth="7" markerHeight="7" refX="6" refY="3.5" orient="auto">
+            <path d="M0,0.5 L6.5,3.5 L0,6.5 z" fill="#4481b5" />
+          </marker>
+        </defs>
+        ${nodes.map((lbl, idx) => {
+          const x = padX + idx * (boxW + gap);
+          const t = tones[idx % tones.length];
+          const lines = wrapLines(stripKeyboardEmojis(lbl));
+          const arrowSvg = idx < nodes.length - 1
+            ? `<line x1="${x + boxW + 2}" y1="${h / 2}" x2="${x + boxW + gap - 4}" y2="${h / 2}" stroke="#4481b5" stroke-width="1.8" marker-end="url(#diag-arrow)" />`
+            : '';
+          return `
+            <g>
+              <rect x="${x}" y="8" width="${boxW}" height="${h - 16}" rx="10" fill="${t.fill}" stroke="${t.stroke}" stroke-opacity="0.5" stroke-width="1.3" />
+              <text x="${x + boxW / 2}" y="${lines.length > 1 ? 31 : 40}" text-anchor="middle" font-size="11.5" font-weight="600" fill="currentColor">
+                ${lines.map((ln, li) => `<tspan x="${x + boxW / 2}" dy="${li === 0 ? 0 : 14}">${escapeHtml(ln)}</tspan>`).join('')}
+              </text>
+            </g>
+            ${arrowSvg}
+          `;
+        }).join('')}
+      </svg>
     `;
-    renderMathInElementSafe(el);
     return;
   }
   el.innerHTML = `<pre style="font-size:12px; color:var(--text-muted); margin:0;">${escapeHtml(cleaned)}</pre>`;
@@ -2020,46 +2132,44 @@ function renderCompositionStudio(root) {
   const lastGraded = compositions.find(c => c.statut === 'corrigee');
 
   if (active && (active.statut === 'en_cours' || active.statut === 'a_rendre')) {
+    const draftVal = state.examDrafts[active.id] ?? active.copie_texte ?? '';
+    const countWords = txt => (txt.trim() ? txt.trim().split(/\s+/).length : 0);
+
     root.innerHTML = `
       <div class="page-wrap">
         <div class="exam-bar">
           <div style="display:flex; align-items:center; gap:12px; flex-wrap:wrap;">
             <div id="comp-clock" class="exam-clock">04:00:00</div>
             <span class="subtle-badge amber">Conditions d'examen</span>
-            <span class="subtle-badge">${cleanText(active.titre_epreuve)}</span>
+            <span class="subtle-badge blue">${cleanText(active.titre_epreuve)}</span>
           </div>
-          <button type="button" class="btn-primary" id="btn-submit-exam-top">Remettre la copie</button>
+          <div style="display:flex; gap:8px; align-items:center;">
+            <span id="exam-word-count" class="subtle-badge">${countWords(draftVal)} mot(s)</span>
+            <button type="button" class="btn-primary" id="btn-submit-exam-top">Remettre la copie</button>
+          </div>
         </div>
 
-        <section class="card" style="margin-bottom:16px;">
-        <div class="section-label"><span>${icon('globe', 13)} ${cleanText(t('profile_lang_title'))}</span></div>
-        <div style="font-size:12.5px; color:var(--text-muted); margin-bottom:10px;">${cleanText(t('profile_lang_hint'))}</div>
-        <label class="field" style="max-width:340px;">
-          <span>${cleanText(t('lang_label'))}</span>
-          <select id="prof-lang-sel">
-            ${SUPPORTED_LANGUAGES.map(l => `<option value="${escapeHtml(l.code)}" ${l.code === state.lang ? 'selected' : ''}>${cleanText(l.label)}</option>`).join('')}
-          </select>
-        </label>
-      </section>
-
-      <div class="bento-grid-2">
+        <div class="bento-grid-2">
           <div class="card">
             <div class="section-label">
-              <span>Énoncé</span>
+              <span>Énoncé de l'épreuve</span>
               <div style="display:flex; gap:4px; align-items:center;">
                 <button type="button" class="btn-outline btn-xs" id="exam-zoom-out">${icon('minus', 12)}</button>
                 <span style="font-variant-numeric:tabular-nums;">${state.examZoom}%</span>
                 <button type="button" class="btn-outline btn-xs" id="exam-zoom-in">${icon('plus', 12)}</button>
               </div>
             </div>
-            <div style="font-size:${state.examZoom}%; line-height:1.7; white-space:pre-wrap;">${cleanText(active.enonce)}</div>
+            <div id="exam-enonce-body" style="font-size:${state.examZoom}%; line-height:1.72; white-space:pre-wrap;">${cleanText(active.enonce)}</div>
           </div>
 
           <div class="card">
-            <div class="section-label"><span>Rédaction & remise</span></div>
-            <textarea id="exam-live-answer" rows="12" placeholder="Rédiger la copie ici ou joindre une photo de la feuille manuscrite…" style="width:100%; padding:10px; border-radius:6px; background:var(--bg-input); border:1px solid var(--border-strong); margin-bottom:10px;"></textarea>
+            <div class="section-label">
+              <span>Rédaction & remise de la copie</span>
+              <span class="subtle-badge">Barème strict sur 20</span>
+            </div>
+            <textarea id="exam-live-answer" class="exam-answer-pad" rows="13" placeholder="Rédige clairement tes réponses exercice par exercice (données, formule, raisonnement, unités) ou joins une photo de ta feuille manuscrite…">${escapeHtml(draftVal)}</textarea>
 
-            <div style="display:flex; justify-content:space-between; align-items:center; gap:10px;">
+            <div style="display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap;">
               <label class="btn-outline btn-sm" style="cursor:pointer;">
                 ${icon('camera', 14)} Joindre un scan / photo
                 <input type="file" id="input-copy-photo" accept="image/*" capture="environment" style="display:none;" />
@@ -2070,6 +2180,15 @@ function renderCompositionStudio(root) {
         </div>
       </div>
     `;
+
+    renderMathInElementSafe(root.querySelector('#exam-enonce-body'));
+
+    const answerTa = root.querySelector('#exam-live-answer');
+    const wcBadge = root.querySelector('#exam-word-count');
+    answerTa?.addEventListener('input', () => {
+      state.examDrafts[active.id] = answerTa.value;
+      if (wcBadge) wcBadge.textContent = `${countWords(answerTa.value)} mot(s)`;
+    });
 
     const tick = () => {
       const rem = Math.max(0, Math.floor((active.fin_prevue_ms - (Date.now() + state.serverClockOffsetMs)) / 1000));
@@ -2082,8 +2201,16 @@ function renderCompositionStudio(root) {
     tick();
     state.compInterval = setInterval(tick, 1000);
 
-    root.querySelector('#exam-zoom-in')?.addEventListener('click', () => { state.examZoom = Math.min(135, state.examZoom + 10); renderCompositionStudio(root); });
-    root.querySelector('#exam-zoom-out')?.addEventListener('click', () => { state.examZoom = Math.max(80, state.examZoom - 10); renderCompositionStudio(root); });
+    root.querySelector('#exam-zoom-in')?.addEventListener('click', () => {
+      state.examZoom = Math.min(135, state.examZoom + 10);
+      const bodyEl = root.querySelector('#exam-enonce-body');
+      if (bodyEl) bodyEl.style.fontSize = `${state.examZoom}%`;
+    });
+    root.querySelector('#exam-zoom-out')?.addEventListener('click', () => {
+      state.examZoom = Math.max(80, state.examZoom - 10);
+      const bodyEl = root.querySelector('#exam-enonce-body');
+      if (bodyEl) bodyEl.style.fontSize = `${state.examZoom}%`;
+    });
     root.querySelector('#input-copy-photo')?.addEventListener('change', e => {
       const f = e.target.files?.[0];
       if (!f) return;
@@ -2103,12 +2230,12 @@ function renderCompositionStudio(root) {
         return;
       }
       btn.disabled = true;
-      btn.textContent = 'Correction…';
+      btn.textContent = 'Correction stricte…';
 
       let correction_navigateur = null;
       try {
         const gem = await callGeminiFromBrowser({
-          systemInstruction: `Évalue rigoureusement cette copie sur 20 selon le barème, sans emoji.\n${buildLanguageDirective(state.lang)}`,
+          systemInstruction: `Évalue STRICTEMENT et honnêtement cette copie sur 20 selon 3 critères (Pertinence /8, Exactitude scientifique /8, Clarté & Unités /4). Si la copie contient du charabia clavier ou est hors-sujet, mets 0/20 avec explication claire. Zéro emoji.\n${buildLanguageDirective(state.lang)}`,
           userPrompt: `SUJET :\n${active.enonce}\n\nCOPIE :\n${copie_texte || '[Copie manuscrite jointe]'}`,
           jsonSchema: {
             type: 'OBJECT',
@@ -2134,6 +2261,7 @@ function renderCompositionStudio(root) {
           langue: state.lang
         })
       });
+      delete state.examDrafts[active.id];
       state.activeComp = null;
       state.stagedCopyImage = null;
       sensory.playEarcon('success');
@@ -2141,6 +2269,10 @@ function renderCompositionStudio(root) {
     });
     return;
   }
+
+  const protos = state.apcPrototypes || [];
+  const selectedProto = protos[0] || null;
+  const previewEp = state.generatedPreviewExam;
 
   root.innerHTML = `
     <div class="page-wrap">
@@ -2154,9 +2286,9 @@ function renderCompositionStudio(root) {
         </div>
         <form id="form-launch-4h" style="display:flex; gap:10px; align-items:flex-end; flex-wrap:wrap;">
           <label class="field" style="flex:2; min-width:220px;">
-            <span>Sujet</span>
+            <span>Épreuve disponible</span>
             <select id="sel-epreuve">
-              ${epreuves.map(ep => `<option value="${ep.id}">${cleanText(ep.matiere)} — ${cleanText(ep.titre)}</option>`).join('')}
+              ${epreuves.map(ep => `<option value="${ep.id}" ${previewEp?.id === ep.id ? 'selected' : ''}>${cleanText(ep.matiere)} — ${cleanText(ep.titre)}</option>`).join('')}
             </select>
           </label>
           <label class="field" style="flex:1; min-width:160px;">
@@ -2166,30 +2298,76 @@ function renderCompositionStudio(root) {
               <option value="180">3 heures (03:00:00)</option>
               <option value="120">2 heures (02:00:00)</option>
               <option value="60">1 heure (01:00:00)</option>
+              <option value="20">20 min (Contrôle rapide)</option>
             </select>
           </label>
           <button type="submit" class="btn-primary">${icon('play', 13)} ${cleanText(t('exam_start'))}</button>
         </form>
-        ${(state.apcPrototypes || []).length && state.bibliotheque.cours.length ? `
-          <div style="margin-top:12px; padding-top:12px; border-top:1px solid var(--border); display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
-            <span style="font-size:12px; color:var(--text-muted);">${cleanText(t('exam_apc_gen_label'))}</span>
-            <select id="sel-apc-proto" class="field" style="flex:1; min-width:220px; padding:5px 8px; border-radius:6px; background:var(--bg-input); border:1px solid var(--border-strong); font-size:12px;">
-              ${state.apcPrototypes.map(p => `<option value="${escapeHtml(p.id)}">${cleanText(p.code_officiel)} — ${cleanText(p.titre)}</option>`).join('')}
-            </select>
-            <button type="button" class="btn-outline btn-sm" id="btn-gen-apc-epreuve">${icon('sparkles', 13)} ${cleanText(t('exam_apc_gen_btn'))}</button>
+        ${protos.length && state.bibliotheque.cours.length ? `
+          <div style="margin-top:14px; padding-top:14px; border-top:1px solid var(--border);">
+            <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
+              <span style="font-size:12px; font-weight:500; color:var(--text-main);">${cleanText(t('exam_apc_gen_label'))}</span>
+              <select id="sel-apc-proto" class="field" style="flex:1; min-width:240px; padding:6px 10px; border-radius:8px; background:var(--bg-input); border:1px solid var(--border-strong); font-size:12px;">
+                ${protos.map(p => `<option value="${escapeHtml(p.id)}">${cleanText(p.code_officiel)} — ${cleanText(p.titre)}</option>`).join('')}
+              </select>
+              <button type="button" class="btn-accent btn-sm" id="btn-gen-apc-epreuve">${icon('sparkles', 13)} ${cleanText(t('exam_apc_gen_btn'))}</button>
+            </div>
+            <div id="apc-proto-preview" class="apc-proto-preview">
+              ${selectedProto ? `
+                <strong>${cleanText(selectedProto.ministere)}</strong> (${cleanText(selectedProto.cycle)} • ${selectedProto.duree_recommandee_min} min)
+                <ul style="margin:5px 0 0; padding-left:18px; color:var(--text-muted);">
+                  ${selectedProto.structure_officielle.map(s => `<li><strong>${cleanText(s.partie)}</strong> : ${cleanText(s.detail)}</li>`).join('')}
+                </ul>
+              ` : ''}
+            </div>
           </div>
         ` : ''}
       </section>
 
+      ${previewEp ? `
+        <section class="card tone-blue" style="margin-bottom:18px; border-color:var(--accent-border);">
+          <div class="section-label">
+            <span style="color:var(--accent);">${icon('sparkles', 13)} Épreuve générée prête à composer : ${cleanText(previewEp.titre)}</span>
+            <button type="button" class="btn-primary btn-sm" id="btn-start-generated-now">${icon('play', 13)} Démarrer cette composition</button>
+          </div>
+          <div style="max-height:240px; overflow-y:auto; font-size:13px; line-height:1.62; white-space:pre-wrap; padding:10px 12px; border-radius:8px; background:var(--bg-panel); border:1px solid var(--border);">${cleanText(previewEp.enonce)}</div>
+        </section>
+      ` : ''}
+
       ${lastGraded ? renderGradedSplitView(lastGraded) : ''}
     </div>
   `;
+
+  const protoSel = root.querySelector('#sel-apc-proto');
+  const protoPreviewBox = root.querySelector('#apc-proto-preview');
+  protoSel?.addEventListener('change', () => {
+    const chosen = protos.find(p => p.id === protoSel.value);
+    if (!chosen || !protoPreviewBox) return;
+    protoPreviewBox.innerHTML = `
+      <strong>${cleanText(chosen.ministere)}</strong> (${cleanText(chosen.cycle)} • ${chosen.duree_recommandee_min} min)
+      <ul style="margin:5px 0 0; padding-left:18px; color:var(--text-muted);">
+        ${chosen.structure_officielle.map(s => `<li><strong>${cleanText(s.partie)}</strong> : ${cleanText(s.detail)}</li>`).join('')}
+      </ul>
+    `;
+  });
+
+  root.querySelector('#btn-start-generated-now')?.addEventListener('click', async () => {
+    if (!previewEp) return;
+    const res = await api('/api/compositions/demarrer', {
+      method: 'POST',
+      body: JSON.stringify({ epreuve_id: previewEp.id, duree_minutes: previewEp.duree_recommandee_min || 120 })
+    });
+    state.generatedPreviewExam = null;
+    state.activeComp = res.composition;
+    await loadAndRenderComposition(root);
+  });
 
   root.querySelector('#form-launch-4h')?.addEventListener('submit', async e => {
     e.preventDefault();
     const epreuve_id = Number(root.querySelector('#sel-epreuve').value);
     const duree_minutes = Number(root.querySelector('#sel-duree').value);
     const res = await api('/api/compositions/demarrer', { method: 'POST', body: JSON.stringify({ epreuve_id, duree_minutes }) });
+    state.generatedPreviewExam = null;
     state.activeComp = res.composition;
     await loadAndRenderComposition(root);
   });
@@ -2200,14 +2378,15 @@ function renderCompositionStudio(root) {
     const targetCoursId = state.activeCoursId || state.bibliotheque.cours[0]?.id;
     if (!targetCoursId) return showToast('Importe d’abord un document de cours.');
     btn.disabled = true;
-    btn.textContent = 'Génération APC…';
+    btn.textContent = 'Génération épreuve…';
     try {
-      await api('/api/epreuves/generer-apc', {
+      const genRes = await api('/api/epreuves/generer-apc', {
         method: 'POST',
         body: JSON.stringify({ cours_id: targetCoursId, prototype_id: protoId, langue: state.lang })
       });
+      state.generatedPreviewExam = genRes.epreuve || null;
       sensory.playEarcon('success');
-      showToast('Épreuve APC générée à partir de ton document.');
+      showToast('Épreuve prête : vérifie l’aperçu ci-dessous puis clique sur Démarrer.');
       await loadAndRenderComposition(root);
     } catch (err) {
       showToast(err.message);
@@ -2221,16 +2400,17 @@ function renderCompositionStudio(root) {
     if (!f) return;
     showToast('Lecture du sujet PDF…');
     const { pages } = await extractFilePages(f);
-    await api('/api/epreuves', {
+    const imp = await api('/api/epreuves', {
       method: 'POST',
       body: JSON.stringify({
         titre: f.name.replace(/\.[^.]+$/, ''),
-        matiere: 'Physique',
+        matiere: 'Cours importé',
         enonce: pages.map(p => `[Page ${p.page}]\n${p.text}`).join('\n\n')
       })
     });
+    state.generatedPreviewExam = imp.epreuve || null;
     await loadAndRenderComposition(root);
-    showToast('Sujet ajouté.');
+    showToast('Sujet ajouté et affiché en aperçu.');
   });
 
   root.querySelector('#btn-debrief-tutor')?.addEventListener('click', () => {
@@ -2243,21 +2423,26 @@ function renderCompositionStudio(root) {
 
 function renderGradedSplitView(comp) {
   const c = comp.correction || {};
+  const noteVal = Number(c.note_sur_20 ?? 0);
+  const noteTone = noteVal >= 12 ? 'green' : noteVal >= 8 ? 'blue' : 'amber';
   return `
     <div class="bento-grid-2">
       <section class="card">
         <div class="section-label">
           <span>Compte rendu de correction</span>
-          <span class="subtle-badge blue">${c.note_sur_20 ?? 14} / 20</span>
+          <span class="subtle-badge ${noteTone}">${noteVal} / 20</span>
         </div>
         <div style="font-weight:600; margin-bottom:10px;">${cleanText(comp.titre_epreuve)}</div>
 
-        ${(c.bareme || []).map((b, idx) => {
-          const pct = 65 + (idx % 3) * 10;
+        ${(c.bareme || []).map(b => {
+          const m = String(b).match(/(\d+(?:[.,]\d+)?)\s*\/\s*(\d+(?:[.,]\d+)?)/);
+          const pct = m && Number(m[2]) > 0
+            ? Math.min(100, Math.max(0, Math.round((Number(m[1].replace(',', '.')) / Number(m[2].replace(',', '.'))) * 100)))
+            : Math.round((noteVal / 20) * 100);
           return `
             <div style="margin-bottom:10px;">
               <div style="font-size:12px; margin-bottom:4px;">${cleanText(b)}</div>
-              <div class="prog-bar"><div class="prog-fill blue" style="width:${pct}%"></div></div>
+              <div class="prog-bar"><div class="prog-fill blue" style="width:${Math.max(2, pct)}%"></div></div>
             </div>
           `;
         }).join('')}
@@ -2267,7 +2452,7 @@ function renderGradedSplitView(comp) {
           ${(c.points_forts || []).map(pf => `<span class="subtle-badge green">${cleanText(pf)}</span>`).join('')}
         </div>
 
-        <div style="font-size:12px; font-weight:600; margin:12px 0 6px;">Axes de correction</div>
+        <div style="font-size:12px; font-weight:600; margin:12px 0 6px;">Critères / Axes à corriger</div>
         <div style="display:flex; gap:5px; flex-wrap:wrap;">
           ${(c.erreurs_types || []).map(er => `<span class="subtle-badge amber">${cleanText(er)}</span>`).join('')}
         </div>
@@ -2281,7 +2466,7 @@ function renderGradedSplitView(comp) {
 
       <section class="card">
         <div class="section-label"><span>Copie remise</span></div>
-        ${comp.copie_image_dataurl ? `<img src="${comp.copie_image_dataurl}" alt="Copie" style="width:100%; border-radius:6px; margin-bottom:10px;" />` : ''}
+        ${comp.copie_image_dataurl ? `<img src="${comp.copie_image_dataurl}" alt="Copie" style="width:100%; border-radius:8px; margin-bottom:10px;" />` : ''}
         <div class="copy-sheet">
           <div style="white-space:pre-wrap;">${cleanText(comp.copie_texte)}</div>
         </div>
@@ -2469,17 +2654,6 @@ function renderBibliotheque(root) {
 
   root.innerHTML = `
     <div class="page-wrap">
-      <section class="card" style="margin-bottom:16px;">
-        <div class="section-label"><span>${icon('globe', 13)} ${cleanText(t('profile_lang_title'))}</span></div>
-        <div style="font-size:12.5px; color:var(--text-muted); margin-bottom:10px;">${cleanText(t('profile_lang_hint'))}</div>
-        <label class="field" style="max-width:340px;">
-          <span>${cleanText(t('lang_label'))}</span>
-          <select id="prof-lang-sel">
-            ${SUPPORTED_LANGUAGES.map(l => `<option value="${escapeHtml(l.code)}" ${l.code === state.lang ? 'selected' : ''}>${cleanText(l.label)}</option>`).join('')}
-          </select>
-        </label>
-      </section>
-
       <div class="bento-grid-2">
         <section class="card">
           <div class="section-label"><span>${icon('library', 13)} Documents indexés (${shownCours.length})</span></div>
@@ -2605,24 +2779,30 @@ async function renderCognitiveAndSettings(root) {
         </section>
 
         <section class="card">
-          <div class="section-label"><span>${icon('key', 13)} Connexion directe Gemini</span></div>
-          <div style="font-size:12.5px; color:var(--text-muted); margin-bottom:12px;">
-            Clé configurée : <strong>${cleanText(sante.type_cle)}</strong> • Modèle : <code>${cleanText(sante.modele_ia)}</code>
-          </div>
-          <form id="form-key-update" style="display:flex; flex-direction:column; gap:10px;">
-            <label class="field">
-              <span>Clé API (.env local)</span>
-              <input id="inp-new-key" type="password" placeholder="AIzaSy... ou AQ.Ab8..." />
-            </label>
-            <label class="field">
-              <span>Modèle</span>
-              <input id="inp-new-model" type="text" value="${escapeHtml(sante.modele_ia)}" />
-            </label>
-            <div>
-              <button type="submit" class="btn-primary btn-sm">${icon('key', 13)} Enregistrer et vérifier</button>
+          <div class="section-label"><span>${icon('sliders', 13)} Ce que règle ton profil personnel WISE</span></div>
+          <p style="font-size:12.5px; color:var(--text-muted); line-height:1.6; margin:0 0 12px;">
+            Tes réglages d’âge, de palier (1 à 5) et de langue ajustent en temps réel le niveau de langage du tuteur, la profondeur des fiches et la complexité des exercices générés à partir de tes documents.
+          </p>
+          <details class="dev-accordion">
+            <summary>Paramètres avancés (Développeur • Moteur IA local)</summary>
+            <div style="font-size:12px; color:var(--text-muted); margin:10px 0;">
+              Moteur actif : <strong>${cleanText(sante.type_cle)}</strong> • Modèle par défaut : <code>${cleanText(sante.modele_ia)}</code>
             </div>
-            <div id="key-test-feedback" style="font-size:12px;"></div>
-          </form>
+            <form id="form-key-update" style="display:flex; flex-direction:column; gap:10px;">
+              <label class="field">
+                <span>Clé API (.env local — optionnelle si déjà configurée)</span>
+                <input id="inp-new-key" type="password" placeholder="AIzaSy... ou AQ.Ab8..." />
+              </label>
+              <label class="field">
+                <span>Modèle IA préféré</span>
+                <input id="inp-new-model" type="text" value="${escapeHtml(sante.modele_ia)}" />
+              </label>
+              <div>
+                <button type="submit" class="btn-outline btn-sm">${icon('key', 13)} Enregistrer et vérifier</button>
+              </div>
+              <div id="key-test-feedback" style="font-size:12px;"></div>
+            </form>
+          </details>
         </section>
       </div>
     </div>
@@ -2877,6 +3057,20 @@ document.getElementById('btn-sound-toggle')?.addEventListener('click', () => {
   const lblSlot = document.getElementById('lbl-sound-slot');
   if (icoSlot) icoSlot.innerHTML = icon(sensory.soundEnabled ? 'volume2' : 'volumeX', 15);
   if (lblSlot) lblSlot.textContent = sensory.soundEnabled ? t('sound_on') : t('sound_muted');
+});
+
+document.addEventListener('pointerdown', e => {
+  if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+  const btn = e.target.closest('.btn-primary, .btn-accent, .btn-outline, .btn-sidebar-action, .citation-btn, .quick-btn, .send-sq-btn, .nav-item, .seg-item, .btn-listen-inline');
+  if (!btn || btn.disabled) return;
+  const rect = btn.getBoundingClientRect();
+  const wave = document.createElement('span');
+  wave.className = 'btn-ripple-wave';
+  wave.style.left = `${(e.clientX || rect.left + rect.width / 2) - rect.left}px`;
+  wave.style.top = `${(e.clientY || rect.top + rect.height / 2) - rect.top}px`;
+  btn.appendChild(wave);
+  wave.addEventListener('animationend', () => wave.remove(), { once: true });
+  setTimeout(() => { if (wave.isConnected) wave.remove(); }, 500);
 });
 
 sensory.setSpeechFetcher(({ text, voice, lang }) =>

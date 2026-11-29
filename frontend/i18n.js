@@ -1,4 +1,4 @@
-// Moteur léger d'internationalisation (i18n) pour Agent Pédagogue / WISE — zéro dépendance externe
+// Moteur léger d'internationalisation (i18n) pour WISE — zéro dépendance externe
 
 export const SUPPORTED_LANGUAGES = [
   { code: 'fr', label: 'Français', bcp47: 'fr-FR', dir: 'ltr', aiName: 'French (Français)' },
@@ -21,7 +21,7 @@ export const TRANSLATIONS = {
     nav_exam: 'Composition',
     nav_planning: 'Planning',
     nav_docs: 'Documents',
-    nav_profile: 'Profil & Clé IA',
+    nav_profile: 'Profil cognitif',
     btn_import_pdf: 'Importer un PDF',
     theme_night: 'Mode Nuit',
     theme_day: 'Mode Jour',
@@ -63,7 +63,7 @@ export const TRANSLATIONS = {
     nav_exam: 'Mock Exam',
     nav_planning: 'Schedule',
     nav_docs: 'Documents',
-    nav_profile: 'Profile & AI Key',
+    nav_profile: 'Cognitive Profile',
     btn_import_pdf: 'Import PDF',
     theme_night: 'Dark Mode',
     theme_day: 'Light Mode',

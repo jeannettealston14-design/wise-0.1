@@ -26,6 +26,7 @@ import {
   selectRelevantChunks,
   verifyCitationsInCourse,
   tokenizeFr,
+  evaluateCompositionLocally,
   synthesizeSpeechGemini,
   GEMINI_TTS_VOICES
 } from './ia.mjs';
@@ -2043,9 +2044,10 @@ ${mode_vocal ? '- Ne mets PAS de bloc « Vérification active : » figé en voca
       const iaRes = await appelerServiceIA({
         utilisateur: user,
         fonction: 'generation_epreuve_apc',
-        roleSysteme: `Tu es un inspecteur pédagogique expert de l'Approche Par les Compétences (${proto.ministere}). Rédige une épreuve complète, fidèle aux notions réelles du cours fourni et à la structure officielle demandée, avec formules LaTeX propres si scientifiques, et ZÉRO emoji.\n${buildBackendLanguageRule(langue)}`,
+        roleSysteme: `Tu es un inspecteur pédagogique expert de l'Approche Par les Compétences (${proto.ministere}). Rédige une épreuve complète, fidèle aux notions réelles du cours fourni et à la structure officielle demandée, avec un barème explicite sur 20 points réparti par exercice/tâche, formules LaTeX propres si scientifiques, et ZÉRO emoji.\n${buildBackendLanguageRule(langue)}`,
         contexte: sliceText,
         tache: `Prototype cible : ${proto.titre} (${proto.code_officiel}, ${proto.duree_recommandee_min} min).\nStructure officielle à respecter :\n${protoGuide}\nNotions couvertes : ${chosenNotions.map(n => n.titre).join(', ') || cours.titre}.`,
+        useWebSearch: sliceText.length < 1500,
         jsonSchema: {
           type: 'OBJECT',
           properties: {
@@ -2055,11 +2057,18 @@ ${mode_vocal ? '- Ne mets PAS de bloc « Vérification active : » figé en voca
           },
           required: ['titre', 'enonce_complet', 'duree_minutes']
         },
-        fallbackFn: () => ({
-          titre: `${proto.code_officiel} — ${cours.titre}`,
-          duree_minutes: proto.duree_recommandee_min,
-          enonce_complet: `ÉPREUVE TYPE APC (${proto.ministere} — Durée : ${proto.duree_recommandee_min} min — Barème : 20 points)\nDocument source : ${cours.titre}\n\n${protoGuide}\n\nConsigne sur les notions étudiées (${chosenNotions.map(n => n.titre).join(', ')}) :\n1. Définis avec précision les lois et grandeurs étudiées (Pages ${chosenNotions.map(n => n.page_debut).join(', ')}).\n2. Résous une situation concrète mobilisant ces relations en précisant le système, les hypothèses et les unités SI.`
-        })
+        fallbackFn: () => {
+          const excerpts = chosenNotions.slice(0, 3).map((n, idx) => {
+            const pObj = cours.pages.find(p => p.page === n.page_debut);
+            const snippet = String(pObj?.text || n.resume || '').replace(/\s+/g, ' ').slice(0, 220);
+            return `Exercice ${idx + 1} — ${n.titre} (Page PDF ${n.page_debut}) :\nContexte extrait : « ${snippet} »\n1. Explique le principe fondamental mobilisé et précise les hypothèses.\n2. Résous une application concrète en justifiant les étapes et les unités.`;
+          }).join('\n\n');
+          return {
+            titre: `${proto.code_officiel} — ${cours.titre}`,
+            duree_minutes: proto.duree_recommandee_min,
+            enonce_complet: `ÉPREUVE TYPE (${proto.ministere} — Durée : ${proto.duree_recommandee_min} min — Barème : 20 points)\nDocument source : ${cours.titre}\n\n${protoGuide}\n\n${excerpts || `1. Présente les lois clés du cours.\n2. Applique ces relations sur un cas concret en justifiant chaque étape.`}`
+          };
+        }
       });
 
       const ep = {
@@ -2148,9 +2157,14 @@ ${mode_vocal ? '- Ne mets PAS de bloc « Vérification active : » figé en voca
       const iaRes = await appelerServiceIA({
         utilisateur: user,
         fonction: 'correction_composition',
-        roleSysteme: `Tu es un correcteur bienveillant d'examen officiel APC (MINESEC/MINEDUB/GCE/Bac). Ta correction est INDICATIVE. Évalue selon les 3 critères APC (Pertinence face aux consignes, Exactitude scientifique/outils, Cohérence et unités), ne compte jamais comme faux un passage signalé illisible, et donne exactement 3 conseils concrets.\n${buildBackendLanguageRule(langue)}`,
+        roleSysteme: `Tu es un correcteur rigoureux et juste d'examen (${comp.matiere || 'Académique'}). Ta correction est INDICATIVE.
+RÈGLES DE NOTATION STRICTES ET HONNÊTES :
+1. Vérifie d'abord la pertinence réelle face à l'énoncé. Si la copie contient du charabia clavier (lettres aléatoires, phrases hors sujet, quelques mots vagues sans réponse aux questions), attribue STRICTEMENT 0/20 (ou 0.5/20) sans aucune complaisance.
+2. Évalue selon 3 critères transparents sur 20 : Pertinence face aux questions (/8), Exactitude scientifique / concepts & outils (/8), Clarté, étapes et unités (/4).
+3. Détaille chaque ligne de \`bareme\` au format clair : « Critère ou Exercice : X / Y pts — justification ».
+4. Donne 3 conseils concrets et ZÉRO emoji.\n${buildBackendLanguageRule(langue)}`,
         contexte: `SUJET D'ÉPREUVE :\n${comp.enonce}\n\nCOPIE DE L'ÉLÈVE :\n${comp.copie_texte}`,
-        tache: 'Corrige cette copie sur 20 selon le barème du sujet.',
+        tache: 'Corrige honnêtement cette copie sur 20 selon le barème et explique chaque point attribué ou retiré.',
         jsonSchema: {
           type: 'OBJECT',
           properties: {
@@ -2164,37 +2178,7 @@ ${mode_vocal ? '- Ne mets PAS de bloc « Vérification active : » figé en voca
           },
           required: ['note_sur_20', 'bareme', 'commentaires', 'points_forts', 'erreurs_types', 'conseils']
         },
-        fallbackFn: () => {
-          const words = tokenizeFr(comp.copie_texte);
-          const hasFormulas = /pfd|newton|ec|em|vitesse|acceleration|travail|ressort|m\/s|joule|[=]/i.test(comp.copie_texte);
-          const baseScore = Math.min(18, Math.max(7, Math.round(words.length / 12) + (hasFormulas ? 5 : 1)));
-          return {
-            note_sur_20: baseScore,
-            bareme_estime: false,
-            bareme: [
-              `Exercice 1 (Plan incliné) : ${Math.round(baseScore * 0.55)} / 10 pts`,
-              `Exercice 2 (Ressort & Énergie) : ${baseScore - Math.round(baseScore * 0.55)} / 10 pts`
-            ],
-            commentaires: [
-              "La démarche d'analyse physique et l'identification des lois fondamentales sont présentes.",
-              "Pense à toujours préciser explicitement le système étudié et le caractère galiléen du référentiel avant de projeter ∑F = m·a.",
-              "Vérifie l'homogénéité littérale avant chaque application numérique."
-            ],
-            points_forts: [
-              'Structure claire des réponses par question',
-              hasFormulas ? 'Mobilisation pertinente des théorèmes énergétiques et dynamiques' : 'Effort de rédaction méthodique'
-            ],
-            erreurs_types: [
-              'Justification incomplète des hypothèses initiales (référentiel galiléen, bilan des forces)',
-              'Précision des unités SI en fin de calcul'
-            ],
-            conseils: [
-              'Commence chaque exercice de mécanique par : Système + Référentiel supposé galiléen + Bilan des forces.',
-              'Encadre toujours l’expression littérale avant de remplacer par les valeurs numériques.',
-              'Refais un quiz ciblé sur le PFD et la conservation de l’énergie mécanique pour consolider les automatismes.'
-            ]
-          };
-        }
+        fallbackFn: () => evaluateCompositionLocally(comp.enonce, comp.copie_texte)
       });
 
       comp.correction = {
@@ -2272,7 +2256,7 @@ const cfg = loadEnv();
 const PORT = Number(cfg.PORT) || 3000;
 server.listen(PORT, '0.0.0.0', () => {
   console.log(`========================================================`);
-  console.log(` Agent Pédagogue (Version Locale) démarré sur :`);
+  console.log(` WISE (Version Locale) démarré sur :`);
   console.log(` -> http://localhost:${PORT}`);
   console.log(` Mode DEV : ${cfg.MODE_DEV} | Modèle IA : ${cfg.MODELE_IA}`);
   console.log(`========================================================`);
