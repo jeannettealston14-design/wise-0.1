@@ -15,7 +15,12 @@ class SensoryEngine {
     this.currentEnergy = 0.08;
     this.onUserUtterance = null;
     this.preferredVoiceURI = localStorage.getItem('ap_voice_uri') || '';
+    this.languageBcp47 = 'fr-FR';
     this.bargeInInterval = null;
+  }
+
+  setLanguage(bcp47 = 'fr-FR') {
+    this.languageBcp47 = String(bcp47 || 'fr-FR');
   }
 
   ensureAudioContext() {
@@ -76,30 +81,38 @@ class SensoryEngine {
     }
   }
 
-  // Sélection intelligente des meilleures voix françaises neuronales (écarte les vieilles voix SAPI5 robotiques comme Hortense Desktop)
-  getRankedFrenchVoices() {
+  // Sélection intelligente des meilleures voix neuronales selon la langue active
+  getRankedVoicesForLanguage(bcp47 = this.languageBcp47) {
     if (!('speechSynthesis' in window)) return [];
     const all = window.speechSynthesis.getVoices();
-    const fr = all.filter(v => /^fr([-_]|$)/i.test(v.lang) || /french|français/i.test(v.name));
-    return fr.sort((a, b) => {
+    const base = String(bcp47 || 'fr-FR').split(/[-_]/)[0].toLowerCase();
+    const matched = all.filter(v => {
+      const langLow = String(v.lang || '').toLowerCase();
+      return langLow === base || langLow.startsWith(`${base}-`) || langLow.startsWith(`${base}_`);
+    });
+    const pool = matched.length ? matched : all;
+    return pool.sort((a, b) => {
       const score = v => {
         let s = 0;
         const n = v.name.toLowerCase();
         if (n.includes('natural') || n.includes('neural')) s += 100;
         if (n.includes('online')) s += 60;
-        if (n.includes('denise') || n.includes('henri') || n.includes('eloise') || n.includes('vivienne') || n.includes('remy')) s += 50;
+        if (n.includes('denise') || n.includes('henri') || n.includes('eloise') || n.includes('vivienne') || n.includes('remy') || n.includes('jenny') || n.includes('aria') || n.includes('guy')) s += 50;
         if (n.includes('google')) s += 45;
-        if (n.includes('thomas') || n.includes('amelie') || n.includes('audrey')) s += 30;
         if (!v.localService) s += 25;
-        if (n.includes('hortense') || n.includes('desktop')) s -= 80;
+        if (n.includes('desktop')) s -= 60;
         return s;
       };
       return score(b) - score(a);
     });
   }
 
+  getRankedFrenchVoices() {
+    return this.getRankedVoicesForLanguage(this.languageBcp47);
+  }
+
   pickBestVoice() {
-    const voices = this.getRankedFrenchVoices();
+    const voices = this.getRankedVoicesForLanguage(this.languageBcp47);
     if (this.preferredVoiceURI) {
       const found = voices.find(v => v.voiceURI === this.preferredVoiceURI);
       if (found) return found;
@@ -252,7 +265,7 @@ class SensoryEngine {
     } catch {}
 
     const rec = new SpeechRec();
-    rec.lang = 'fr-FR';
+    rec.lang = this.languageBcp47 || 'fr-FR';
     rec.interimResults = true;
     rec.continuous = false;
     rec.maxAlternatives = 1;
@@ -363,7 +376,7 @@ class SensoryEngine {
       }
 
       const utter = new SpeechSynthesisUtterance(part);
-      utter.lang = voice?.lang || 'fr-FR';
+      utter.lang = voice?.lang || this.languageBcp47 || 'fr-FR';
       if (voice) utter.voice = voice;
       utter.rate = voice?.name?.toLowerCase().includes('natural') ? 1.02 : 1.05;
       utter.pitch = 1.01;

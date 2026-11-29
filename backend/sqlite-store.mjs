@@ -15,7 +15,9 @@ const FTS_STOPWORDS = new Set([
   'sont', 'etre', 'avoir', 'faire', 'plus', 'moins', 'tout', 'tous', 'toute', 'comme',
   'donc', 'alors', 'mais', 'elle', 'elles', 'leur', 'leurs', 'nous', 'vous', 'quoi',
   'comment', 'pourquoi', 'quand', 'quel', 'quelle', 'quels', 'quelles', 'est', 'une',
-  'des', 'les', 'aux', 'par', 'sur', 'qui', 'que', 'pas', 'peux', 'peut', 'explique'
+  'des', 'les', 'aux', 'par', 'sur', 'qui', 'que', 'pas', 'peux', 'peut', 'explique',
+  'the', 'and', 'for', 'with', 'that', 'this', 'from', 'are', 'was', 'what', 'how',
+  'why', 'explain', 'between', 'about'
 ]);
 
 function getDb() {

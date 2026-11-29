@@ -10,6 +10,15 @@ import {
   clearCachedKeyConfig,
   ensureLocalBearerToken
 } from './gemini-client.js';
+import {
+  SUPPORTED_LANGUAGES,
+  getActiveLanguage,
+  setActiveLanguage,
+  getLanguageMeta,
+  t,
+  applyDocumentLanguage,
+  buildLanguageDirective
+} from './i18n.js';
 import { sensory } from './voice-engine.js';
 import { icon, stripKeyboardEmojis } from './icons.js';
 import { pdfViewer, loadPdfJsLib } from './pdf-viewer.js';
@@ -67,6 +76,7 @@ const state = {
   exoFeedback: {},
   // Calibrage Âge & Palier Cognitif (1 -> 5)
   calibration: loadLearnerCalibration(),
+  lang: getActiveLanguage(),
   pdfNightFilter: localStorage.getItem('ap_pdf_night') === '1',
   // Planning libre de l'élève
   schedule: loadCustomSchedule(),
@@ -428,6 +438,9 @@ async function refreshCoreData() {
     api('/api/accueil'),
     api('/api/bibliotheque')
   ]);
+  if (!localStorage.getItem('ap_lang') && accueil?.utilisateur?.langue) {
+    await applyUILanguage(accueil.utilisateur.langue, false);
+  }
   state.sante = sante;
   state.accueil = accueil;
   state.bibliotheque = bib;
@@ -478,6 +491,17 @@ function renderAccueil(root) {
 
   root.innerHTML = `
     <div class="page-wrap">
+      <section class="card" style="margin-bottom:16px;">
+        <div class="section-label"><span>${icon('globe', 13)} ${cleanText(t('profile_lang_title'))}</span></div>
+        <div style="font-size:12.5px; color:var(--text-muted); margin-bottom:10px;">${cleanText(t('profile_lang_hint'))}</div>
+        <label class="field" style="max-width:340px;">
+          <span>${cleanText(t('lang_label'))}</span>
+          <select id="prof-lang-sel">
+            ${SUPPORTED_LANGUAGES.map(l => `<option value="${escapeHtml(l.code)}" ${l.code === state.lang ? 'selected' : ''}>${cleanText(l.label)}</option>`).join('')}
+          </select>
+        </label>
+      </section>
+
       <div class="bento-grid-2">
         <div style="display:flex; flex-direction:column; gap:16px;">
           <section class="card">
@@ -667,7 +691,7 @@ async function renderStudyWorkspace(root = document.getElementById('view-root'))
             <button type="button" class="pdf-bar-btn" id="pdf-zoom-in" title="Agrandir">${icon('plus', 13)}</button>
             <span class="pdf-bar-sep"></span>
             <button type="button" class="pdf-bar-btn" id="pdf-night-toggle" title="Adapter les pages blanches du PDF au Mode Nuit" style="width:auto; padding:0 7px; font-size:11px; gap:4px; display:inline-flex; align-items:center;">
-              ${icon('sunMoon', 12)} <span>${state.pdfNightFilter ? 'PDF Clair' : 'PDF Nuit'}</span>
+              ${icon('sunMoon', 12)} <span>${state.pdfNightFilter ? t('pdf_light') : t('pdf_night')}</span>
             </button>
           </div>
         ` : ''}
@@ -678,15 +702,15 @@ async function renderStudyWorkspace(root = document.getElementById('view-root'))
         <div class="pane-toolbar">
           <div style="display:flex; align-items:center; gap:6px;">
             ${icon('sparkles', 14)}
-            <span style="font-weight:600; font-size:13px;">Tuteur (Palier ${state.calibration.currentTier})</span>
+            <span style="font-weight:600; font-size:13px;">${cleanText(t('tutor_label'))} (${state.calibration.currentTier}/5)</span>
           </div>
           <div style="display:flex; align-items:center; gap:10px;">
-            <label class="apple-switch-label" title="Enrichissement Web">
+            <label class="apple-switch-label" title="Web">
               <input type="checkbox" id="chk-web-enrich" class="apple-switch" ${state.autoriserWeb ? 'checked' : ''} />
               <span>Web</span>
             </label>
             <button type="button" class="btn-accent btn-sm" id="btn-launch-live-call">
-              ${icon('waveform', 14)} Vocal
+              ${icon('waveform', 14)} ${cleanText(t('btn_voice'))}
             </button>
           </div>
         </div>
@@ -705,17 +729,17 @@ async function renderStudyWorkspace(root = document.getElementById('view-root'))
         </div>
 
         <div class="quick-actions-row">
-          <button type="button" class="quick-btn" data-quick-ask="Explique-moi cette notion pas à pas selon mon palier actuel">Pas à pas</button>
-          <button type="button" class="quick-btn" data-quick-ask="Explique-moi cette notion avec une analogie de football">Analogie terrain</button>
-          <button type="button" class="quick-btn" data-quick-exo="1">S'entraîner (Palier ${state.calibration.currentTier}→5)</button>
-          <button type="button" class="quick-btn" data-quick-graph="1">Graphe</button>
+          <button type="button" class="quick-btn" data-quick-ask="${escapeHtml(t('qa_step_by_step'))}">${cleanText(t('qa_step_by_step'))}</button>
+          <button type="button" class="quick-btn" data-quick-ask="${escapeHtml(t('qa_analogy'))}">${cleanText(t('qa_analogy'))}</button>
+          <button type="button" class="quick-btn" data-quick-exo="1">${cleanText(t('qa_practice'))} (${state.calibration.currentTier}→5)</button>
+          <button type="button" class="quick-btn" data-quick-graph="1">${cleanText(t('qa_graph'))}</button>
         </div>
 
         <form id="form-tutor-send" class="chat-input-wrap">
           <div class="chat-input-box">
-            <textarea id="tutor-textarea" rows="1" placeholder="Poser une question sur le document…"></textarea>
-            <button type="button" class="icon-btn-sm" id="btn-mic-inline" title="Session vocale">${icon('mic', 15)}</button>
-            <button type="submit" class="send-sq-btn" title="Envoyer">${icon('arrowUp', 15)}</button>
+            <textarea id="tutor-textarea" rows="1" placeholder="${escapeHtml(t('chat_placeholder'))}"></textarea>
+            <button type="button" class="icon-btn-sm" id="btn-mic-inline" title="${escapeHtml(t('btn_voice'))}">${icon('mic', 15)}</button>
+            <button type="submit" class="send-sq-btn" title="${escapeHtml(t('btn_send'))}">${icon('arrowUp', 15)}</button>
           </div>
         </form>
       </section>
@@ -948,7 +972,7 @@ async function renderVisualChapterSheetTab(box, d, hideSelector = false) {
         .slice(0, 18000);
 
       const gemRes = await callGeminiFromBrowser({
-        systemInstruction: `Synthétise cette leçon en une Fiche Visuelle à double encodage (Paivio & Mayer), sans aucun emoji.\n${buildCognitiveAdaptationDirective(state.calibration)}`,
+        systemInstruction: `Synthétise cette leçon en une Fiche Visuelle à double encodage (Paivio & Mayer), sans aucun emoji.\n${buildCognitiveAdaptationDirective(state.calibration)}\n${buildLanguageDirective(state.lang)}`,
         userPrompt: `Chapitre : ${nObj?.titre || d.cours.titre}\nContenu PDF :\n${pagesSlice}`,
         jsonSchema: {
           type: 'OBJECT',
@@ -1175,7 +1199,7 @@ function renderDeepCognitiveDossierBox(box, d, inHub = false) {
         .slice(0, 20000);
 
       const gem = await callGeminiFromBrowser({
-        systemInstruction: `Construis un Dossier Cognitif Approfondi de niveau doctoral en français, sans aucun emoji, combinant Feuerstein (médiation), Richards Heuer (ACH hypothèses concurrentes), Sweller (estompage en 3 niveaux) et Oxford (défense socratique).\n${buildCognitiveAdaptationDirective(state.calibration)}`,
+        systemInstruction: `Construis un Dossier Cognitif Approfondi de niveau avancé, sans aucun emoji, combinant Feuerstein (médiation), Richards Heuer (ACH hypothèses concurrentes), Sweller (estompage en 3 niveaux) et Oxford (défense socratique).\n${buildCognitiveAdaptationDirective(state.calibration)}\n${buildLanguageDirective(state.lang)}`,
         userPrompt: `Chapitre : ${activeNotion?.titre || d.cours.titre}\nExtraits PDF :\n${pagesSlice}`,
         jsonSchema: {
           type: 'OBJECT',
@@ -1387,7 +1411,7 @@ function renderExoStage(stageEl, d) {
       btn.textContent = 'Diagnostic…';
       try {
         const gem = await callGeminiFromBrowser({
-          systemInstruction: `Évalue la démarche de l'apprenant avec bienveillance et exigence (protocole DARPA 4-Sigma & Feuerstein), sans aucun emoji.\n${buildCognitiveAdaptationDirective(state.calibration)}`,
+          systemInstruction: `Évalue la démarche de l'apprenant avec bienveillance et exigence (protocole DARPA 4-Sigma & Feuerstein), sans aucun emoji.\n${buildCognitiveAdaptationDirective(state.calibration)}\n${buildLanguageDirective(state.lang)}`,
           userPrompt: `Énoncé : ${ex.enonce}\nCritère : ${ex.critere_reussite}\nRéponse de l'apprenant : ${draft}`,
           jsonSchema: {
             type: 'OBJECT',
@@ -1430,7 +1454,7 @@ function renderExoStage(stageEl, d) {
       const startP = activeNotion?.page_debut || 1;
       const slice = d.cours.pages.filter(p => p.page >= startP && p.page <= startP + 3).map(p => p.text).join('\n').slice(0, 14000);
       const gem = await callGeminiFromBrowser({
-        systemInstruction: `Crée exactement 3 exercices progressifs (Échelon 1 accessible à tout QI de départ, Échelon 2 intermédiaire à estompage, Échelon 3 haute abstraction) ancrés sur cet extrait, sans aucun emoji.\n${buildCognitiveAdaptationDirective(state.calibration)}`,
+        systemInstruction: `Crée exactement 3 exercices progressifs (Échelon 1 accessible à tout QI de départ, Échelon 2 intermédiaire à estompage, Échelon 3 haute abstraction) ancrés sur cet extrait, sans aucun emoji.\n${buildCognitiveAdaptationDirective(state.calibration)}\n${buildLanguageDirective(state.lang)}`,
         userPrompt: `Chapitre : ${activeNotion?.titre || d.cours.titre} (Page ${startP})\nContenu :\n${slice}`,
         jsonSchema: {
           type: 'OBJECT',
@@ -1527,6 +1551,7 @@ async function askNeuroCognitiveTutor(texte, modeVocal = false) {
         prisme_cognitif: state.activePrism,
         prisme_prompt: prism?.prompt || '',
         directive_calibration: buildCognitiveAdaptationDirective(state.calibration),
+        langue: state.lang,
         image_base64: imageBase64 || null
       })
     });
@@ -1753,7 +1778,7 @@ function renderQuizCenter(box, d) {
     e.currentTarget.disabled = true;
     const notion_id = box.querySelector('#qz-scope').value || null;
     const nb_questions = Number(box.querySelector('#qz-nb').value);
-    const res = await api('/api/quiz/generer', { method: 'POST', body: JSON.stringify({ cours_id: d.cours.id, notion_id, nb_questions, mode: 'entrainement' }) });
+    const res = await api('/api/quiz/generer', { method: 'POST', body: JSON.stringify({ cours_id: d.cours.id, notion_id, nb_questions, mode: 'entrainement', langue: state.lang }) });
     state.currentQuiz = res.quiz;
     state.quizAnswers = {};
     state.quizSubmitted = null;
@@ -2028,7 +2053,18 @@ function renderCompositionStudio(root) {
           <button type="button" class="btn-primary" id="btn-submit-exam-top">Remettre la copie</button>
         </div>
 
-        <div class="bento-grid-2">
+        <section class="card" style="margin-bottom:16px;">
+        <div class="section-label"><span>${icon('globe', 13)} ${cleanText(t('profile_lang_title'))}</span></div>
+        <div style="font-size:12.5px; color:var(--text-muted); margin-bottom:10px;">${cleanText(t('profile_lang_hint'))}</div>
+        <label class="field" style="max-width:340px;">
+          <span>${cleanText(t('lang_label'))}</span>
+          <select id="prof-lang-sel">
+            ${SUPPORTED_LANGUAGES.map(l => `<option value="${escapeHtml(l.code)}" ${l.code === state.lang ? 'selected' : ''}>${cleanText(l.label)}</option>`).join('')}
+          </select>
+        </label>
+      </section>
+
+      <div class="bento-grid-2">
           <div class="card">
             <div class="section-label">
               <span>Énoncé</span>
@@ -2094,7 +2130,7 @@ function renderCompositionStudio(root) {
       let correction_navigateur = null;
       try {
         const gem = await callGeminiFromBrowser({
-          systemInstruction: "Évalue rigoureusement cette copie sur 20 selon le barème, sans emoji.",
+          systemInstruction: `Évalue rigoureusement cette copie sur 20 selon le barème, sans emoji.\n${buildLanguageDirective(state.lang)}`,
           userPrompt: `SUJET :\n${active.enonce}\n\nCOPIE :\n${copie_texte || '[Copie manuscrite jointe]'}`,
           jsonSchema: {
             type: 'OBJECT',
@@ -2116,7 +2152,8 @@ function renderCompositionStudio(root) {
         body: JSON.stringify({
           copie_texte: copie_texte || 'Copie manuscrite remise pour correction.',
           copie_image_dataurl: state.stagedCopyImage,
-          correction_navigateur
+          correction_navigateur,
+          langue: state.lang
         })
       });
       state.activeComp = null;
@@ -2131,9 +2168,9 @@ function renderCompositionStudio(root) {
     <div class="page-wrap">
       <section class="card" style="margin-bottom:18px;">
         <div class="section-label">
-          <span>${icon('clock', 13)} Épreuve chronométrée en temps réel</span>
+          <span>${icon('clock', 13)} ${cleanText(t('exam_realtime'))}</span>
           <label class="btn-outline btn-xs" style="cursor:pointer;">
-            ${icon('uploadCloud', 12)} Importer un sujet PDF
+            ${icon('uploadCloud', 12)} ${cleanText(t('exam_import_pdf'))}
             <input type="file" id="comp-import-pdf" accept=".pdf,.txt" style="display:none;" />
           </label>
         </div>
@@ -2153,15 +2190,15 @@ function renderCompositionStudio(root) {
               <option value="60">1 heure (01:00:00)</option>
             </select>
           </label>
-          <button type="submit" class="btn-primary">${icon('play', 13)} Démarrer</button>
+          <button type="submit" class="btn-primary">${icon('play', 13)} ${cleanText(t('exam_start'))}</button>
         </form>
         ${(state.apcPrototypes || []).length && state.bibliotheque.cours.length ? `
           <div style="margin-top:12px; padding-top:12px; border-top:1px solid var(--border); display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
-            <span style="font-size:12px; color:var(--text-muted);">Générer un sujet APC depuis le cours actif :</span>
+            <span style="font-size:12px; color:var(--text-muted);">${cleanText(t('exam_apc_gen_label'))}</span>
             <select id="sel-apc-proto" class="field" style="flex:1; min-width:220px; padding:5px 8px; border-radius:6px; background:var(--bg-input); border:1px solid var(--border-strong); font-size:12px;">
               ${state.apcPrototypes.map(p => `<option value="${escapeHtml(p.id)}">${cleanText(p.code_officiel)} — ${cleanText(p.titre)}</option>`).join('')}
             </select>
-            <button type="button" class="btn-outline btn-sm" id="btn-gen-apc-epreuve">${icon('sparkles', 13)} Générer l'épreuve APC</button>
+            <button type="button" class="btn-outline btn-sm" id="btn-gen-apc-epreuve">${icon('sparkles', 13)} ${cleanText(t('exam_apc_gen_btn'))}</button>
           </div>
         ` : ''}
       </section>
@@ -2189,7 +2226,7 @@ function renderCompositionStudio(root) {
     try {
       await api('/api/epreuves/generer-apc', {
         method: 'POST',
-        body: JSON.stringify({ cours_id: targetCoursId, prototype_id: protoId })
+        body: JSON.stringify({ cours_id: targetCoursId, prototype_id: protoId, langue: state.lang })
       });
       sensory.playEarcon('success');
       showToast('Épreuve APC générée à partir de ton document.');
@@ -2454,6 +2491,17 @@ function renderBibliotheque(root) {
 
   root.innerHTML = `
     <div class="page-wrap">
+      <section class="card" style="margin-bottom:16px;">
+        <div class="section-label"><span>${icon('globe', 13)} ${cleanText(t('profile_lang_title'))}</span></div>
+        <div style="font-size:12.5px; color:var(--text-muted); margin-bottom:10px;">${cleanText(t('profile_lang_hint'))}</div>
+        <label class="field" style="max-width:340px;">
+          <span>${cleanText(t('lang_label'))}</span>
+          <select id="prof-lang-sel">
+            ${SUPPORTED_LANGUAGES.map(l => `<option value="${escapeHtml(l.code)}" ${l.code === state.lang ? 'selected' : ''}>${cleanText(l.label)}</option>`).join('')}
+          </select>
+        </label>
+      </section>
+
       <div class="bento-grid-2">
         <section class="card">
           <div class="section-label"><span>${icon('library', 13)} Documents indexés (${shownCours.length})</span></div>
@@ -2543,6 +2591,17 @@ async function renderCognitiveAndSettings(root) {
         </div>
       </section>
 
+      <section class="card" style="margin-bottom:16px;">
+        <div class="section-label"><span>${icon('globe', 13)} ${cleanText(t('profile_lang_title'))}</span></div>
+        <div style="font-size:12.5px; color:var(--text-muted); margin-bottom:10px;">${cleanText(t('profile_lang_hint'))}</div>
+        <label class="field" style="max-width:340px;">
+          <span>${cleanText(t('lang_label'))}</span>
+          <select id="prof-lang-sel">
+            ${SUPPORTED_LANGUAGES.map(l => `<option value="${escapeHtml(l.code)}" ${l.code === state.lang ? 'selected' : ''}>${cleanText(l.label)}</option>`).join('')}
+          </select>
+        </label>
+      </section>
+
       <div class="bento-grid-2">
         <section class="card">
           <div class="section-label"><span>${icon('shieldCheck', 13)} Mécanismes scientifiques & thèses intégrés</span></div>
@@ -2593,6 +2652,12 @@ async function renderCognitiveAndSettings(root) {
     showToast(`Objectif fixé au Palier ${state.calibration.targetTier}.`);
   });
 
+  root.querySelector('#prof-lang-sel')?.addEventListener('change', async e => {
+    await applyUILanguage(e.target.value, true);
+    renderApp();
+    showToast(`${t('lang_label')} : ${getLanguageMeta(state.lang).label}`);
+  });
+
   root.querySelectorAll('[data-set-tier]').forEach(btn => {
     btn.addEventListener('click', () => {
       state.calibration.currentTier = Number(btn.dataset.setTier);
@@ -2618,7 +2683,7 @@ async function renderCognitiveAndSettings(root) {
     clearCachedKeyConfig();
     try {
       const live = await callGeminiFromBrowser({
-        systemInstruction: 'Réponds en une courte phrase sobre en français.',
+        systemInstruction: `Réponds en une courte phrase sobre.\n${buildLanguageDirective(state.lang)}`,
         userPrompt: 'Confirme la connexion.'
       });
       fb.style.color = 'var(--green)';
@@ -2676,7 +2741,7 @@ let stagedPdf = null;
 function openUploadModal() {
   const sel = document.getElementById('select-cours-dossier');
   if (sel) {
-    sel.innerHTML = `<option value="auto" ${!state.activeDossierId ? 'selected' : ''}>Automatique (WISE analyse le document)</option>`
+    sel.innerHTML = `<option value="auto" ${!state.activeDossierId ? 'selected' : ''}>${cleanText(t('import_subject_auto_opt'))}</option>`
       + state.bibliotheque.dossiers.map(d => `<option value="${d.id}" ${d.id === state.activeDossierId ? 'selected' : ''}>${cleanText(d.nom)}</option>`).join('');
   }
   document.getElementById('upload-progress-box')?.classList.add('hidden');
@@ -2754,6 +2819,41 @@ document.querySelectorAll('[data-nav]').forEach(btn => {
   });
 });
 
+function populateLanguagePickers() {
+  const topSel = document.getElementById('topbar-lang-select');
+  if (topSel) {
+    topSel.innerHTML = SUPPORTED_LANGUAGES.map(
+      l => `<option value="${escapeHtml(l.code)}" ${l.code === state.lang ? 'selected' : ''}>${cleanText(l.label)}</option>`
+    ).join('');
+  }
+}
+
+async function applyUILanguage(code, persistRemote = false) {
+  state.lang = setActiveLanguage(code);
+  const meta = applyDocumentLanguage(state.lang);
+  sensory.setLanguage(meta.bcp47);
+
+  populateLanguagePickers();
+  const topSel = document.getElementById('topbar-lang-select');
+  if (topSel) topSel.value = state.lang;
+
+  document.querySelectorAll('[data-i18n]').forEach(el => {
+    const key = el.dataset.i18n;
+    if (key) el.textContent = t(key, el.textContent);
+  });
+
+  const lblSlot = document.getElementById('lbl-sound-slot');
+  if (lblSlot) lblSlot.textContent = sensory.soundEnabled ? t('sound_on') : t('sound_muted');
+  applyTheme(document.documentElement.dataset.theme || 'dark');
+
+  if (persistRemote) {
+    api('/api/utilisateur/langue', {
+      method: 'POST',
+      body: JSON.stringify({ langue: state.lang })
+    }).catch(() => {});
+  }
+}
+
 function applyTheme(themeName) {
   const normalized = themeName === 'light' ? 'light' : 'dark';
   document.documentElement.dataset.theme = normalized;
@@ -2761,11 +2861,11 @@ function applyTheme(themeName) {
 
   const topThemeBtn = document.getElementById('btn-topbar-theme');
   if (topThemeBtn) {
-    topThemeBtn.innerHTML = `${icon('sunMoon', 13)} <span>${normalized === 'dark' ? 'Mode Nuit actif' : 'Mode Jour'}</span>`;
+    topThemeBtn.innerHTML = `${icon('sunMoon', 13)} <span>${cleanText(normalized === 'dark' ? t('theme_night_active') : t('theme_day'))}</span>`;
   }
   const sideThemeBtn = document.getElementById('btn-theme-toggle');
   if (sideThemeBtn) {
-    sideThemeBtn.innerHTML = `<span data-icon="sunMoon">${icon('sunMoon', 15)}</span><span>${normalized === 'dark' ? 'Mode Jour' : 'Mode Nuit'}</span>`;
+    sideThemeBtn.innerHTML = `<span data-icon="sunMoon">${icon('sunMoon', 15)}</span><span>${cleanText(normalized === 'dark' ? t('theme_day') : t('theme_night'))}</span>`;
   }
 }
 
@@ -2776,15 +2876,20 @@ function toggleTheme() {
 
 document.getElementById('btn-theme-toggle')?.addEventListener('click', toggleTheme);
 document.getElementById('btn-topbar-theme')?.addEventListener('click', toggleTheme);
+document.getElementById('topbar-lang-select')?.addEventListener('change', async e => {
+  await applyUILanguage(e.target.value, true);
+  await renderApp();
+});
 
 document.getElementById('btn-sound-toggle')?.addEventListener('click', () => {
   sensory.soundEnabled = !sensory.soundEnabled;
   const icoSlot = document.getElementById('ico-sound-slot');
   const lblSlot = document.getElementById('lbl-sound-slot');
   if (icoSlot) icoSlot.innerHTML = icon(sensory.soundEnabled ? 'volume2' : 'volumeX', 15);
-  if (lblSlot) lblSlot.textContent = sensory.soundEnabled ? 'Son' : 'Muet';
+  if (lblSlot) lblSlot.textContent = sensory.soundEnabled ? t('sound_on') : t('sound_muted');
 });
 
 hydrateStaticIcons();
+applyUILanguage(state.lang, false);
 applyTheme(localStorage.getItem('ap_theme') || 'dark');
 renderApp();

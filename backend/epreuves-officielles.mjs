@@ -63,5 +63,29 @@ export const MINISTRY_EXAM_PROTOTYPES = [
       { partie: '1. Maîtrise Conceptuelle & Modélisation (8 points)', detail: 'Analyse critique des concepts clés du document et démonstration/justification des mécanismes.' },
       { partie: '2. Étude de Cas Inédite & Transfert (12 points)', detail: 'Résolution d’un cas réel complexe combinant le document importé et l’état de l’art du domaine.' }
     ]
+  },
+  {
+    id: 'proto_gce_olevel_alevel',
+    ministere: 'Cameroon GCE Board — Anglophone Subsystem',
+    cycle: 'Ordinary Level (O-Level) & Advanced Level (A-Level)',
+    code_officiel: 'GCE-OA-LEVEL',
+    titre: 'GCE Standard Paper (Paper 1 MCQ + Paper 2 Structured & Essay)',
+    duree_recommandee_min: 150,
+    structure_officielle: [
+      { partie: 'PAPER 1 : MULTIPLE CHOICE DIAGNOSTIC (10 marks)', detail: 'Precision conceptual questions testing definitions, units, and error spotting directly grounded in the document.' },
+      { partie: 'PAPER 2 : STRUCTURED & FREE RESPONSE (10 marks)', detail: 'Multi-step structured analytical problem requiring derivations, diagrams interpretation, and reasoned explanations.' }
+    ]
+  },
+  {
+    id: 'proto_international_adaptive',
+    ministere: 'International & Multilingual Curricula (IB / AP / SAT / University)',
+    cycle: 'All International Cycles & Multilingual Learning',
+    code_officiel: 'INTL-ADAPTIVE',
+    titre: 'International Competency Assessment (Concept Mastery + Case Transfer)',
+    duree_recommandee_min: 120,
+    structure_officielle: [
+      { partie: 'SECTION A : CONCEPTUAL MASTERY (8 pts)', detail: 'Core principles, causal explanations, and quantitative foundations drawn from the source material.' },
+      { partie: 'SECTION B : APPLIED CASE ANALYSIS (12 pts)', detail: 'Novel problem-solving scenario testing deep understanding and cross-topic transfer without rote recall.' }
+    ]
   }
 ];

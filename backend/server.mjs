@@ -29,9 +29,28 @@ import {
 } from './ia.mjs';
 import {
   detectSubjectAutomatically,
-  extractDeepCourseHierarchy
+  extractDeepCourseHierarchy,
+  detectDocumentLanguage
 } from './deep-analyzer.mjs';
 import { MINISTRY_EXAM_PROTOTYPES } from './epreuves-officielles.mjs';
+
+const SUPPORTED_LANG_NAMES = {
+  fr: 'French (Français)',
+  en: 'English',
+  es: 'Spanish (Español)',
+  de: 'German (Deutsch)',
+  pt: 'Portuguese (Português)',
+  ar: 'Arabic (العربية)'
+};
+
+function buildBackendLanguageRule(langCode = 'fr') {
+  const code = String(langCode || 'fr').toLowerCase().trim();
+  if (code === 'auto') {
+    return "RÈGLE DE LANGUE : Détecte automatiquement la langue de la demande de l'apprenant et rédige toute ton explication/réponse dans cette même langue, tout en conservant les courts extraits cités du document dans leur langue originale.";
+  }
+  const target = SUPPORTED_LANG_NAMES[code] || SUPPORTED_LANG_NAMES.fr;
+  return `LANGUAGE REQUIREMENT: Write your entire response, explanations, headers, and questions strictly in ${target}, even if the source document is written in another language. Only preserve short verbatim document citations in their original language so page references remain verifiable.`;
+}
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const FRONTEND_DIR = path.join(ROOT_DIR, 'frontend');
@@ -613,6 +632,19 @@ const server = http.createServer(async (req, res) => {
     const user = getAuthUser(req);
     if (!user) return sendJson(res, 401, { erreur: 'Non authentifié.' });
 
+    // Mise à jour persistante de la langue choisie par l'utilisateur
+    if (pathname === '/api/utilisateur/langue' && req.method === 'POST') {
+      const { langue } = await readBody(req);
+      const code = String(langue || '').toLowerCase().trim();
+      const allowed = new Set(['fr', 'en', 'es', 'de', 'pt', 'ar', 'auto']);
+      if (!allowed.has(code)) {
+        return sendJson(res, 400, { erreur: 'Code langue non supporté.' });
+      }
+      user.langue = code;
+      store.save();
+      return sendJson(res, 200, { ok: true, langue: code });
+    }
+
     // Route critique désactivée : aucune clé API ne quitte jamais le serveur backend
     if (pathname === '/api/config/cle-locale' && req.method === 'GET') {
       return sendJson(res, 410, {
@@ -841,7 +873,7 @@ const server = http.createServer(async (req, res) => {
       };
 
       return sendJson(res, 200, {
-        utilisateur: { id: user.id, prenom: user.prenom, niveau: user.niveau, pays: user.pays, formule: user.formule },
+        utilisateur: { id: user.id, prenom: user.prenom, niveau: user.niveau, pays: user.pays, formule: user.formule, langue: user.langue || 'fr' },
         serie: streak,
         sept_derniers_jours: septDerniersJours,
         activite_aujourdhui: actToday,
@@ -994,12 +1026,15 @@ const server = http.createServer(async (req, res) => {
       }
       const targetCahierId = targetCahier.id;
 
+      const detectedLang = detectDocumentLanguage(fullCleanedText);
+
       const newCours = {
         id: coursId,
         utilisateur_id: user.id,
         dossier_id: targetDossierId,
         cahier_id: targetCahierId,
         matiere_detectee: targetDossier.nom,
+        langue_detectee: detectedLang,
         titre: (titre || 'Nouveau cours PDF').trim(),
         type_fichier,
         statut: 'en_cours',
@@ -1198,6 +1233,7 @@ const server = http.createServer(async (req, res) => {
         cours_id: coursId,
         dossier_id: targetDossierId,
         matiere_detectee: targetDossier.nom,
+        langue_detectee: detectedLang,
         statut: newCours.statut,
         etape: newCours.etape,
         progression: newCours.progression_import
@@ -1275,6 +1311,7 @@ const server = http.createServer(async (req, res) => {
         prisme_cognitif = 'learnlm_socratique',
         prisme_prompt = '',
         directive_calibration = '',
+        langue = user.langue || 'fr',
         image_base64 = null
       } = body;
 
@@ -1316,7 +1353,8 @@ const server = http.createServer(async (req, res) => {
 
       const styleDirective = mode_vocal
         ? 'MODE APPEL VOCAL ACTIF : réponds en 3 à 4 phrases courtes, fluides et naturelles à dire à voix haute, sans liste à puces ni mise en forme lourde.'
-        : 'Rédige en français clair avec formules LaTeX ($...$ ou $$...$$) si pertinent, et ZÉRO emoji.';
+        : 'Rédige clairement avec formules LaTeX ($...$ ou $$...$$) si pertinent, et ZÉRO emoji.';
+      const langRule = buildBackendLanguageRule(langue);
 
       res.writeHead(200, {
         'Content-Type': 'text/event-stream; charset=utf-8',
@@ -1337,9 +1375,10 @@ Règles pédagogiques strictes :
 2. Évite l'effet béquille : si l'élève pose un exercice à faire, guide-le étape par étape avec une piste et demande-lui sa démarche avant de livrer toute la réponse finale (sauf s'il demande une définition directe).
 3. Distinction explicite des sources : cite un court passage exact (6 à 14 mots) de votre document sous la forme : D'après votre cours (Page X) : « extrait exact ». Si tu ajoutes un complément hors document, écris « Complément scientifique : ... ».
 4. ${styleDirective}
+5. ${langRule}
 ${directive_calibration ? `Calibration élève : ${directive_calibration}` : ''}
 ${prisme_prompt ? `Angle cognitif : ${prisme_prompt}` : ''}
-5. Termine idéalement par une brève ligne « Vérification active : ... » avec une mini-question pour valider la compréhension réelle.`,
+6. Termine idéalement par une brève ligne « Vérification active : ... » avec une mini-question pour valider la compréhension réelle.`,
         contexte: courseContext,
         tache: `Notion active : ${activeNotion ? `${activeNotion.titre} (p.${activeNotion.page_debut})` : 'Aucune'} | Page visible : ${page_visible}\nHistorique récent :\n${recentHistory}\n\nDemande de l'apprenant : ${texte}`,
         imageBase64: image_base64 || null,
@@ -1440,7 +1479,7 @@ ${prisme_prompt ? `Angle cognitif : ${prisme_prompt}` : ''}
         return sendJson(res, 429, { erreur: "Tu as atteint ta limite de messages du jour. Reviens demain ou passe à la formule supérieure dans l'onglet Abonnement." });
       }
 
-      const { texte, notion_active_id = null, page_visible = 1, autoriser_web = true, mode_vocal = false } = await readBody(req);
+      const { texte, notion_active_id = null, page_visible = 1, autoriser_web = true, mode_vocal = false, langue = user.langue || 'fr' } = await readBody(req);
       if (!texte?.trim()) return sendJson(res, 400, { erreur: 'Message vide.' });
 
       const cours = store.data.cours.find(c => c.id === conv.cours_id);
@@ -1470,13 +1509,13 @@ ${prisme_prompt ? `Angle cognitif : ${prisme_prompt}` : ''}
         .join('\n');
 
       const vocalRule = mode_vocal
-        ? 'MODE APPEL VOCAL ACTIF : réponds en 2 à 4 phrases courtes, fluides à lire à voix haute, sans liste à puces ni symboles lourds.'
-        : 'Explique clairement en français accessible avec un exemple concret.';
+        ? `MODE APPEL VOCAL ACTIF : réponds en 2 à 4 phrases courtes, fluides à lire à voix haute, sans liste à puces ni symboles lourds.\n${buildBackendLanguageRule(langue)}`
+        : `Explique clairement avec un exemple concret.\n${buildBackendLanguageRule(langue)}`;
 
       const iaRes = await appelerServiceIA({
         utilisateur: user,
         fonction: mode_vocal ? 'tuteur_appel_vocal' : 'tuteur_chat',
-        roleSysteme: `Tu es un tuteur pédagogique bienveillant pour ${user.prenom} (niveau ${user.niveau}, pays ${user.pays}). Appuie-toi d'abord sur le cours de l'élève, cite l'extrait exact mot pour mot et le numéro de page, et indique honnêtement la provenance ("cours", "connaissance_generale", "web" ou "mixte"). Ne réponds jamais simplement "ce n'est pas dans le document" : si la notion dépasse le cours, explique-la utilement en indiquant "connaissance_generale".`,
+        roleSysteme: `Tu es un tuteur pédagogique bienveillant pour ${user.prenom} (niveau ${user.niveau}, pays ${user.pays}). Appuie-toi d'abord sur le cours de l'élève, cite l'extrait exact mot pour mot et le numéro de page, et indique honnêtement la provenance ("cours", "connaissance_generale", "web" ou "mixte"). Ne réponds jamais simplement "ce n'est pas dans le document" : si la notion dépasse le cours, explique-la utilement en indiquant "connaissance_generale".\n${buildBackendLanguageRule(langue)}`,
         contexte: courseContext,
         tache: `Notion active : ${activeNotion ? `${activeNotion.titre} (p.${activeNotion.page_debut})` : 'Aucune'} | Page visible : ${page_visible}\nHistorique récent :\n${recentHistory}\n\nQuestion de l'élève : ${texte}`,
         regles: vocalRule,
@@ -1553,14 +1592,14 @@ ${prisme_prompt ? `Angle cognitif : ${prisme_prompt}` : ''}
 
     // Résumés structurés (Section 4.2)
     if (pathname === '/api/resumes' && req.method === 'POST') {
-      const { cours_id, notion_id = null, longueur = 'detaille', regenerer = false } = await readBody(req);
+      const { cours_id, notion_id = null, longueur = 'detaille', regenerer = false, langue = user.langue || 'fr' } = await readBody(req);
       const cours = store.data.cours.find(c => c.id === Number(cours_id) && c.utilisateur_id === user.id);
       if (!cours) return sendJson(res, 404, { erreur: 'Cours introuvable.' });
       const notion = notion_id ? store.data.notions.find(n => n.id === Number(notion_id) && n.cours_id === cours.id) : null;
 
       if (!regenerer) {
         const cached = store.data.resumes.find(
-          r => r.cours_id === cours.id && r.notion_id === (notion?.id || null) && r.longueur === longueur && r.empreinte_source === cours.empreinte
+          r => r.cours_id === cours.id && r.notion_id === (notion?.id || null) && r.longueur === longueur && r.empreinte_source === cours.empreinte && (r.langue || 'fr') === langue
         );
         if (cached) return sendJson(res, 200, { resume: cached, cache: true });
       }
@@ -1573,7 +1612,7 @@ ${prisme_prompt ? `Angle cognitif : ${prisme_prompt}` : ''}
       const iaRes = await appelerServiceIA({
         utilisateur: user,
         fonction: 'generation_resume',
-        roleSysteme: "Tu rédiges des fiches de révision rigoureuses basées EXCLUSIVEMENT sur le cours fourni. Chaque point indique sa référence (Page X).",
+        roleSysteme: `Tu rédiges des fiches de révision rigoureuses basées EXCLUSIVEMENT sur le cours fourni. Chaque point indique sa référence (Page X).\n${buildBackendLanguageRule(langue)}`,
         contexte: ctx,
         tache: `Produis un résumé ${longueur === 'court' ? 'court et synthétique (10 lignes max)' : 'détaillé et complet'} pour ${notion ? `la notion « ${notion.titre} »` : `le cours entier « ${cours.titre} »`}.`,
         jsonSchema: {
@@ -1596,12 +1635,13 @@ ${prisme_prompt ? `Angle cognitif : ${prisme_prompt}` : ''}
         cours_id: cours.id,
         notion_id: notion?.id || null,
         longueur,
+        langue,
         empreinte_source: cours.empreinte,
         ...iaRes.data,
         cree_le: new Date().toISOString()
       };
       store.data.resumes = store.data.resumes.filter(
-        r => !(r.cours_id === cours.id && r.notion_id === saved.notion_id && r.longueur === longueur)
+        r => !(r.cours_id === cours.id && r.notion_id === saved.notion_id && r.longueur === longueur && (r.langue || 'fr') === langue)
       );
       store.data.resumes.unshift(saved);
       store.save();
@@ -1764,7 +1804,7 @@ ${prisme_prompt ? `Angle cognitif : ${prisme_prompt}` : ''}
 
     // Génération et correction de Quiz avec contrôles qualité (Section 4.5)
     if (pathname === '/api/quiz/generer' && req.method === 'POST') {
-      const { cours_id, notion_id = null, nb_questions = 5, difficulte = 'mixte', mode = 'entrainement' } = await readBody(req);
+      const { cours_id, notion_id = null, nb_questions = 5, difficulte = 'mixte', mode = 'entrainement', langue = user.langue || 'fr' } = await readBody(req);
       const cours = store.data.cours.find(c => c.id === Number(cours_id) && c.utilisateur_id === user.id);
       if (!cours) return sendJson(res, 404, { erreur: 'Cours introuvable.' });
       const notions = notion_id
@@ -1775,7 +1815,7 @@ ${prisme_prompt ? `Angle cognitif : ${prisme_prompt}` : ''}
       const iaRes = await appelerServiceIA({
         utilisateur: user,
         fonction: 'generation_quiz',
-        roleSysteme: "Crée un QCM pédagogique rigoureux basé uniquement sur le cours. Chaque question a exactement 4 choix distincts, une seule bonne réponse figurant à l'identique dans choix, une explication de 2 phrases et la page source.",
+        roleSysteme: `Crée un QCM pédagogique rigoureux basé uniquement sur le cours. Chaque question a exactement 4 choix distincts, une seule bonne réponse figurant à l'identique dans choix, une explication de 2 phrases et la page source.\n${buildBackendLanguageRule(langue)}`,
         contexte: cours.texte_nettoye.slice(0, 40000),
         tache: `Génère ${count} questions QCM (difficulté: ${difficulte}) sur les notions : ${notions.map(n => `${n.titre} (id=${n.id}, p.${n.page_debut})`).join(', ')}.`,
         jsonSchema: {
@@ -1932,7 +1972,7 @@ ${prisme_prompt ? `Angle cognitif : ${prisme_prompt}` : ''}
     }
 
     if (pathname === '/api/epreuves/generer-apc' && req.method === 'POST') {
-      const { cours_id, prototype_id = 'proto_minesec_sequence_apc', notion_ids = [] } = await readBody(req);
+      const { cours_id, prototype_id = 'proto_minesec_sequence_apc', notion_ids = [], langue = user.langue || 'fr' } = await readBody(req);
       const cours = store.data.cours.find(c => c.id === Number(cours_id) && c.utilisateur_id === user.id);
       if (!cours) return sendJson(res, 404, { erreur: 'Cours introuvable pour générer une épreuve APC.' });
       const proto = MINISTRY_EXAM_PROTOTYPES.find(p => p.id === prototype_id) || MINISTRY_EXAM_PROTOTYPES[1];
@@ -1954,7 +1994,7 @@ ${prisme_prompt ? `Angle cognitif : ${prisme_prompt}` : ''}
       const iaRes = await appelerServiceIA({
         utilisateur: user,
         fonction: 'generation_epreuve_apc',
-        roleSysteme: `Tu es un inspecteur pédagogique expert de l'Approche Par les Compétences (${proto.ministere}). Rédige une épreuve complète, fidèle aux notions réelles du cours fourni et à la structure officielle demandée, avec formules LaTeX propres si scientifiques, et ZÉRO emoji.`,
+        roleSysteme: `Tu es un inspecteur pédagogique expert de l'Approche Par les Compétences (${proto.ministere}). Rédige une épreuve complète, fidèle aux notions réelles du cours fourni et à la structure officielle demandée, avec formules LaTeX propres si scientifiques, et ZÉRO emoji.\n${buildBackendLanguageRule(langue)}`,
         contexte: sliceText,
         tache: `Prototype cible : ${proto.titre} (${proto.code_officiel}, ${proto.duree_recommandee_min} min).\nStructure officielle à respecter :\n${protoGuide}\nNotions couvertes : ${chosenNotions.map(n => n.titre).join(', ') || cours.titre}.`,
         jsonSchema: {
@@ -2037,7 +2077,7 @@ ${prisme_prompt ? `Angle cognitif : ${prisme_prompt}` : ''}
     if (matchCompRendre && req.method === 'POST') {
       const comp = store.data.compositions.find(c => c.id === Number(matchCompRendre[1]) && c.utilisateur_id === user.id);
       if (!comp) return sendJson(res, 404, { erreur: 'Composition introuvable.' });
-      const { copie_texte = '', copie_image_dataurl = null, correction_navigateur = null } = await readBody(req);
+      const { copie_texte = '', copie_image_dataurl = null, correction_navigateur = null, langue = user.langue || 'fr' } = await readBody(req);
       if ((!copie_texte || copie_texte.trim().length < 10) && !copie_image_dataurl) {
         return sendJson(res, 400, { erreur: 'Rédige ta copie ou joins la photo / le scan de ta feuille avant de rendre.' });
       }
@@ -2059,7 +2099,7 @@ ${prisme_prompt ? `Angle cognitif : ${prisme_prompt}` : ''}
       const iaRes = await appelerServiceIA({
         utilisateur: user,
         fonction: 'correction_composition',
-        roleSysteme: "Tu es un correcteur bienveillant d'examen officiel APC (MINESEC/MINEDUB/Bac). Ta correction est INDICATIVE. Évalue selon les 3 critères APC (Pertinence face aux consignes, Exactitude scientifique/outils, Cohérence et unités), ne compte jamais comme faux un passage signalé illisible, et donne exactement 3 conseils concrets.",
+        roleSysteme: `Tu es un correcteur bienveillant d'examen officiel APC (MINESEC/MINEDUB/GCE/Bac). Ta correction est INDICATIVE. Évalue selon les 3 critères APC (Pertinence face aux consignes, Exactitude scientifique/outils, Cohérence et unités), ne compte jamais comme faux un passage signalé illisible, et donne exactement 3 conseils concrets.\n${buildBackendLanguageRule(langue)}`,
         contexte: `SUJET D'ÉPREUVE :\n${comp.enonce}\n\nCOPIE DE L'ÉLÈVE :\n${comp.copie_texte}`,
         tache: 'Corrige cette copie sur 20 selon le barème du sujet.',
         jsonSchema: {

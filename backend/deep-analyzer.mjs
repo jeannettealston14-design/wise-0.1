@@ -1,17 +1,44 @@
-// Analyseur Hiérarchique Profond de Documents PDF (Chapitres -> Leçons -> Sous-notions -> Lois/Formules -> Figures)
-// Détecte aussi automatiquement la discipline d'un document sans obliger l'utilisateur à choisir une matière.
+// Analyseur Hiérarchique Profond Multilingue de Documents PDF (Chapitres -> Leçons -> Sous-notions -> Lois/Formules -> Figures)
+// Détecte automatiquement la langue et la discipline d'un document sans obliger l'utilisateur à remplir de formulaire.
+
+export function detectDocumentLanguage(sampleText = '') {
+  const txt = String(sampleText || '').slice(0, 8000);
+  if (!txt.trim()) return 'fr';
+  const arMatches = (txt.match(/[\u0600-\u06FF]/g) || []).length;
+  if (arMatches > 25) return 'ar';
+
+  const low = txt.toLowerCase();
+  const countMatches = re => (low.match(re) || []).length;
+  const scores = {
+    fr: countMatches(/\b(?:le|la|les|des|une|dans|pour|avec|est|sont|chapitre|force|énergie)\b/g) + (low.match(/[éèêàçùôî]/g) || []).length * 0.4,
+    en: countMatches(/\b(?:the|and|for|with|that|this|from|are|is|chapter|lesson|physics|motion|energy)\b/g),
+    es: countMatches(/\b(?:el|la|los|las|para|con|una|como|capítulo|tema|fuerza|energía)\b/g) + (low.match(/[ñ¿¡]/g) || []).length * 2,
+    de: countMatches(/\b(?:der|die|das|und|mit|für|von|ist|sind|kapitel|kraft|energie)\b/g) + (low.match(/[äöüß]/g) || []).length * 1.5,
+    pt: countMatches(/\b(?:o|os|as|para|com|uma|como|capítulo|força|energia|não|são)\b/g) + (low.match(/[ãõç]/g) || []).length * 1.5
+  };
+
+  let bestLang = 'fr';
+  let bestScore = scores.fr;
+  for (const [lang, sc] of Object.entries(scores)) {
+    if (sc > bestScore) {
+      bestScore = sc;
+      bestLang = lang;
+    }
+  }
+  return bestLang;
+}
 
 export function detectSubjectAutomatically(titre = '', sampleText = '') {
   const blob = `${titre}\n${sampleText.slice(0, 12000)}`.toLowerCase();
   const rules = [
-    { nom: 'Physique', re: /gravitation|électrostatique|magnétique|cinématique|newton|oscillant|radioactiv|force|champ|mécanique/i },
-    { nom: 'Chimie', re: /molécul|oxydoréduction|acide|base|stœchiométrie|alcène|ester|cinétique chimique|atome|ion/i },
-    { nom: 'Mathématiques', re: /théorème|dérivée|intégrale|probabilité|suite numérique|matrice|vecteur|géométrie|polynôme|limite/i },
-    { nom: 'SVT & Biologie', re: /cellule|génétique|enzyme|immunologie|écosystème|neurone|mitose|méiose|métabolisme/i },
-    { nom: 'Informatique', re: /algorithme|programmation|base de données|réseau|python|javascript|compilation|architecture logicielle/i },
-    { nom: 'Histoire & Géographie', re: /guerre mondiale|colonisation|démographie|climat|continent|civilisation|géopolitique/i },
-    { nom: 'Philosophie & Lettres', re: /conscience|inconscient|métaphysique|épistémologie|roman|poésie|dissertation|dialectique/i },
-    { nom: 'Économie & Droit', re: /marché|inflation|contrat|juridique|entreprise|comptabilité|macroéconomie|fiscalité/i }
+    { nom: 'Physique', re: /gravitation|gravity|électrostatique|electrostatic|magnétique|magnetic|cinématique|kinematics|newton|oscillant|radioactiv|force|champ|mécanique|mechanics|velocity|acceleration/i },
+    { nom: 'Chimie', re: /molécul|molecule|oxydoréduction|redox|acide|acid|base|stœchiométrie|stoichiometry|alcène|ester|cinétique chimique|chemical kinetics|atome|atom|ion/i },
+    { nom: 'Mathématiques', re: /théorème|theorem|dérivée|derivative|intégrale|integral|probabilité|probability|suite numérique|sequence|matrice|matrix|vecteur|vector|géométrie|geometry|polynôme|calculus|algebra/i },
+    { nom: 'SVT & Biologie', re: /cellule|cell|génétique|genetics|enzyme|immunologie|immunology|écosystème|ecosystem|neurone|neuron|mitose|mitosis|méiose|meiosis|métabolisme|metabolism|biology/i },
+    { nom: 'Informatique', re: /algorithme|algorithm|programmation|programming|base de données|database|réseau|network|python|javascript|compilation|compiler|software engineering/i },
+    { nom: 'Histoire & Géographie', re: /guerre mondiale|world war|colonisation|colonization|démographie|demography|climat|climate|continent|civilisation|civilization|géopolitique|geopolitics|history|geography/i },
+    { nom: 'Philosophie & Lettres', re: /conscience|consciousness|inconscient|métaphysique|metaphysics|épistémologie|epistemology|roman|novel|poésie|poetry|dissertation|dialectique|philosophy|literature/i },
+    { nom: 'Économie & Droit', re: /marché|market|inflation|contrat|contract|juridique|legal|entreprise|comptabilité|accounting|macroéconomie|macroeconomics|fiscalité|economics|law/i }
   ];
   for (const r of rules) {
     if (r.re.test(blob)) return r.nom;
@@ -31,7 +58,7 @@ export function extractDeepCourseHierarchy(pages = [], fallbackTitle = 'Document
   for (let i = 0; i < tocScanLimit; i++) {
     const p = pages[i];
     const txt = String(p.text || '');
-    if (!/table des mati[èe]res|sommaire|\.\s*\.\s*\.\s*\d+/i.test(txt)) continue;
+    if (!/table des mati[èe]res|sommaire|table of contents|contents|inhaltsverzeichnis|[íi]ndice|\.\s*\.\s*\.\s*\d+/i.test(txt)) continue;
     lastTocPageIndex = Math.max(lastTocPageIndex, p.page);
 
     const lines = txt.split(/\n+/);
@@ -124,7 +151,7 @@ export function extractDeepCourseHierarchy(pages = [], fallbackTitle = 'Document
     const lines = String(p.text || '').split(/\n+/).map(l => l.trim()).filter(Boolean);
     for (const line of lines.slice(0, 12)) {
       if (runningHeaderNoise.test(line)) continue;
-      const mChap = line.match(/^(?:chapitre|leçon|module|partie|séquence)\s+(\d+|[IVX]+)\s*[:.—-]?\s*(.{4,90})$/i);
+      const mChap = line.match(/^(?:chapitre|chapter|unit|lesson|leçon|module|partie|part|séquence|kapitel|cap[íi]tulo|tema)\s+(\d+|[IVX]+)\s*[:.—-]?\s*(.{4,90})$/i);
       const mSec = line.match(/^(\d{1,2}\.\d{1,2})\s+([A-ZÀ-Ÿ][^\n]{5,85})$/);
       if (mChap) {
         const cleanT = `Chapitre ${mChap[1]} — ${mChap[2].trim()}`;

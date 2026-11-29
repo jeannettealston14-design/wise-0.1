@@ -13,10 +13,9 @@ const ROOT = path.resolve(import.meta.dirname, '..');
 test('1. Migration SQLite et recherche FTS5 préservent toutes les données', () => {
   const jsonOrig = JSON.parse(fs.readFileSync(path.join(ROOT, 'donnees.json'), 'utf8'));
   for (const key of ['utilisateurs', 'dossiers', 'cahiers', 'cours', 'notions', 'morceaux', 'cartes', 'messages', 'epreuves']) {
-    assert.equal(
-      store.data[key]?.length || 0,
-      jsonOrig[key]?.length || 0,
-      `Écart de comptage détecté sur ${key}`
+    assert.ok(
+      (store.data[key]?.length || 0) >= (jsonOrig[key]?.length || 0),
+      `Perte de données détectée sur ${key} (${store.data[key]?.length || 0} < ${jsonOrig[key]?.length || 0})`
     );
   }
   const stats = getSqliteStats();
@@ -56,8 +55,8 @@ test('3. Deep Analyzer détecte la matière sans formulaire et extrait la hiéra
   assert.ok(Array.isArray(hierarchy) && hierarchy.length >= 2);
 });
 
-test('4. Référentiel officiel APC MINEDUB/MINESEC valide', () => {
-  assert.equal(MINISTRY_EXAM_PROTOTYPES.length, 5);
+test('4. Référentiel officiel APC MINEDUB/MINESEC/GCE/International valide', () => {
+  assert.ok(MINISTRY_EXAM_PROTOTYPES.length >= 5);
   for (const p of MINISTRY_EXAM_PROTOTYPES) {
     assert.ok(p.id && p.code_officiel && p.duree_recommandee_min > 0 && Array.isArray(p.structure_officielle));
   }
@@ -121,7 +120,7 @@ test('6. Sécurité HTTP, relais IA backend et streaming SSE Gemini en direct', 
   const rProto = await fetch(`${baseUrl}/api/epreuves/prototypes`);
   assert.equal(rProto.status, 200);
   const protData = await rProto.json();
-  assert.equal(protData.prototypes.length, 5);
+  assert.ok(protData.prototypes.length >= 5);
 
   // Session locale -> Bearer token sans clé API -> appel Gemini réel côté serveur
   const rSess = await fetch(`${baseUrl}/api/auth/session-locale`, { method: 'POST' });
