@@ -53,6 +53,7 @@ function wrapPcm16AsWavBase64(pcmBase64, sampleRate = 24000, channels = 1) {
 
 export function cleanTextForNaturalSpeech(rawText) {
   return String(rawText || '')
+    .replace(/```wise-diagram[\s\S]*?```/gi, ' ')
     .replace(/```[\s\S]*?```/g, ' ')
     .replace(/\[(?:PAGE_PDF|Page)\s*\d+\]/gi, ' ')
     .replace(/D'après votre cours\s*\(Page\s*(\d+)\)\s*:/gi, 'D’après la page $1 de votre cours :')

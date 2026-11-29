@@ -2,6 +2,7 @@
 import { store, recordDailyActivity } from '../db.mjs';
 import { appelerServiceIA, evaluateCompositionLocally } from '../ia.mjs';
 import { ensureBrainCollections, recordLearningEvent } from '../brain-engine.mjs';
+import { generateExhaustiveStepByStepCorrection } from './exam-studio-engine.mjs';
 
 /** Sauvegarde silencieuse du brouillon d'une composition en cours (anti-perte F5 / rafraîchissement). */
 export function saveCompositionDraft(userId, compId, copieTexte) {
@@ -38,6 +39,10 @@ export async function gradeCompositionSubmission({
   comp.statut = 'en_correction';
 
   let finalCorrection = null;
+  const ep = store.data.epreuves.find(e => e.id === comp.epreuve_id);
+  const baremeContext = Array.isArray(ep?.bareme_detaille) && ep.bareme_detaille.length
+    ? `\nBARÈME OFFICIEL DE L'ÉPREUVE :\n- ${ep.bareme_detaille.join('\n- ')}`
+    : '';
 
   // Garde-fou anti-triche / anti-hallucination : si texte saisi sans photo et détecté charabia, forcer 0/20 honnête !
   const localEval = !hasPhoto ? evaluateCompositionLocally(comp.enonce, cleanText) : null;
@@ -58,10 +63,10 @@ export async function gradeCompositionSubmission({
       roleSysteme: `Tu es un correcteur rigoureux et juste d'examen (${comp.matiere || 'Académique'}). Ta correction est INDICATIVE.
 RÈGLES DE NOTATION STRICTES ET HONNÊTES :
 1. ${hasPhoto ? 'Lis attentivement la copie manuscrite sur la photo fournie, exercice par exercice, puis évalue les formules, calculs et justifications.' : 'Vérifie d’abord la pertinence réelle face à l’énoncé. Si la copie contient du charabia clavier ou est hors-sujet, attribue STRICTEMENT 0/20.'}
-2. Évalue selon 3 critères transparents sur 20 : Pertinence face aux questions (/8), Exactitude scientifique / concepts & outils (/8), Clarté, étapes et unités (/4).
-3. Détaille chaque ligne de \`bareme\` au format clair : « Critère ou Exercice : X / Y pts — justification ».
+2. Évalue selon le barème officiel de l'épreuve s'il est fourni, ou selon 3 critères transparents sur 20 : Pertinence (/8), Exactitude scientifique & formules (/8), Clarté, étapes et unités SI (/4).
+3. Détaille chaque ligne de \`bareme\` au format clair : « Critère ou Exercice : X / Y pts — justification ». Utilise du LaTeX propre ($...$) pour toute formule sans jamais afficher de caractères cassés.
 4. Donne 3 conseils concrets et ZÉRO emoji. Rédige en langue : ${langue}.`,
-      contexte: `SUJET D'ÉPREUVE :\n${comp.enonce}\n\nCOPIE ÉCRITE :\n${cleanText || '[Voir photo manuscrite jointe]'}`,
+      contexte: `SUJET D'ÉPREUVE :\n${comp.enonce}${baremeContext}\n\nCOPIE ÉCRITE :\n${cleanText || '[Voir photo manuscrite jointe]'}`,
       tache: hasPhoto
         ? 'Transcris brièvement ce que l’élève a écrit sur la feuille photographiée, note honnêtement sur 20 et détaille le barème.'
         : 'Corrige honnêtement cette copie sur 20 selon le barème et explique chaque point attribué ou retiré.',
@@ -111,8 +116,23 @@ RÈGLES DE NOTATION STRICTES ET HONNÊTES :
   comp.corrigee_le = new Date().toISOString();
 
   // Liaison directe avec le Cerveau : mise à jour de la maîtrise des notions couvertes + journal d'erreurs si note < 12
-  const ep = store.data.epreuves.find(e => e.id === comp.epreuve_id);
   const note20 = Number(finalCorrection.note_sur_20 ?? 0);
+  if (ep && (ep.corrige_detaille || note20 > 0)) {
+    if (!ep.corrige_detaille) {
+      try {
+        const resCorr = await generateExhaustiveStepByStepCorrection({
+          user,
+          epreuve: ep,
+          copieEleve: cleanText,
+          langue
+        });
+        ep.corrige_detaille = resCorr.corrige;
+      } catch {
+        // Générable à la demande depuis la vue Composition
+      }
+    }
+    comp.corrige_detaille = ep.corrige_detaille || null;
+  }
   const score01 = Math.max(0, Math.min(1, note20 / 20));
   const coveredIds = Array.isArray(ep?.notions_couvertes) && ep.notions_couvertes.length
     ? ep.notions_couvertes

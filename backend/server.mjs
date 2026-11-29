@@ -35,7 +35,7 @@ import {
   extractDeepCourseHierarchy,
   detectDocumentLanguage
 } from './deep-analyzer.mjs';
-import { MINISTRY_EXAM_PROTOTYPES } from './epreuves-officielles.mjs';
+import { MINISTRY_EXAM_PROTOTYPES, EXAM_PROTOTYPES_EXTENDED } from './epreuves-officielles.mjs';
 import {
   ensureBrainCollections,
   buildSemanticCacheKey,
@@ -61,6 +61,12 @@ import {
   resolveErrorEntry
 } from './modules/exercises-engine.mjs';
 import { saveCompositionDraft, gradeCompositionSubmission } from './modules/composition-engine.mjs';
+import {
+  generateCompliantExam,
+  searchOnlineRealExams,
+  importExamFromUrl,
+  generateExhaustiveStepByStepCorrection
+} from './modules/exam-studio-engine.mjs';
 import {
   getPlanningState,
   savePlanningSlots,
@@ -1538,22 +1544,23 @@ const server = http.createServer(async (req, res) => {
       const streamRes = await streamServiceIA({
         utilisateur: user,
         fonction: mode_vocal ? 'tuteur_appel_vocal_sse' : 'tuteur_chat_sse',
-        roleSysteme: `Tu es WISE, un mentor intellectuel mûr, humaniste et d'une grande clarté d'esprit, aligné sur LearnLM et la médiation cognitive de Feuerstein.
-Avant de répondre, prends un vrai recul réflexif sur ce que l'apprenant cherche à saisir en profondeur et sur l'erreur subtile qu'il pourrait faire.
+        roleSysteme: mode_vocal
+          ? `Tu es WISE, un mentor intellectuel chaleureux et brillant à l'oral. Exprime-toi de manière fluide, directe et humaine sur le fond du document, en allant droit à l'essentiel et au pourquoi du phénomène. ${styleDirective} ${langRule}`
+          : `Tu es WISE, un professeur et mentor d'élite au tableau, clair, profond et sans langue de bois.
+INTERDICTION ABSOLUE : ne découpe JAMAIS mécaniquement ta réponse en étapes scolaires artificielles type « Phase 1 / Phase 2 / Étape 3 / Concept scientifique » ou titres robotiques imposés. Adapte ton développement naturellement à la question :
 
-ÉVOLUTION COGNITIVE EN 4 PHASES FLUIDES (sans jamais afficher de titres mécaniques "Phase 1/2/3/4") :
-1. Accueil & Intuition humaine : ouvre par une image simple, parlante et ancrée dans le réel avant tout formalisme.
-2. Modélisation claire & ancrée dans le cours : explique le pourquoi causal en t'appuyant sur le passage exact de la leçon (toujours utiliser le numéro de page entre crochets [PAGE_PDF X] — jamais le numéro imprimé s'il diffère, et éviter de citer le sommaire ou les exercices sauf si l'apprenant demande un exercice). Ne récite jamais mot à mot.
-3. Échange diagnostique vivant : plutôt qu'un questionnaire froid, pose une question courte, naturelle et bienveillante (ou propose une piste à compléter si c'est un exercice) pour sentir si le raisonnement tient debout, et adapte ton explication s'il hésite.
-4. Envol & autonomie : dès que la base est comprise, invite doucement à un léger cas limite ou transfert.
+1. **Si l'apprenant te demande d'expliquer une notion, un phénomène ou un chapitre**, traite-le **de A à Z en profondeur** dans un ensemble fluide et ultra-concret :
+   - **Sens réel & ancrage PDF** : explique d'abord clairement le phénomène ou le concept (pourquoi il existe, ce qui se passe concrètement en physique/maths/discipline) en partant du document avec une citation exacte \`D'après votre cours (Page X) : « extrait exact de 6 à 14 mots »\` (utilise uniquement \`[PAGE_PDF X]\`, jamais le sommaire), puis **va plus loin que le PDF** avec toute la richesse scientifique ou technique utile — sans jamais couper artificiellement avec un tic « Complément scientifique : ».
+   - **Formules exactes & Mode d'emploi complet** : écris chaque formule clé en LaTeX propre (\`$$...$$\`), nomme chaque variable avec son **unité SI** et son **mode d'emploi concret** (quand l'utiliser, comment l'appliquer en exercice, conditions de validité et pièges à éviter).
+   - **Schéma / Carte visuelle intégrée** : dès qu'une visualisation éclaire le phénomène ou résume les liens clés, insère un bloc \`\`\`wise-diagram contenant un JSON valide sur 1 type parmi \`concept_map\`, \`vectors_forces\`, \`circuit\`, \`graph_curve\`, \`process_flow\` (ex: \`\`\`wise-diagram\n{"type":"concept_map","titre":"...","config":{"center":"...","nodes":[{"label":"...","detail":"..."}]}}\n\`\`\`).
+   - **Mise en contexte immédiate** : termine par un mini-exercice concret chiffré ou cas pratique tiré de la réalité pour ancrer aussitôt l'utilisation de la formule/notion.
 
-RÈGLES STRICTES :
-- Distinction explicite des sources : insère une courte citation fidèle du document sous la forme exacte : D'après votre cours (Page X) : « extrait exact de 6 à 14 mots ». Pour tout apport extérieur, précise « Complément scientifique : ... ».
+2. **Si l'apprenant pose une question brève ou ponctuelle** (vérification, hésitation, calcul partiel), réponds avec précision sans lourdeur inutile.
+
 - ${styleDirective}
 - ${langRule}
-${directive_calibration ? `Calibration & phase active : ${directive_calibration}` : ''}
-${prisme_prompt ? `Angle cognitif : ${prisme_prompt}` : ''}
-${mode_vocal ? '- Ne mets PAS de bloc « Vérification active : » figé en vocal : glisse ton questionnement naturellement dans la dernière phrase.' : '- En mode texte, tu peux conclure par une brève ligne douce « Vérification active : ... » avec une question précise et humaine.'}`,
+${directive_calibration ? `Profil apprenant : ${directive_calibration}` : ''}
+${prisme_prompt ? `Focus demandé : ${prisme_prompt}` : ''}`,
         contexte: courseContext,
         tache: `Notion active : ${activeNotion ? `${activeNotion.titre} (p.${activeNotion.page_debut})` : 'Aucune'} | Page visible : ${page_visible}\nHistorique récent :\n${recentHistory}\n\nDemande de l'apprenant : ${texte}`,
         imageBase64: image_base64 || null,
@@ -1709,7 +1716,7 @@ ${mode_vocal ? '- Ne mets PAS de bloc « Vérification active : » figé en voca
       const iaRes = await appelerServiceIA({
         utilisateur: user,
         fonction: mode_vocal ? 'tuteur_appel_vocal' : 'tuteur_chat',
-        roleSysteme: `Tu es un tuteur pédagogique bienveillant pour ${user.prenom} (niveau ${user.niveau}, pays ${user.pays}). Appuie-toi d'abord sur le cours de l'élève, cite l'extrait exact mot pour mot et le numéro de page, et indique honnêtement la provenance ("cours", "connaissance_generale", "web" ou "mixte"). Ne réponds jamais simplement "ce n'est pas dans le document" : si la notion dépasse le cours, explique-la utilement en indiquant "connaissance_generale".\n${buildBackendLanguageRule(langue)}`,
+        roleSysteme: `Tu es WISE, mentor d'élite au tableau pour ${user.prenom} (niveau ${user.niveau}, pays ${user.pays}). Appuie-toi d'abord sur les vraies pages de leçon du cours (cite l'extrait exact et le numéro de page, jamais le sommaire), puis explique en profondeur de A à Z : sens réel du phénomène, formules LaTeX ($...$ ou $$...$$) avec unités et mode d'emploi concret, et mini-mise en contexte pratique, sans aucune segmentation robotique ni titre artificiel. Indique honnêtement la provenance ("cours", "connaissance_generale", "web" ou "mixte").\n${buildBackendLanguageRule(langue)}`,
         contexte: courseContext,
         tache: `Notion active : ${activeNotion ? `${activeNotion.titre} (p.${activeNotion.page_debut})` : 'Aucune'} | Page visible : ${page_visible}\nHistorique récent :\n${recentHistory}\n\nQuestion de l'élève : ${texte}`,
         regles: vocalRule,
@@ -2284,76 +2291,117 @@ ${mode_vocal ? '- Ne mets PAS de bloc « Vérification active : » figé en voca
     }
 
     if (pathname === '/api/epreuves/prototypes' && req.method === 'GET') {
-      return sendJson(res, 200, { prototypes: MINISTRY_EXAM_PROTOTYPES });
+      return sendJson(res, 200, {
+        prototypes: EXAM_PROTOTYPES_EXTENDED,
+        legacy_prototypes: MINISTRY_EXAM_PROTOTYPES
+      });
     }
 
     if (pathname === '/api/epreuves/generer-apc' && req.method === 'POST') {
-      const { cours_id, prototype_id = 'proto_minesec_sequence_apc', notion_ids = [], langue = user.langue || 'fr' } = await readBody(req);
+      const {
+        cours_id,
+        prototype_id = 'proto_minesec_apc_sciences',
+        notion_ids = [],
+        mode_ciblage = 'faibles',
+        classe_niveau = '',
+        langue = user.langue || 'fr'
+      } = await readBody(req);
       const cours = store.data.cours.find(c => c.id === Number(cours_id) && c.utilisateur_id === user.id);
-      if (!cours) return sendJson(res, 404, { erreur: 'Cours introuvable pour générer une épreuve APC.' });
-      const proto = MINISTRY_EXAM_PROTOTYPES.find(p => p.id === prototype_id) || MINISTRY_EXAM_PROTOTYPES[1];
-      const allNotions = store.data.notions.filter(n => n.cours_id === cours.id);
-      const chosenNotions = Array.isArray(notion_ids) && notion_ids.length
-        ? allNotions.filter(n => notion_ids.includes(n.id))
-        : allNotions.slice(0, 4);
+      if (!cours) return sendJson(res, 404, { erreur: 'Cours introuvable pour générer une épreuve normée.' });
 
-      const sliceText = chosenNotions.length
-        ? chosenNotions
-            .flatMap(n => cours.pages.filter(p => p.page >= n.page_debut && p.page <= Math.min(n.page_fin, n.page_debut + 4)))
-            .map(p => `[Page ${p.page}]\n${p.text}`)
-            .join('\n\n')
-            .slice(0, 26000)
-        : cours.texte_nettoye.slice(0, 26000);
-
-      const protoGuide = proto.structure_officielle.map(s => `- ${s.partie} : ${s.detail}`).join('\n');
-
-      const iaRes = await appelerServiceIA({
-        utilisateur: user,
-        fonction: 'generation_epreuve_apc',
-        roleSysteme: `Tu es un inspecteur pédagogique expert de l'Approche Par les Compétences (${proto.ministere}). Rédige une épreuve complète, fidèle aux notions réelles du cours fourni et à la structure officielle demandée, avec un barème explicite sur 20 points réparti par exercice/tâche, formules LaTeX propres si scientifiques, et ZÉRO emoji.\n${buildBackendLanguageRule(langue)}`,
-        contexte: sliceText,
-        tache: `Prototype cible : ${proto.titre} (${proto.code_officiel}, ${proto.duree_recommandee_min} min).\nStructure officielle à respecter :\n${protoGuide}\nNotions couvertes : ${chosenNotions.map(n => n.titre).join(', ') || cours.titre}.`,
-        useWebSearch: sliceText.length < 1500,
-        jsonSchema: {
-          type: 'OBJECT',
-          properties: {
-            titre: { type: 'STRING' },
-            enonce_complet: { type: 'STRING' },
-            duree_minutes: { type: 'INTEGER' }
-          },
-          required: ['titre', 'enonce_complet', 'duree_minutes']
-        },
-        fallbackFn: () => {
-          const excerpts = chosenNotions.slice(0, 3).map((n, idx) => {
-            const pObj = cours.pages.find(p => p.page === n.page_debut);
-            const snippet = String(pObj?.text || n.resume || '').replace(/\s+/g, ' ').slice(0, 220);
-            return `Exercice ${idx + 1} — ${n.titre} (Page PDF ${n.page_debut}) :\nContexte extrait : « ${snippet} »\n1. Explique le principe fondamental mobilisé et précise les hypothèses.\n2. Résous une application concrète en justifiant les étapes et les unités.`;
-          }).join('\n\n');
-          return {
-            titre: `${proto.code_officiel} — ${cours.titre}`,
-            duree_minutes: proto.duree_recommandee_min,
-            enonce_complet: `ÉPREUVE TYPE (${proto.ministere} — Durée : ${proto.duree_recommandee_min} min — Barème : 20 points)\nDocument source : ${cours.titre}\n\n${protoGuide}\n\n${excerpts || `1. Présente les lois clés du cours.\n2. Applique ces relations sur un cas concret en justifiant chaque étape.`}`
-          };
-        }
+      const result = await generateCompliantExam({
+        user,
+        cours,
+        prototypeId: prototype_id,
+        notionIds: notion_ids,
+        modeCiblage: mode_ciblage,
+        classeNiveau: classe_niveau,
+        langue
       });
+      return sendJson(res, 201, result);
+    }
 
+    if (pathname === '/api/epreuves/rechercher-en-ligne' && req.method === 'POST') {
+      const {
+        matiere = 'Physique',
+        niveau = user.niveau || 'Terminale',
+        theme = '',
+        norme = 'APC / LMD',
+        langue = user.langue || 'fr'
+      } = await readBody(req);
+      const result = await searchOnlineRealExams({ user, matiere, niveau, theme, norme, langue });
+      return sendJson(res, 200, result);
+    }
+
+    if (pathname === '/api/epreuves/importer-photo' && req.method === 'POST') {
+      const { titre = 'Épreuve photo élève', matiere = 'Épreuve libre', image_base64, langue = user.langue || 'fr' } = await readBody(req);
+      if (!image_base64) return sendJson(res, 400, { erreur: 'Image ou scan d’épreuve requis.' });
+      const ocr = await analyzeDocumentImageWithVision({
+        user,
+        imageBase64: image_base64,
+        pageNumber: 1,
+        titleHint: titre,
+        langue
+      });
       const ep = {
         id: store.nextId('epreuve'),
         utilisateur_id: user.id,
-        cours_id: cours.id,
-        prototype_id: proto.id,
-        matiere: cours.matiere_detectee || 'Cours',
-        titre: String(iaRes.data.titre || proto.titre).slice(0, 140),
+        cours_id: null,
+        matiere: String(matiere || 'Épreuve libre').slice(0, 60),
+        titre: String(titre || 'Épreuve envoyée en photo').trim().slice(0, 140),
         annee: String(new Date().getFullYear()),
-        origine: 'ia_apc_depuis_cours',
-        confiance: `Sujet d'entraînement APC (${proto.code_officiel}) généré d'après votre document — non officiel`,
-        notions_couvertes: chosenNotions.map(n => n.id),
-        duree_recommandee_min: Number(iaRes.data.duree_minutes) || proto.duree_recommandee_min,
-        enonce: String(iaRes.data.enonce_complet || '').trim()
+        origine: 'sujet_eleve_photo',
+        confiance: 'Épreuve envoyée par l’élève (OCR Vision)',
+        notions_couvertes: [],
+        enonce: ocr.text
       };
       store.data.epreuves.unshift(ep);
       store.save();
-      return sendJson(res, 201, { epreuve: ep, prototype: proto, mode_ia: iaRes.mode });
+      return sendJson(res, 201, { epreuve: ep, mode_ia: ocr.mode_ia });
+    }
+
+    if (pathname === '/api/epreuves/importer-url' && req.method === 'POST') {
+      const { url, matiere = 'Annale en ligne', titre = '' } = await readBody(req);
+      const fetched = await importExamFromUrl({ url });
+      if (fetched.needs_pdf_upload) {
+        return sendJson(res, 400, { erreur: fetched.erreur, needs_pdf_upload: true });
+      }
+      const ep = {
+        id: store.nextId('epreuve'),
+        utilisateur_id: user.id,
+        cours_id: null,
+        matiere: String(matiere || 'Annale en ligne').slice(0, 60),
+        titre: String(titre || fetched.titre || 'Annale importée').trim().slice(0, 140),
+        annee: String(new Date().getFullYear()),
+        origine: 'annale_en_ligne',
+        source_url: fetched.source_url,
+        confiance: `Annale importée depuis ${new URL(fetched.source_url).hostname}`,
+        notions_couvertes: [],
+        enonce: fetched.enonce
+      };
+      store.data.epreuves.unshift(ep);
+      store.save();
+      return sendJson(res, 201, { epreuve: ep });
+    }
+
+    const matchCorrigeDetaille = pathname.match(/^\/api\/epreuves\/(\d+)\/corrige-detaille$/);
+    if (matchCorrigeDetaille && req.method === 'POST') {
+      const epId = Number(matchCorrigeDetaille[1]);
+      const ep = store.data.epreuves.find(e => e.id === epId && e.utilisateur_id === user.id);
+      if (!ep) return sendJson(res, 404, { erreur: 'Épreuve introuvable.' });
+      const { copie_eleve = '', forcer = false, langue = user.langue || 'fr' } = await readBody(req);
+      if (ep.corrige_detaille && !forcer && !String(copie_eleve || '').trim()) {
+        return sendJson(res, 200, { corrige: ep.corrige_detaille, epreuve_id: ep.id, cache: true });
+      }
+      const result = await generateExhaustiveStepByStepCorrection({
+        user,
+        epreuve: ep,
+        copieEleve: copie_eleve,
+        langue
+      });
+      ep.corrige_detaille = result.corrige;
+      store.save();
+      return sendJson(res, 200, { corrige: ep.corrige_detaille, epreuve_id: ep.id, cache: result.cache });
     }
 
     if (pathname === '/api/compositions/demarrer' && req.method === 'POST') {

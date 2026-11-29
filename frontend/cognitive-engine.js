@@ -187,15 +187,14 @@ export function inferConversationPhase(messages = [], latestText = '') {
   return COGNITIVE_PHASES[0];
 }
 
-export function buildCognitiveAdaptationDirective(cal, activePhase = null) {
+export function buildCognitiveAdaptationDirective(cal) {
   const age = AGE_BRACKETS.find(a => a.id === cal.ageId) || AGE_BRACKETS[2];
   const tier = COGNITIVE_TIERS.find(t => t.level === cal.currentTier) || COGNITIVE_TIERS[1];
   const target = COGNITIVE_TIERS.find(t => t.level === cal.targetTier) || COGNITIVE_TIERS[4];
-  const phaseLine = activePhase ? `\n- ${activePhase.directive}` : '';
   return `CALIBRAGE COGNITIF DE L'APPRENANT :
-- Tranche d'âge : ${age.label} (${age.vocab} ; maximum ${age.chunkLimit} concepts nouveaux par bloc).
+- Tranche d'âge : ${age.label} (${age.vocab} ; expliquer chaque point sans fragmentation artificielle).
 - Niveau de raisonnement actuel : ${tier.shortLabel} (${tier.directive}).
-- Objectif d'élévation cognitive : amener progressivement l'apprenant vers ${target.shortLabel} par médiation structurée (Feuerstein SCM & Sweller Fading).${phaseLine}`;
+- Objectif d'élévation cognitive : faire maîtriser le sujet de A à Z en amont comme en aval jusqu'au niveau ${target.shortLabel}.`;
 }
 
 // Calcul mathématique FSRS (DSR : Difficulty, Stability, Retrievability)
