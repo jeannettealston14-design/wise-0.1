@@ -15,16 +15,23 @@ import {
   computeStreak,
   classifyProgression,
   updateNotionMasteryAfterQuiz,
-  updateFlashcardSM2,
+  updateFlashcardFSRS,
   recordDailyActivity,
-  buildDailyPlan
+  buildDailyPlan,
+  reindexCourseChunksFTS5
 } from './db.mjs';
 import {
   appelerServiceIA,
+  streamServiceIA,
   selectRelevantChunks,
   verifyCitationsInCourse,
   tokenizeFr
 } from './ia.mjs';
+import {
+  detectSubjectAutomatically,
+  extractDeepCourseHierarchy
+} from './deep-analyzer.mjs';
+import { MINISTRY_EXAM_PROTOTYPES } from './epreuves-officielles.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const FRONTEND_DIR = path.join(ROOT_DIR, 'frontend');
@@ -37,15 +44,15 @@ const MIME_TYPES = {
   '.json': 'application/json; charset=utf-8',
   '.svg': 'image/svg+xml',
   '.png': 'image/png',
-  '.pdf': 'application/pdf'
+  '.pdf': 'application/pdf',
+  '.woff2': 'font/woff2',
+  '.woff': 'font/woff',
+  '.ttf': 'font/ttf'
 };
 
 function sendJson(res, status, payload) {
   res.writeHead(status, {
-    'Content-Type': 'application/json; charset=utf-8',
-    'Access-Control-Allow-Origin': '*',
-    'Access-Control-Allow-Headers': 'Content-Type, Authorization',
-    'Access-Control-Allow-Methods': 'GET, POST, PUT, DELETE, OPTIONS'
+    'Content-Type': 'application/json; charset=utf-8'
   });
   res.end(JSON.stringify(payload));
 }
@@ -76,18 +83,27 @@ function readBody(req, maxBytes = 55 * 1024 * 1024) {
   });
 }
 
-function getAuthUser(req) {
+function getStrictAuthUser(req) {
   const auth = req.headers.authorization || '';
   const token = auth.startsWith('Bearer ') ? auth.slice(7).trim() : '';
   if (token && store.data.sessions[token]) {
     const sess = store.data.sessions[token];
     if (sess.expiresAt > Date.now()) {
-      const u = store.data.utilisateurs.find(x => x.id === sess.userId);
-      if (u) return u;
+      return store.data.utilisateurs.find(x => x.id === sess.userId) || null;
     }
   }
-  // Pour faciliter la démonstration locale immédiate, repli sur le profil de démo n°1 si non authentifié
+  return null;
+}
+
+function getAuthUser(req) {
+  const strict = getStrictAuthUser(req);
+  if (strict) return strict;
+  // Pour faciliter la démonstration locale immédiate sur les routes standard, repli sur le profil local n°1
   return store.data.utilisateurs[0] || null;
+}
+
+function isLoopbackAddress(addr = '') {
+  return addr === '127.0.0.1' || addr === '::1' || addr === '::ffff:127.0.0.1';
 }
 
 // Section 2.3 — Nettoyage intelligent du texte page par page en conservant le numéro de page
@@ -458,12 +474,17 @@ function validateQuizQuestions(rawQuestions, cours, notions, count) {
 }
 
 const server = http.createServer(async (req, res) => {
+  const reqOrigin = req.headers.origin;
+  const corsOrigin = (reqOrigin && /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(reqOrigin))
+    ? reqOrigin
+    : 'http://localhost:3000';
+  res.setHeader('Access-Control-Allow-Origin', corsOrigin);
+  res.setHeader('Vary', 'Origin');
+  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
+  res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS');
+
   if (req.method === 'OPTIONS') {
-    res.writeHead(204, {
-      'Access-Control-Allow-Origin': '*',
-      'Access-Control-Allow-Headers': 'Content-Type, Authorization',
-      'Access-Control-Allow-Methods': 'GET, POST, PUT, DELETE, OPTIONS'
-    });
+    res.writeHead(204);
     return res.end();
   }
 
@@ -571,17 +592,79 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, 200, { token, utilisateur: { id: user.id, prenom: user.prenom, telephone: user.telephone, pays: user.pays, niveau: user.niveau, formule: user.formule } });
     }
 
+    // Session locale sécurisée (opaque Bearer token en mode dev loopback, sans jamais exposer de clé API)
+    if (pathname === '/api/auth/session-locale' && req.method === 'POST') {
+      const cfg = loadEnv();
+      const remoteAddr = req.socket?.remoteAddress || '';
+      if (cfg.MODE_DEV !== 'true' || !isLoopbackAddress(remoteAddr)) {
+        return sendJson(res, 403, { erreur: 'Auto-session locale autorisée uniquement sur localhost en mode développement.' });
+      }
+      const userLocal = store.data.utilisateurs[0];
+      if (!userLocal) return sendJson(res, 404, { erreur: 'Aucun profil utilisateur local.' });
+      const token = crypto.randomBytes(24).toString('hex');
+      store.data.sessions[token] = { userId: userLocal.id, expiresAt: Date.now() + 30 * 86400 * 1000 };
+      store.save();
+      return sendJson(res, 200, {
+        token,
+        utilisateur: { id: userLocal.id, prenom: userLocal.prenom, niveau: userLocal.niveau, pays: userLocal.pays, formule: userLocal.formule }
+      });
+    }
+
     const user = getAuthUser(req);
     if (!user) return sendJson(res, 401, { erreur: 'Non authentifié.' });
 
-    // Configuration locale pour le pont navigateur Gemini (uniquement en local sur localhost)
+    // Route critique désactivée : aucune clé API ne quitte jamais le serveur backend
     if (pathname === '/api/config/cle-locale' && req.method === 'GET') {
-      const cfg = loadEnv();
-      return sendJson(res, 200, {
-        api_key: cfg.GOOGLE_API_KEY || '',
-        modele_ia: cfg.MODELE_IA || 'gemini-4-hydrogen',
-        mode_dev: cfg.MODE_DEV === 'true'
+      return sendJson(res, 410, {
+        erreur: 'Route désactivée pour sécurité : les appels IA transitent exclusivement par le serveur backend (/api/ia/generer).'
       });
+    }
+
+    // Relais IA sécurisé côté backend (authentification Bearer stricte requise)
+    if (pathname === '/api/ia/generer' && req.method === 'POST') {
+      const strictUser = getStrictAuthUser(req);
+      if (!strictUser) {
+        return sendJson(res, 401, { erreur: 'Authentification requise (jeton Bearer manquant ou expiré).' });
+      }
+      const body = await readBody(req);
+      const {
+        systemInstruction = 'Assistant pédagogique WISE bienveillant et rigoureux.',
+        userPrompt = '',
+        imageBase64 = null,
+        jsonSchema = null,
+        useWebSearch = false,
+        temperature = 0.4,
+        fonction = 'appel_ia_frontend'
+      } = body;
+
+      if (!String(userPrompt || '').trim()) {
+        return sendJson(res, 400, { erreur: 'userPrompt est requis.' });
+      }
+
+      try {
+        const iaRes = await appelerServiceIA({
+          utilisateur: strictUser,
+          fonction,
+          roleSysteme: systemInstruction,
+          contexte: '',
+          tache: userPrompt,
+          jsonSchema,
+          useWebSearch: Boolean(useWebSearch),
+          imageBase64,
+          temperature
+        });
+        return sendJson(res, 200, {
+          ok: true,
+          data: iaRes.data,
+          rawText: iaRes.rawText || (typeof iaRes.data === 'string' ? iaRes.data : JSON.stringify(iaRes.data)),
+          sourcesWeb: iaRes.sourcesWeb || [],
+          modele: iaRes.modele || 'gemini',
+          fournisseur: 'backend-gemini-interactions',
+          duree_ms: iaRes.dureeMs
+        });
+      } catch (err) {
+        return sendJson(res, 502, { erreur: `Indisponibilité temporaire Gemini : ${err.message}` });
+      }
     }
 
     // Enregistrement d'une réponse générée directement par Gemini depuis le navigateur + vérification stricte des citations PDF
@@ -871,14 +954,52 @@ const server = http.createServer(async (req, res) => {
       }
 
       const coursId = store.nextId('cours');
-      const targetDossierId = Number(dossier_id) || store.data.dossiers.find(d => d.utilisateur_id === user.id)?.id || 1;
-      const targetCahierId = Number(cahier_id) || store.data.cahiers.find(c => c.dossier_id === targetDossierId)?.id || 1;
+      let targetDossier = null;
+      const requestedDossierId = dossier_id === 'auto' || dossier_id === '' || dossier_id === null || dossier_id === undefined
+        ? null
+        : Number(dossier_id);
+
+      if (requestedDossierId) {
+        targetDossier = store.data.dossiers.find(d => d.id === requestedDossierId && d.utilisateur_id === user.id) || null;
+      }
+      if (!targetDossier) {
+        const autoSubject = detectSubjectAutomatically(titre || '', fullCleanedText);
+        targetDossier = store.data.dossiers.find(
+          d => d.utilisateur_id === user.id && d.nom.toLowerCase() === autoSubject.toLowerCase()
+        );
+        if (!targetDossier) {
+          targetDossier = {
+            id: store.nextId('dossier'),
+            utilisateur_id: user.id,
+            parent_id: null,
+            nom: autoSubject,
+            type: 'dossier'
+          };
+          store.data.dossiers.push(targetDossier);
+        }
+      }
+
+      const targetDossierId = targetDossier.id;
+      let targetCahier = cahier_id
+        ? store.data.cahiers.find(c => c.id === Number(cahier_id) && c.utilisateur_id === user.id)
+        : store.data.cahiers.find(c => c.dossier_id === targetDossierId && c.utilisateur_id === user.id);
+      if (!targetCahier) {
+        targetCahier = {
+          id: store.nextId('cahier'),
+          utilisateur_id: user.id,
+          dossier_id: targetDossierId,
+          nom: 'Cahier principal'
+        };
+        store.data.cahiers.push(targetCahier);
+      }
+      const targetCahierId = targetCahier.id;
 
       const newCours = {
         id: coursId,
         utilisateur_id: user.id,
         dossier_id: targetDossierId,
         cahier_id: targetCahierId,
+        matiere_detectee: targetDossier.nom,
         titre: (titre || 'Nouveau cours PDF').trim(),
         type_fichier,
         statut: 'en_cours',
@@ -894,79 +1015,117 @@ const server = http.createServer(async (req, res) => {
       store.data.cours.push(newCours);
       store.save();
 
-      // Traitement asynchrone rapide en arrière-plan (Section 2.2 & 2.4)
+      // Traitement asynchrone rapide en arrière-plan (Analyse hiérarchique profonde + Gemini + Indexation FTS5)
       (async () => {
         try {
-          const blocks = buildNumberedBlocks(cleanedPages);
-          const sampleBlocksText = blocks
-            .slice(0, 80)
-            .map(b => `[Bloc ${b.num} | Page ${b.page}] ${b.text.slice(0, 260)}`)
-            .join('\n');
-
-          const iaNotionsRes = await appelerServiceIA({
-            utilisateur: user,
-            fonction: 'decoupage_notions',
-            roleSysteme: "Tu es un ingénieur pédagogique. Regroupe les blocs numérotés d'un cours en 4 à 15 notions claires sans rien inventer hors du cours.",
-            contexte: sampleBlocksText,
-            tache: `Regroupe les blocs numérotés de 1 à ${Math.min(blocks.length, 80)} en notions successives cohérentes.`,
-            jsonSchema: {
-              type: 'ARRAY',
-              items: {
-                type: 'OBJECT',
-                properties: {
-                  titre: { type: 'STRING' },
-                  resume: { type: 'STRING' },
-                  debut: { type: 'INTEGER' },
-                  fin: { type: 'INTEGER' },
-                  niveau: { type: 'INTEGER' }
-                },
-                required: ['titre', 'resume', 'debut', 'fin', 'niveau']
-              }
-            },
-            fallbackFn: () => heuristicNotionsFromBlocks(blocks, newCours.titre)
-          });
-
-          const rawGroups = Array.isArray(iaNotionsRes.data) && iaNotionsRes.data.length >= 2
-            ? iaNotionsRes.data
-            : heuristicNotionsFromBlocks(blocks, newCours.titre);
-
+          const deepHierarchy = extractDeepCourseHierarchy(cleanedPages, newCours.titre);
           const createdNotions = [];
-          for (const g of rawGroups.slice(0, 30)) {
-            const bStart = blocks[Math.max(0, Math.min(blocks.length - 1, (Number(g.debut) || 1) - 1))] || blocks[0];
-            const bEnd = blocks[Math.max(0, Math.min(blocks.length - 1, (Number(g.fin) || bStart?.num || 1) - 1))] || bStart;
-            const nObj = {
-              id: store.nextId('notion'),
-              cours_id: coursId,
-              titre: String(g.titre || 'Notion').trim().slice(0, 110),
-              resume: String(g.resume || '').trim().slice(0, 260),
-              page_debut: bStart ? bStart.page : 1,
-              page_fin: bEnd ? Math.max(bStart.page, bEnd.page) : 1,
-              debut_char: bStart ? bStart.start : 0,
-              fin_char: bEnd ? bEnd.end : 0,
-              niveau: Number(g.niveau) === 2 ? 2 : 1,
-              parent_id: null
-            };
-            store.data.notions.push(nObj);
-            store.data.progression_notions.push({
-              id: store.nextId('notion'),
-              utilisateur_id: user.id,
-              notion_id: nObj.id,
-              maitrise: 0,
-              nb_observations: 0,
-              nb_succes_consecutifs: 0,
-              nb_erreurs: 0,
-              derniere_revision: null,
-              prochaine_revision: todayISO()
+
+          if (Array.isArray(deepHierarchy) && deepHierarchy.length >= 3) {
+            for (const item of deepHierarchy.slice(0, 35)) {
+              const nObj = {
+                id: store.nextId('notion'),
+                cours_id: coursId,
+                code: item.code || '',
+                titre: String(item.titre || 'Notion').trim().slice(0, 120),
+                resume: String(item.resume || '').trim().slice(0, 260),
+                page_debut: item.page_debut || 1,
+                page_fin: Math.max(item.page_debut || 1, item.page_fin || item.page_debut || 1),
+                debut_char: 0,
+                fin_char: 0,
+                niveau: item.niveau || 1,
+                parent_id: null,
+                lecons: item.lecons || [],
+                formules: item.formules || [],
+                figures: item.figures || [],
+                definitions: item.definitions || []
+              };
+              store.data.notions.push(nObj);
+              store.data.progression_notions.push({
+                id: store.nextId('notion'),
+                utilisateur_id: user.id,
+                notion_id: nObj.id,
+                maitrise: 0,
+                nb_observations: 0,
+                nb_succes_consecutifs: 0,
+                nb_erreurs: 0,
+                derniere_revision: null,
+                prochaine_revision: todayISO()
+              });
+              createdNotions.push(nObj);
+            }
+          } else {
+            const blocks = buildNumberedBlocks(cleanedPages);
+            const sampleBlocksText = blocks
+              .slice(0, 80)
+              .map(b => `[Bloc ${b.num} | Page ${b.page}] ${b.text.slice(0, 260)}`)
+              .join('\n');
+
+            const iaNotionsRes = await appelerServiceIA({
+              utilisateur: user,
+              fonction: 'decoupage_notions',
+              roleSysteme: "Tu es un ingénieur pédagogique. Regroupe les blocs numérotés d'un cours en 4 à 15 notions claires sans rien inventer hors du cours.",
+              contexte: sampleBlocksText,
+              tache: `Regroupe les blocs numérotés de 1 à ${Math.min(blocks.length, 80)} en notions successives cohérentes.`,
+              jsonSchema: {
+                type: 'ARRAY',
+                items: {
+                  type: 'OBJECT',
+                  properties: {
+                    titre: { type: 'STRING' },
+                    resume: { type: 'STRING' },
+                    debut: { type: 'INTEGER' },
+                    fin: { type: 'INTEGER' },
+                    niveau: { type: 'INTEGER' }
+                  },
+                  required: ['titre', 'resume', 'debut', 'fin', 'niveau']
+                }
+              },
+              fallbackFn: () => heuristicNotionsFromBlocks(blocks, newCours.titre)
             });
-            createdNotions.push(nObj);
+
+            const rawGroups = Array.isArray(iaNotionsRes.data) && iaNotionsRes.data.length >= 2
+              ? iaNotionsRes.data
+              : heuristicNotionsFromBlocks(blocks, newCours.titre);
+
+            for (const g of rawGroups.slice(0, 30)) {
+              const bStart = blocks[Math.max(0, Math.min(blocks.length - 1, (Number(g.debut) || 1) - 1))] || blocks[0];
+              const bEnd = blocks[Math.max(0, Math.min(blocks.length - 1, (Number(g.fin) || bStart?.num || 1) - 1))] || bStart;
+              const nObj = {
+                id: store.nextId('notion'),
+                cours_id: coursId,
+                titre: String(g.titre || 'Notion').trim().slice(0, 110),
+                resume: String(g.resume || '').trim().slice(0, 260),
+                page_debut: bStart ? bStart.page : 1,
+                page_fin: bEnd ? Math.max(bStart.page, bEnd.page) : 1,
+                debut_char: bStart ? bStart.start : 0,
+                fin_char: bEnd ? bEnd.end : 0,
+                niveau: Number(g.niveau) === 2 ? 2 : 1,
+                parent_id: null
+              };
+              store.data.notions.push(nObj);
+              store.data.progression_notions.push({
+                id: store.nextId('notion'),
+                utilisateur_id: user.id,
+                notion_id: nObj.id,
+                maitrise: 0,
+                nb_observations: 0,
+                nb_succes_consecutifs: 0,
+                nb_erreurs: 0,
+                derniere_revision: null,
+                prochaine_revision: todayISO()
+              });
+              createdNotions.push(nObj);
+            }
           }
 
           newCours.etape = 'indexation';
           newCours.progression_import = 85;
 
           const chunks = buildChunks3000(cleanedPages, createdNotions);
+          const indexedRows = [];
           for (const ch of chunks) {
-            store.data.morceaux.push({
+            const mRow = {
               id: store.nextId('morceau'),
               cours_id: coursId,
               notion_id: ch.notion_id,
@@ -974,8 +1133,11 @@ const server = http.createServer(async (req, res) => {
               page: ch.page,
               texte: ch.texte,
               embedding: null
-            });
+            };
+            store.data.morceaux.push(mRow);
+            indexedRows.push(mRow);
           }
+          reindexCourseChunksFTS5(coursId, indexedRows);
 
           // Création automatique de la conversation d'accueil (Section 3.4)
           const convId = store.nextId('conversation');
@@ -1032,7 +1194,14 @@ const server = http.createServer(async (req, res) => {
         }
       })();
 
-      return sendJson(res, 202, { cours_id: coursId, statut: newCours.statut, etape: newCours.etape, progression: newCours.progression_import });
+      return sendJson(res, 202, {
+        cours_id: coursId,
+        dossier_id: targetDossierId,
+        matiere_detectee: targetDossier.nom,
+        statut: newCours.statut,
+        etape: newCours.etape,
+        progression: newCours.progression_import
+      });
     }
 
     // Suivi d'import GET /api/cours/:id/etat
@@ -1088,6 +1257,173 @@ const server = http.createServer(async (req, res) => {
         cartes_count: cartes.length,
         has_original_pdf: Boolean(c.chemin_fichier)
       });
+    }
+
+    // Streaming SSE temps réel du Tuteur LearnLM + FTS5 + Anti-béquille (Phase 1)
+    const matchStream = pathname.match(/^\/api\/conversations\/(\d+)\/stream$/);
+    if (matchStream && req.method === 'POST') {
+      const convId = Number(matchStream[1]);
+      const conv = store.data.conversations.find(c => c.id === convId && c.utilisateur_id === user.id);
+      if (!conv) return sendJson(res, 404, { erreur: 'Conversation introuvable.' });
+
+      const body = await readBody(req);
+      const {
+        texte,
+        notion_active_id = null,
+        page_visible = 1,
+        mode_vocal = false,
+        prisme_cognitif = 'learnlm_socratique',
+        prisme_prompt = '',
+        directive_calibration = '',
+        image_base64 = null
+      } = body;
+
+      if (!String(texte || '').trim()) {
+        return sendJson(res, 400, { erreur: 'Message vide.' });
+      }
+
+      const cours = store.data.cours.find(c => c.id === conv.cours_id);
+      const notions = store.data.notions.filter(n => n.cours_id === cours.id);
+      const morceaux = store.data.morceaux.filter(m => m.cours_id === cours.id);
+      const activeNotion = notions.find(n => n.id === Number(notion_active_id)) || notions[0] || null;
+
+      const userMsg = {
+        id: store.nextId('message'),
+        conversation_id: conv.id,
+        role: 'eleve',
+        texte_reponse: String(texte).trim(),
+        prisme_cognitif,
+        cree_le: new Date().toISOString()
+      };
+      store.data.messages.push(userMsg);
+
+      const relevantChunks = selectRelevantChunks(cours, morceaux, texte, 6);
+      const visiblePageObj = (cours.pages || []).find(p => p.page === Number(page_visible));
+      const chunkPages = new Set(relevantChunks.map(m => Number(m.page)));
+      const contextBlocks = relevantChunks.map(m => `[Page ${m.page}]\n${m.texte}`);
+      if (visiblePageObj && !chunkPages.has(visiblePageObj.page)) {
+        contextBlocks.unshift(`[Page visible actuellement : Page ${visiblePageObj.page}]\n${visiblePageObj.text.slice(0, 2600)}`);
+      }
+      const courseContext = cours.texte_nettoye.length <= 45000
+        ? cours.texte_nettoye
+        : contextBlocks.join('\n\n---\n\n').slice(0, 26000);
+
+      const recentHistory = store.data.messages
+        .filter(m => m.conversation_id === conv.id)
+        .slice(-8)
+        .map(m => `${m.role === 'eleve' ? 'Apprenant' : 'Tuteur'}: ${m.texte_reponse}`)
+        .join('\n');
+
+      const styleDirective = mode_vocal
+        ? 'MODE APPEL VOCAL ACTIF : réponds en 3 à 4 phrases courtes, fluides et naturelles à dire à voix haute, sans liste à puces ni mise en forme lourde.'
+        : 'Rédige en français clair avec formules LaTeX ($...$ ou $$...$$) si pertinent, et ZÉRO emoji.';
+
+      res.writeHead(200, {
+        'Content-Type': 'text/event-stream; charset=utf-8',
+        'Cache-Control': 'no-cache, no-transform',
+        'Connection': 'keep-alive'
+      });
+
+      const sendSse = (event, payload) => {
+        res.write(`event: ${event}\ndata: ${JSON.stringify(payload)}\n\n`);
+      };
+
+      const streamRes = await streamServiceIA({
+        utilisateur: user,
+        fonction: mode_vocal ? 'tuteur_appel_vocal_sse' : 'tuteur_chat_sse',
+        roleSysteme: `Tu es un tuteur d'élite aligné sur LearnLM (Google DeepMind) et l'étude anti-béquille (Bastani et al.).
+Règles pédagogiques strictes :
+1. Ne récite JAMAIS le cours mot à mot : fais comprendre le "pourquoi" causal, donne une intuition ou analogie concrète, puis relie à la rigueur formelle.
+2. Évite l'effet béquille : si l'élève pose un exercice à faire, guide-le étape par étape avec une piste et demande-lui sa démarche avant de livrer toute la réponse finale (sauf s'il demande une définition directe).
+3. Distinction explicite des sources : cite un court passage exact (6 à 14 mots) de votre document sous la forme : D'après votre cours (Page X) : « extrait exact ». Si tu ajoutes un complément hors document, écris « Complément scientifique : ... ».
+4. ${styleDirective}
+${directive_calibration ? `Calibration élève : ${directive_calibration}` : ''}
+${prisme_prompt ? `Angle cognitif : ${prisme_prompt}` : ''}
+5. Termine idéalement par une brève ligne « Vérification active : ... » avec une mini-question pour valider la compréhension réelle.`,
+        contexte: courseContext,
+        tache: `Notion active : ${activeNotion ? `${activeNotion.titre} (p.${activeNotion.page_debut})` : 'Aucune'} | Page visible : ${page_visible}\nHistorique récent :\n${recentHistory}\n\nDemande de l'apprenant : ${texte}`,
+        imageBase64: image_base64 || null,
+        onDelta: chunkText => {
+          sendSse('delta', { text: chunkText });
+        },
+        fallbackFn: () => {
+          const fallbackObj = localTutorAnswer({
+            question: texte,
+            cours,
+            notions,
+            activeNotion,
+            chunks: relevantChunks.length ? relevantChunks : (visiblePageObj ? [{ page: visiblePageObj.page, texte: visiblePageObj.text }] : [])
+          });
+          const pNum = fallbackObj.citations?.[0]?.page || page_visible || 1;
+          const cite = fallbackObj.citations?.[0]?.extrait || activeNotion?.titre || '';
+          return `${fallbackObj.texte_reponse}${cite ? `\n\nD'après votre cours (Page ${pNum}) : « ${cite} »` : ''}${fallbackObj.question_verification ? `\n\nVérification active : ${fallbackObj.question_verification}` : ''}`;
+        }
+      });
+
+      const fullReply = String(streamRes.text || '').trim();
+      const candidateCitations = [];
+      const quoteMatches = [...fullReply.matchAll(/(?:Page|p\.)\s*(\d{1,3})[^«\n]{0,30}«([^»]{6,140})»/gi)];
+      for (const m of quoteMatches) {
+        candidateCitations.push({ page: Number(m[1]), extrait: m[2].trim() });
+      }
+      if (candidateCitations.length === 0) {
+        const plainQuotes = [...fullReply.matchAll(/«([^»]{8,140})»/g)];
+        for (const m of plainQuotes) {
+          candidateCitations.push({ page: Number(page_visible) || 1, extrait: m[1].trim() });
+        }
+      }
+
+      let verifiedCitations = verifyCitationsInCourse(candidateCitations, cours, notions);
+      if (verifiedCitations.length === 0 && (relevantChunks[0] || visiblePageObj)) {
+        const refChunk = relevantChunks[0] || { page: visiblePageObj.page, texte: visiblePageObj.text, notion_id: activeNotion?.id };
+        const bestLine = String(refChunk.texte || '')
+          .split(/\n+/)
+          .map(l => l.trim())
+          .find(l => l.length >= 16 && l.length <= 120 && !/^\[\s*Page/i.test(l));
+        if (bestLine) {
+          verifiedCitations = verifyCitationsInCourse([{ page: refChunk.page || 1, extrait: bestLine, notion_id: refChunk.notion_id }], cours, notions);
+        }
+      }
+
+      const verifMatch = fullReply.match(/Vérification active\s*:\s*(.+)$/im);
+      const qVerif = verifMatch ? verifMatch[1].trim().slice(0, 220) : '';
+      const cleanBody = qVerif ? fullReply.replace(/\n*Vérification active\s*:\s*.+$/im, '').trim() : fullReply;
+
+      const hasExt = /complément scientifique|hors cours|en ligne/i.test(fullReply);
+      const provenance = verifiedCitations.length > 0 ? (hasExt ? 'mixte' : 'cours') : 'connaissance_generale';
+
+      const tutorMsg = {
+        id: store.nextId('message'),
+        conversation_id: conv.id,
+        role: 'tuteur',
+        texte_reponse: cleanBody,
+        provenance,
+        citations: verifiedCitations,
+        notion_principale: verifiedCitations[0]?.notion_id || activeNotion?.id || null,
+        action_interface: verifiedCitations.length > 0 ? 'aller_a_passage' : 'aucune',
+        suggestions: [
+          'Donne un exemple chiffré appliqué',
+          'Pose-moi un exercice sans aide sur ce point',
+          'Résume l’essentiel en 3 points clés'
+        ],
+        question_verification: qVerif,
+        sources_web: [],
+        mode_ia: streamRes.mode,
+        modele: streamRes.modele,
+        cree_le: new Date().toISOString()
+      };
+      store.data.messages.push(tutorMsg);
+      recordDailyActivity(user.id, { addMessages: 1 });
+      store.save();
+
+      sendSse('done', {
+        message_eleve: userMsg,
+        message_tuteur: tutorMsg,
+        mode_ia: streamRes.mode,
+        modele: streamRes.modele
+      });
+      res.end();
+      return;
     }
 
     // Envoi d'une question au Tuteur avec citations vérifiées et provenance (Section 3.5)
@@ -1412,7 +1748,7 @@ const server = http.createServer(async (req, res) => {
       const { carte_id, choix, duree_minutes = 1 } = await readBody(req);
       const carte = store.data.cartes.find(c => c.id === Number(carte_id) && c.utilisateur_id === user.id);
       if (!carte) return sendJson(res, 404, { erreur: 'Carte introuvable.' });
-      updateFlashcardSM2(carte, choix);
+      updateFlashcardFSRS(carte, choix);
       if (carte.notion_id) {
         let prog = store.data.progression_notions.find(p => p.utilisateur_id === user.id && p.notion_id === carte.notion_id);
         if (prog) {
@@ -1591,6 +1927,71 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, 201, { epreuve: ep });
     }
 
+    if (pathname === '/api/epreuves/prototypes' && req.method === 'GET') {
+      return sendJson(res, 200, { prototypes: MINISTRY_EXAM_PROTOTYPES });
+    }
+
+    if (pathname === '/api/epreuves/generer-apc' && req.method === 'POST') {
+      const { cours_id, prototype_id = 'proto_minesec_sequence_apc', notion_ids = [] } = await readBody(req);
+      const cours = store.data.cours.find(c => c.id === Number(cours_id) && c.utilisateur_id === user.id);
+      if (!cours) return sendJson(res, 404, { erreur: 'Cours introuvable pour générer une épreuve APC.' });
+      const proto = MINISTRY_EXAM_PROTOTYPES.find(p => p.id === prototype_id) || MINISTRY_EXAM_PROTOTYPES[1];
+      const allNotions = store.data.notions.filter(n => n.cours_id === cours.id);
+      const chosenNotions = Array.isArray(notion_ids) && notion_ids.length
+        ? allNotions.filter(n => notion_ids.includes(n.id))
+        : allNotions.slice(0, 4);
+
+      const sliceText = chosenNotions.length
+        ? chosenNotions
+            .flatMap(n => cours.pages.filter(p => p.page >= n.page_debut && p.page <= Math.min(n.page_fin, n.page_debut + 4)))
+            .map(p => `[Page ${p.page}]\n${p.text}`)
+            .join('\n\n')
+            .slice(0, 26000)
+        : cours.texte_nettoye.slice(0, 26000);
+
+      const protoGuide = proto.structure_officielle.map(s => `- ${s.partie} : ${s.detail}`).join('\n');
+
+      const iaRes = await appelerServiceIA({
+        utilisateur: user,
+        fonction: 'generation_epreuve_apc',
+        roleSysteme: `Tu es un inspecteur pédagogique expert de l'Approche Par les Compétences (${proto.ministere}). Rédige une épreuve complète, fidèle aux notions réelles du cours fourni et à la structure officielle demandée, avec formules LaTeX propres si scientifiques, et ZÉRO emoji.`,
+        contexte: sliceText,
+        tache: `Prototype cible : ${proto.titre} (${proto.code_officiel}, ${proto.duree_recommandee_min} min).\nStructure officielle à respecter :\n${protoGuide}\nNotions couvertes : ${chosenNotions.map(n => n.titre).join(', ') || cours.titre}.`,
+        jsonSchema: {
+          type: 'OBJECT',
+          properties: {
+            titre: { type: 'STRING' },
+            enonce_complet: { type: 'STRING' },
+            duree_minutes: { type: 'INTEGER' }
+          },
+          required: ['titre', 'enonce_complet', 'duree_minutes']
+        },
+        fallbackFn: () => ({
+          titre: `${proto.code_officiel} — ${cours.titre}`,
+          duree_minutes: proto.duree_recommandee_min,
+          enonce_complet: `ÉPREUVE TYPE APC (${proto.ministere} — Durée : ${proto.duree_recommandee_min} min — Barème : 20 points)\nDocument source : ${cours.titre}\n\n${protoGuide}\n\nConsigne sur les notions étudiées (${chosenNotions.map(n => n.titre).join(', ')}) :\n1. Définis avec précision les lois et grandeurs étudiées (Pages ${chosenNotions.map(n => n.page_debut).join(', ')}).\n2. Résous une situation concrète mobilisant ces relations en précisant le système, les hypothèses et les unités SI.`
+        })
+      });
+
+      const ep = {
+        id: store.nextId('epreuve'),
+        utilisateur_id: user.id,
+        cours_id: cours.id,
+        prototype_id: proto.id,
+        matiere: cours.matiere_detectee || 'Cours',
+        titre: String(iaRes.data.titre || proto.titre).slice(0, 140),
+        annee: String(new Date().getFullYear()),
+        origine: 'ia_apc_depuis_cours',
+        confiance: `Sujet d'entraînement APC (${proto.code_officiel}) généré d'après votre document — non officiel`,
+        notions_couvertes: chosenNotions.map(n => n.id),
+        duree_recommandee_min: Number(iaRes.data.duree_minutes) || proto.duree_recommandee_min,
+        enonce: String(iaRes.data.enonce_complet || '').trim()
+      };
+      store.data.epreuves.unshift(ep);
+      store.save();
+      return sendJson(res, 201, { epreuve: ep, prototype: proto, mode_ia: iaRes.mode });
+    }
+
     if (pathname === '/api/compositions/demarrer' && req.method === 'POST') {
       const active = store.data.compositions.find(c => c.utilisateur_id === user.id && c.statut === 'en_cours' && c.fin_prevue_ms > Date.now());
       if (active) {
@@ -1658,7 +2059,7 @@ const server = http.createServer(async (req, res) => {
       const iaRes = await appelerServiceIA({
         utilisateur: user,
         fonction: 'correction_composition',
-        roleSysteme: "Tu es un correcteur bienveillant d'examen blanc. Ta correction est INDICATIVE. Évalue la méthode autant que le résultat final, ne compte jamais comme faux un passage signalé illisible, et donne exactement 3 conseils concrets.",
+        roleSysteme: "Tu es un correcteur bienveillant d'examen officiel APC (MINESEC/MINEDUB/Bac). Ta correction est INDICATIVE. Évalue selon les 3 critères APC (Pertinence face aux consignes, Exactitude scientifique/outils, Cohérence et unités), ne compte jamais comme faux un passage signalé illisible, et donne exactement 3 conseils concrets.",
         contexte: `SUJET D'ÉPREUVE :\n${comp.enonce}\n\nCOPIE DE L'ÉLÈVE :\n${comp.copie_texte}`,
         tache: 'Corrige cette copie sur 20 selon le barème du sujet.',
         jsonSchema: {

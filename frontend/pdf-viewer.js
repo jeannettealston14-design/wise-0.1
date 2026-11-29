@@ -6,9 +6,9 @@ const pdfDocCache = new Map(); // coursId -> { pdfDoc, numPages, firstViewport }
 
 export async function loadPdfJsLib() {
   if (!pdfjsModulePromise) {
-    pdfjsModulePromise = import('https://cdnjs.cloudflare.com/ajax/libs/pdf.js/4.4.168/pdf.min.mjs')
+    pdfjsModulePromise = import('/vendor/pdfjs/pdf.min.mjs')
       .then(mod => {
-        mod.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/4.4.168/pdf.worker.min.mjs';
+        mod.GlobalWorkerOptions.workerSrc = '/vendor/pdfjs/pdf.worker.min.mjs';
         return mod;
       })
       .catch(() => null);

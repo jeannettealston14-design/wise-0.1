@@ -7,7 +7,8 @@ import {
   COGNITIVE_PRISMS,
   callGeminiFromBrowser,
   synthesizeAdaptiveLocalReply,
-  clearCachedKeyConfig
+  clearCachedKeyConfig,
+  ensureLocalBearerToken
 } from './gemini-client.js';
 import { sensory } from './voice-engine.js';
 import { icon, stripKeyboardEmojis } from './icons.js';
@@ -116,6 +117,26 @@ function escapeHtml(str) {
 
 function cleanText(str) {
   return escapeHtml(stripKeyboardEmojis(str));
+}
+
+function renderMathInElementSafe(el) {
+  if (!el || typeof window.renderMathInElement !== 'function') return;
+  try {
+    window.renderMathInElement(el, {
+      delimiters: [
+        { left: '$$', right: '$$', display: true },
+        { left: '$', right: '$', display: false },
+        { left: '\\(', right: '\\)', display: false },
+        { left: '\\[', right: '\\]', display: true }
+      ],
+      throwOnError: false,
+      strict: false,
+      trust: false,
+      maxSize: 20
+    });
+  } catch {
+    // Ignore les expressions LaTeX incomplètes sans bloquer l'affichage
+  }
 }
 
 function showToast(msg) {
@@ -399,6 +420,9 @@ function drawAnimatedBezierArrow(fromEl, toEl) {
 
 // ================= ROUTAGE PRINCIPAL =================
 async function refreshCoreData() {
+  if (!state.token) {
+    state.token = await ensureLocalBearerToken();
+  }
   const [sante, accueil, bib] = await Promise.all([
     api('/api/sante'),
     api('/api/accueil'),
@@ -699,6 +723,7 @@ async function renderStudyWorkspace(root = document.getElementById('view-root'))
   `;
 
   bindStudyEvents(root);
+  renderMathInElementSafe(document.getElementById('chat-messages-box'));
   scrollChatBottom();
   await renderStudyCenterTab();
 }
@@ -903,6 +928,7 @@ async function renderVisualChapterSheetTab(box, d, hideSelector = false) {
   const mmdBox = box.querySelector('#vs-mermaid-box');
   if (sheet?.mermaid_code) renderMermaidInBox(mmdBox, sheet.mermaid_code);
   else if (mmdBox?.dataset?.mmd) renderMermaidInBox(mmdBox, mmdBox.dataset.mmd);
+  renderMathInElementSafe(box.querySelector('#visual-sheet-stage'));
 
   box.querySelector('#vs-select-notion')?.addEventListener('change', e => {
     state.activeNotionId = Number(e.target.value);
@@ -1206,16 +1232,27 @@ function renderDeepCognitiveDossierBox(box, d, inHub = false) {
 
 async function renderMermaidInBox(el, code) {
   if (!el || !code) return;
-  try {
-    const mod = await import('https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.esm.min.mjs');
-    const mermaid = mod.default;
-    const isDark = document.documentElement.dataset.theme === 'slate' || document.documentElement.dataset.theme === 'dark';
-    mermaid.initialize({ startOnLoad: false, theme: isDark ? 'dark' : 'neutral', securityLevel: 'strict' });
-    const { svg } = await mermaid.render(`m-${Date.now()}`, code.replace(/```mermaid|```/g, '').trim());
-    el.innerHTML = svg;
-  } catch {
-    el.innerHTML = `<pre style="font-size:12px; color:var(--text-muted);">${escapeHtml(code)}</pre>`;
+  const cleaned = String(code).replace(/```mermaid|```/g, '').trim();
+  const labels = [...cleaned.matchAll(/"([^"]{2,65})"/g)].map(m => m[1]);
+  const nodes = labels.length
+    ? labels
+    : cleaned.split(/\n+/).map(l => l.replace(/^flowchart\s+\w+|^mindmap/i, '').trim()).filter(Boolean).slice(0, 6);
+
+  if (nodes.length >= 2) {
+    el.innerHTML = `
+      <div style="display:flex; flex-wrap:wrap; align-items:center; gap:8px; padding:6px 2px;">
+        ${nodes.map((lbl, idx) => `
+          <div style="padding:7px 11px; border-radius:8px; background:var(--bg-muted); border:1px solid var(--border); font-size:12px; font-weight:500;">
+            ${cleanText(lbl)}
+          </div>
+          ${idx < nodes.length - 1 ? '<span style="color:var(--accent); font-weight:700;">→</span>' : ''}
+        `).join('')}
+      </div>
+    `;
+    renderMathInElementSafe(el);
+    return;
   }
+  el.innerHTML = `<pre style="font-size:12px; color:var(--text-muted); margin:0;">${escapeHtml(cleaned)}</pre>`;
 }
 
 // ================= 4. STUDIO EXERCICES À ÉLÉVATION PROGRESSIVE (PALIER 1 -> 5) & QUIZ =================
@@ -1432,116 +1469,149 @@ function renderExoStage(stageEl, d) {
   });
 }
 
-// ---------- INTERACTION TUTEUR + SYNCHRONISATION DIRECTE SUR LE PDF ----------
+// ---------- INTERACTION TUTEUR STREAMING SSE + SYNCHRONISATION DIRECTE SUR LE PDF ----------
 async function askNeuroCognitiveTutor(texte, modeVocal = false) {
   const d = state.activeCoursData;
   if (!d) return null;
 
+  if (!state.token) {
+    state.token = await ensureLocalBearerToken();
+  }
+
   const box = document.getElementById('chat-messages-box');
+  let liveWrapper = null;
+  let liveTextEl = null;
+
   if (box) {
-    box.insertAdjacentHTML('beforeend', `<div class="chat-bubble eleve">${cleanText(texte)}</div>`);
-    box.insertAdjacentHTML('beforeend', `<div id="typing-ind" class="chat-bubble tuteur" style="color:var(--text-muted);">Ciblage du passage et analyse…</div>`);
+    const userDiv = document.createElement('div');
+    userDiv.className = 'chat-bubble eleve';
+    userDiv.textContent = stripKeyboardEmojis(texte);
+    box.appendChild(userDiv);
+
+    liveWrapper = document.createElement('div');
+    liveWrapper.id = 'typing-ind';
+    liveWrapper.className = 'chat-bubble tuteur';
+    const badge = document.createElement('div');
+    badge.style.marginBottom = '6px';
+    badge.innerHTML = '<span class="subtle-badge">Analyse en direct…</span>';
+    liveTextEl = document.createElement('div');
+    liveTextEl.style.whiteSpace = 'pre-wrap';
+    liveTextEl.style.color = 'var(--text-muted)';
+    liveTextEl.textContent = 'Connexion au tuteur et repérage du passage…';
+    liveWrapper.appendChild(badge);
+    liveWrapper.appendChild(liveTextEl);
+    box.appendChild(liveWrapper);
     scrollChatBottom();
   }
 
   const activeNotion = d.notions.find(n => n.id === state.activeNotionId) || d.notions[0] || null;
   const prism = COGNITIVE_PRISMS.find(p => p.id === state.activePrism) || COGNITIVE_PRISMS[0];
+  const wantsVision = /sch[eé]ma|figure|image|courbe|graph|tableau|dessin/i.test(texte);
+  const imageBase64 = wantsVision ? await pdfViewer.capturePageImageBase64?.(pdfViewer.currentPage).catch(() => null) : null;
 
-  const qWords = texte.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').split(/[^a-z0-9]+/).filter(w => w.length > 3);
-  const scoredPages = (d.cours.pages || []).map(p => {
-    const pNorm = String(p.text || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
-    let s = 0;
-    for (const w of qWords) if (pNorm.includes(w)) s += 3;
-    if (activeNotion && p.page >= activeNotion.page_debut && p.page <= activeNotion.page_fin) s += 2;
-    return { p, s };
-  });
-  scoredPages.sort((a, b) => b.s - a.s);
-  const topPages = scoredPages.slice(0, 5).map(x => x.p);
-  const pdfContext = topPages.map(p => `[Page ${p.page}]\n${p.text}`).join('\n\n---\n\n').slice(0, 24000);
-
-  const historyTxt = d.messages
-    .slice(-8)
-    .map(m => `${m.role === 'eleve' ? 'Apprenant' : 'Tuteur'}: ${stripKeyboardEmojis(m.texte_reponse)}`)
-    .join('\n');
-
-  let structuredReply = null;
-  let sourcesWeb = [];
-  let metaInfo = { fournisseur: 'moteur-cognitif-adaptatif', modele: 'learnlm-local', duree_ms: 110, tokens_entree: 0, tokens_sortie: 0 };
+  let finalPayload = null;
+  let streamedBuffer = '';
 
   try {
-    const vocalDirective = modeVocal
-      ? "CONVERSATION VOCALE : réponds en 3 à 4 phrases fluides, naturelles et sans aucun formatage ni emoji."
-      : "Style clair, précis et sobre, sans aucun emoji.";
+    const headers = { 'Content-Type': 'application/json' };
+    if (state.token) headers.Authorization = `Bearer ${state.token}`;
 
-    const gem = await callGeminiFromBrowser({
-      systemInstruction: `Tu es un tuteur d'élite conçu selon LearnLM, Feuerstein (médiation cognitive) et DARPA Digital Tutor.
-${buildCognitiveAdaptationDirective(state.calibration)}
-${prism.prompt}
-${vocalDirective}
-Cite toujours un extrait exact mot pour mot de <EXTRAITS_PDF> et son numéro de page pour que l'interface encadre immédiatement la zone sur le PDF de l'élève.`,
-      userPrompt: `<EXTRAITS_PDF Cours="${d.cours.titre}" NotionActive="${activeNotion?.titre || ''}">\n${pdfContext}\n</EXTRAITS_PDF>\n\n<HISTORIQUE>\n${historyTxt}\n</HISTORIQUE>\n\nQuestion : ${texte}`,
-      jsonSchema: {
-        type: 'OBJECT',
-        properties: {
-          texte_reponse: { type: 'STRING' },
-          provenance: { type: 'STRING', enum: ['cours', 'connaissance_generale', 'web', 'mixte'] },
-          citations: {
-            type: 'ARRAY',
-            items: {
-              type: 'OBJECT',
-              properties: { extrait: { type: 'STRING' }, page: { type: 'INTEGER' } },
-              required: ['extrait', 'page']
-            }
-          },
-          action_interface: { type: 'STRING', enum: ['aucune', 'aller_a_passage'] },
-          suggestions: { type: 'ARRAY', items: { type: 'STRING' } },
-          question_verification: { type: 'STRING' }
-        },
-        required: ['texte_reponse', 'provenance', 'citations', 'action_interface', 'suggestions']
-      },
-      useWebSearch: false
+    const res = await fetch(`/api/conversations/${d.conversation.id}/stream`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        texte: stripKeyboardEmojis(texte),
+        notion_active_id: activeNotion?.id || null,
+        page_visible: pdfViewer.currentPage || activeNotion?.page_debut || 1,
+        mode_vocal: Boolean(modeVocal),
+        prisme_cognitif: state.activePrism,
+        prisme_prompt: prism?.prompt || '',
+        directive_calibration: buildCognitiveAdaptationDirective(state.calibration),
+        image_base64: imageBase64 || null
+      })
     });
 
-    structuredReply = gem.data;
-    sourcesWeb = gem.sourcesWeb || [];
-    metaInfo = gem;
+    if (!res.ok || !res.body) {
+      throw new Error(`HTTP ${res.status}`);
+    }
+
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder('utf-8');
+    let sseBuffer = '';
+    let currentEvent = 'message';
+
+    const handleLine = rawLine => {
+      const line = rawLine.trimEnd();
+      if (!line) {
+        currentEvent = 'message';
+        return;
+      }
+      if (line.startsWith('event:')) {
+        currentEvent = line.slice(6).trim();
+        return;
+      }
+      if (line.startsWith('data:')) {
+        const jsonPart = line.slice(5).trim();
+        if (!jsonPart) return;
+        let dataObj;
+        try {
+          dataObj = JSON.parse(jsonPart);
+        } catch {
+          return;
+        }
+        if (currentEvent === 'delta' && dataObj.text) {
+          streamedBuffer += dataObj.text;
+          if (liveTextEl) {
+            liveTextEl.style.color = 'inherit';
+            liveTextEl.textContent = stripKeyboardEmojis(streamedBuffer);
+            scrollChatBottom();
+          }
+        } else if (currentEvent === 'done') {
+          finalPayload = dataObj;
+        }
+      }
+    };
+
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      sseBuffer += decoder.decode(value, { stream: true });
+      const lines = sseBuffer.split(/\r?\n/);
+      sseBuffer = lines.pop() || '';
+      for (const line of lines) handleLine(line);
+    }
+    if (sseBuffer.trim()) handleLine(sseBuffer);
   } catch {
-    structuredReply = synthesizeAdaptiveLocalReply({
+    // Repli local complet uniquement si le serveur est injoignable
+    const fallbackReply = synthesizeAdaptiveLocalReply({
       question: texte,
       prismId: state.activePrism,
       cours: d.cours,
       activeNotion,
-      relevantPages: topPages,
+      relevantPages: d.cours.pages?.slice(0, 3) || [],
       modeVocal
     });
+    finalPayload = {
+      message_eleve: { id: Date.now(), role: 'eleve', texte_reponse: stripKeyboardEmojis(texte) },
+      message_tuteur: { id: Date.now() + 1, role: 'tuteur', ...fallbackReply }
+    };
   }
 
-  const saved = await api(`/api/conversations/${d.conversation.id}/enregistrer`, {
-    method: 'POST',
-    body: JSON.stringify({
-      texte_eleve: stripKeyboardEmojis(texte),
-      reponse_structuree: structuredReply,
-      sources_web: sourcesWeb,
-      prisme_cognitif: state.activePrism,
-      fournisseur: metaInfo.fournisseur,
-      modele: metaInfo.modele,
-      duree_ms: metaInfo.duree_ms,
-      tokens_entree: metaInfo.tokens_entree,
-      tokens_sortie: metaInfo.tokens_sortie
-    })
-  });
-
   document.getElementById('typing-ind')?.remove();
-  d.messages.push(saved.message_eleve, saved.message_tuteur);
+  if (!finalPayload?.message_tuteur) return null;
+
+  d.messages.push(finalPayload.message_eleve, finalPayload.message_tuteur);
+  const tutorMsg = finalPayload.message_tuteur;
 
   if (box) {
-    box.insertAdjacentHTML('beforeend', renderBubble(saved.message_tuteur));
+    box.insertAdjacentHTML('beforeend', renderBubble(tutorMsg));
+    const newEl = document.getElementById(`tutor-msg-${tutorMsg.id}`);
+    renderMathInElementSafe(newEl);
     scrollChatBottom();
   }
 
-  const tutorMsg = saved.message_tuteur;
   const cit = tutorMsg.citations?.[0];
-  const targetPage = cit?.page || topPages[0]?.page || activeNotion?.page_debut || 1;
+  const targetPage = cit?.page || pdfViewer.currentPage || activeNotion?.page_debut || 1;
   const fromEl = modeVocal
     ? document.getElementById('voice-call-dock')
     : document.getElementById(`tutor-msg-${tutorMsg.id}`);
@@ -1609,6 +1679,7 @@ async function renderFlashcardsCenter(box, d) {
 
   box.querySelector('#fc-card-click')?.addEventListener('click', () => { state.fcFlipped = !state.fcFlipped; renderFlashcardsCenter(box, d); });
   box.querySelector('#fc-flip-btn')?.addEventListener('click', () => { state.fcFlipped = true; renderFlashcardsCenter(box, d); });
+  renderMathInElementSafe(box);
   box.querySelector('#fc-gen-ai')?.addEventListener('click', async e => {
     e.currentTarget.disabled = true;
     await api(`/api/cours/${d.cours.id}/cartes`, { method: 'POST', body: JSON.stringify({ notion_id: state.activeNotionId }) });
@@ -1701,6 +1772,7 @@ function renderQuizCenter(box, d) {
     await refreshCoreData();
     renderQuizCenter(box, d);
   });
+  renderMathInElementSafe(box);
 }
 
 function bindStudyEvents(root) {
@@ -1926,8 +1998,12 @@ document.getElementById('selection-toolbar')?.addEventListener('click', async e 
 
 // ================= 5. COMPOSITION CHRONOMÉTRÉE (1H À 4H) =================
 async function loadAndRenderComposition(root) {
-  const data = await api('/api/compositions');
+  const [data, protRes] = await Promise.all([
+    api('/api/compositions'),
+    state.apcPrototypes ? Promise.resolve({ prototypes: state.apcPrototypes }) : api('/api/epreuves/prototypes').catch(() => ({ prototypes: [] }))
+  ]);
   state.compositionsData = data;
+  state.apcPrototypes = protRes.prototypes || [];
   state.serverClockOffsetMs = data.heure_serveur - Date.now();
   const ongoing = data.compositions.find(c => c.statut === 'en_cours' || c.statut === 'a_rendre');
   if (ongoing) state.activeComp = ongoing;
@@ -2079,6 +2155,15 @@ function renderCompositionStudio(root) {
           </label>
           <button type="submit" class="btn-primary">${icon('play', 13)} Démarrer</button>
         </form>
+        ${(state.apcPrototypes || []).length && state.bibliotheque.cours.length ? `
+          <div style="margin-top:12px; padding-top:12px; border-top:1px solid var(--border); display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
+            <span style="font-size:12px; color:var(--text-muted);">Générer un sujet APC depuis le cours actif :</span>
+            <select id="sel-apc-proto" class="field" style="flex:1; min-width:220px; padding:5px 8px; border-radius:6px; background:var(--bg-input); border:1px solid var(--border-strong); font-size:12px;">
+              ${state.apcPrototypes.map(p => `<option value="${escapeHtml(p.id)}">${cleanText(p.code_officiel)} — ${cleanText(p.titre)}</option>`).join('')}
+            </select>
+            <button type="button" class="btn-outline btn-sm" id="btn-gen-apc-epreuve">${icon('sparkles', 13)} Générer l'épreuve APC</button>
+          </div>
+        ` : ''}
       </section>
 
       ${lastGraded ? renderGradedSplitView(lastGraded) : ''}
@@ -2092,6 +2177,28 @@ function renderCompositionStudio(root) {
     const res = await api('/api/compositions/demarrer', { method: 'POST', body: JSON.stringify({ epreuve_id, duree_minutes }) });
     state.activeComp = res.composition;
     await loadAndRenderComposition(root);
+  });
+
+  root.querySelector('#btn-gen-apc-epreuve')?.addEventListener('click', async e => {
+    const btn = e.currentTarget;
+    const protoId = root.querySelector('#sel-apc-proto')?.value || 'proto_minesec_sequence_apc';
+    const targetCoursId = state.activeCoursId || state.bibliotheque.cours[0]?.id;
+    if (!targetCoursId) return showToast('Importe d’abord un document de cours.');
+    btn.disabled = true;
+    btn.textContent = 'Génération APC…';
+    try {
+      await api('/api/epreuves/generer-apc', {
+        method: 'POST',
+        body: JSON.stringify({ cours_id: targetCoursId, prototype_id: protoId })
+      });
+      sensory.playEarcon('success');
+      showToast('Épreuve APC générée à partir de ton document.');
+      await loadAndRenderComposition(root);
+    } catch (err) {
+      showToast(err.message);
+    } finally {
+      btn.disabled = false;
+    }
   });
 
   root.querySelector('#comp-import-pdf')?.addEventListener('change', async e => {
@@ -2569,7 +2676,8 @@ let stagedPdf = null;
 function openUploadModal() {
   const sel = document.getElementById('select-cours-dossier');
   if (sel) {
-    sel.innerHTML = state.bibliotheque.dossiers.map(d => `<option value="${d.id}" ${d.id === state.activeDossierId ? 'selected' : ''}>${cleanText(d.nom)}</option>`).join('');
+    sel.innerHTML = `<option value="auto" ${!state.activeDossierId ? 'selected' : ''}>Automatique (WISE analyse le document)</option>`
+      + state.bibliotheque.dossiers.map(d => `<option value="${d.id}" ${d.id === state.activeDossierId ? 'selected' : ''}>${cleanText(d.nom)}</option>`).join('');
   }
   document.getElementById('upload-progress-box')?.classList.add('hidden');
   document.getElementById('upload-modal')?.classList.remove('hidden');
@@ -2605,10 +2713,15 @@ document.getElementById('form-upload-cours')?.addEventListener('submit', async e
   try {
     setP(15, 'Lecture du document…');
     const { pages, pdfBase64, type } = await extractFilePages(stagedPdf, setP);
-    setP(65, 'Indexation des chapitres…');
+    setP(65, 'Analyse de la matière et des chapitres…');
     const titre = document.getElementById('input-cours-titre').value.trim();
-    const dossier_id = Number(document.getElementById('select-cours-dossier').value);
+    const rawDossierVal = document.getElementById('select-cours-dossier').value;
+    const dossier_id = rawDossierVal === 'auto' ? 'auto' : Number(rawDossierVal);
     const res = await api('/api/cours', { method: 'POST', body: JSON.stringify({ titre, dossier_id, type_fichier: type, pages_extraites: pages, pdf_base64: pdfBase64 }) });
+    if (res.matiere_detectee && rawDossierVal === 'auto') {
+      showToast(`Matière détectée automatiquement : ${res.matiere_detectee}`);
+    }
+    if (res.dossier_id) state.activeDossierId = res.dossier_id;
     if (!res.doublon) {
       for (let i = 0; i < 25; i++) {
         await new Promise(r => setTimeout(r, 700));

@@ -4,7 +4,8 @@
   "description": "Agent Pédagogue — Plateforme locale d'étude IA par documents PDF, fiches, quiz, concentration et composition",
   "type": "module",
   "scripts": {
-    "start": "node backend/server.mjs",
-    "dev": "node backend/server.mjs"
+    "start": "node --use-system-ca backend/server.mjs",
+    "dev": "node --use-system-ca backend/server.mjs",
+    "test": "node --use-system-ca --test tests/*.test.mjs"
   }
 }

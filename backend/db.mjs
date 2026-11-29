@@ -2,6 +2,16 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
+import {
+  loadStoreFromSqlite,
+  saveStoreToSqlite,
+  reindexCourseChunksFTS5,
+  searchChunksFTS5,
+  getSqliteStats
+} from './sqlite-store.mjs';
+import { reviewCardFSRS6 } from './fsrs.mjs';
+
+export { reindexCourseChunksFTS5, searchChunksFTS5, getSqliteStats };
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 export const ROOT_DIR = path.resolve(__dirname, '..');
@@ -399,17 +409,7 @@ function createInitialDemoState() {
 
 class LocalStore {
   constructor() {
-    if (fs.existsSync(DB_JSON_PATH)) {
-      try {
-        this.data = JSON.parse(fs.readFileSync(DB_JSON_PATH, 'utf8'));
-      } catch {
-        this.data = createInitialDemoState();
-        this.save();
-      }
-    } else {
-      this.data = createInitialDemoState();
-      this.save();
-    }
+    this.data = loadStoreFromSqlite(DB_JSON_PATH, createInitialDemoState);
   }
 
   nextId(key) {
@@ -420,9 +420,7 @@ class LocalStore {
   }
 
   save() {
-    const tmp = DB_JSON_PATH + '.tmp';
-    fs.writeFileSync(tmp, JSON.stringify(this.data, null, 2), 'utf8');
-    fs.renameSync(tmp, DB_JSON_PATH);
+    saveStoreToSqlite(this.data);
   }
 }
 
@@ -503,29 +501,12 @@ export function updateNotionMasteryAfterQuiz(utilisateurId, notionId, quizScore0
   return prog;
 }
 
+export function updateFlashcardFSRS(carte, choix) {
+  return reviewCardFSRS6(carte, choix, todayISO());
+}
+
 export function updateFlashcardSM2(carte, choix) {
-  const today = todayISO();
-  let f = carte.facilite || 2.5;
-  let interval = carte.intervalle_jours || 0;
-  if (choix === 'a_revoir') {
-    interval = 0;
-    f = Math.max(1.3, Number((f - 0.2).toFixed(2)));
-    carte.prochaine_revision = today;
-  } else if (choix === 'difficile') {
-    interval = 1;
-    f = Math.max(1.3, Number((f - 0.15).toFixed(2)));
-    carte.prochaine_revision = addDaysISO(today, 1);
-  } else if (choix === 'bien') {
-    interval = interval === 0 ? 3 : Math.round(interval * f);
-    carte.prochaine_revision = addDaysISO(today, interval);
-  } else if (choix === 'facile') {
-    interval = interval === 0 ? 7 : Math.round(interval * f * 1.3);
-    f = Number((f + 0.15).toFixed(2));
-    carte.prochaine_revision = addDaysISO(today, interval);
-  }
-  carte.facilite = f;
-  carte.intervalle_jours = interval;
-  return carte;
+  return reviewCardFSRS6(carte, choix, todayISO());
 }
 
 export function recordDailyActivity(utilisateurId, { addMinutes = 0, addQuiz = 0, addMessages = 0 }) {

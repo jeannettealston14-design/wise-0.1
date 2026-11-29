@@ -1,7 +1,5 @@
-// Pont Direct vers la Base Source Gemini (Interactions API v1beta / v1 — Support natif des clés Auth AQ.* et AIza*)
-// Intègre : modèles actuels Gemini 4 (gemini-4-hydrogen, gemini-4-argon, gemini-4-carbon),
-// recherche Google Search en direct pour tout sujet hors-canevas, vision multimodale sur les pages PDF,
-// et compréhension contextuelle profonde (zéro récitation mécanique).
+// Pont IA 100 % sécurisé via le serveur Backend (/api/ia/generer & /api/conversations/:id/stream)
+// Zéro clé API exposée côté navigateur — toute clé reste exclusivement dans le fichier .env côté serveur.
 
 export const COGNITIVE_PRISMS = [
   {
@@ -48,205 +46,70 @@ export const COGNITIVE_PRISMS = [
   }
 ];
 
-let cachedKeyConfig = null;
-
-export async function getLocalKeyConfig(force = false) {
-  if (cachedKeyConfig && !force) return cachedKeyConfig;
-  try {
-    const res = await fetch('/api/config/cle-locale');
-    if (res.ok) cachedKeyConfig = await res.json();
-  } catch {
-    cachedKeyConfig = null;
-  }
-  return cachedKeyConfig;
-}
-
 export function clearCachedKeyConfig() {
-  cachedKeyConfig = null;
+  // Conservé pour compatibilité ; les secrets ne sont plus jamais mis en cache côté navigateur.
 }
 
-// Normalise tout schéma (y compris anciens types majuscules OBJECT/STRING) vers le JSON Schema strict de l'API Interactions Gemini
-function toInteractionsJsonSchema(schema) {
-  if (!schema || typeof schema !== 'object') return schema;
-  if (Array.isArray(schema)) return schema.map(toInteractionsJsonSchema);
-
-  const out = {};
-  for (const [k, v] of Object.entries(schema)) {
-    if (k === 'type' && typeof v === 'string') {
-      out.type = v.toLowerCase();
-    } else if (k === 'properties' && v && typeof v === 'object') {
-      out.properties = {};
-      for (const [pk, pv] of Object.entries(v)) {
-        out.properties[pk] = toInteractionsJsonSchema(pv);
+export async function ensureLocalBearerToken() {
+  const existing = localStorage.getItem('ap_token') || '';
+  if (existing) return existing;
+  try {
+    const res = await fetch('/api/auth/session-locale', { method: 'POST' });
+    if (res.ok) {
+      const data = await res.json();
+      if (data?.token) {
+        localStorage.setItem('ap_token', data.token);
+        return data.token;
       }
-    } else if (k === 'items' && v && typeof v === 'object') {
-      out.items = toInteractionsJsonSchema(v);
-    } else {
-      out[k] = v;
     }
+  } catch {
+    // Hors-ligne
   }
-  return out;
+  return '';
 }
 
-function extractInteractionOutput(data) {
-  // 1. Format officiel Interactions API (v1 / v1beta : data.steps[] -> type === 'model_output')
-  if (Array.isArray(data?.steps)) {
-    const texts = [];
-    const sourcesWeb = [];
-    for (const step of data.steps) {
-      if (step.type === 'model_output' && Array.isArray(step.content)) {
-        for (const block of step.content) {
-          if (block.type === 'text' && block.text) texts.push(block.text);
-        }
-      }
-      if (step.type === 'google_search_result' && Array.isArray(step.result || step.results || step.content)) {
-        const items = step.result || step.results || step.content;
-        for (const it of items) {
-          const uri = it.url || it.uri || it.web?.uri;
-          const title = it.title || it.web?.title || 'Source Gemini Search';
-          if (uri && sourcesWeb.length < 5) sourcesWeb.push({ titre: title, lien: uri });
-        }
-      }
-    }
-    if (texts.length) {
-      return {
-        rawText: texts.join('\n').trim(),
-        sourcesWeb,
-        tokensIn: data.usage?.input_tokens || 0,
-        tokensOut: data.usage?.output_tokens || 0
-      };
-    }
-  }
-
-  // 2. Compatibilité éventuelle generateContent classique
-  const parts = data?.candidates?.[0]?.content?.parts || [];
-  const rawText = parts.map(p => p.text || '').join('').trim();
-  const grounding = data?.candidates?.[0]?.groundingMetadata?.groundingChunks || [];
-  const sourcesWeb = grounding
-    .filter(c => c.web?.uri)
-    .map(c => ({ titre: c.web.title || 'Source web', lien: c.web.uri }))
-    .slice(0, 4);
-  return {
-    rawText,
-    sourcesWeb,
-    tokensIn: data?.usageMetadata?.promptTokenCount || 0,
-    tokensOut: data?.usageMetadata?.candidatesTokenCount || 0
-  };
-}
-
-// Appelle directement l'API officielle Gemini Interactions (generativelanguage.googleapis.com)
-// Compatible nativement avec les clés d'autorisation Google AI Studio (AQ.*) et les clés standard restreintes (AIza*)
+// Appelle exclusivement le relais sécurisé backend (/api/ia/generer) avec Bearer token
 export async function callGeminiFromBrowser({
   systemInstruction,
   userPrompt,
   imageBase64 = null,
   jsonSchema = null,
   useWebSearch = false,
-  temperature = 0.45
+  temperature = 0.4,
+  fonction = 'appel_ia_frontend'
 }) {
-  const cfg = await getLocalKeyConfig();
-  const apiKey = (cfg?.api_key || '').trim();
-  if (!apiKey || apiKey.includes('votre_cle')) {
-    throw new Error('CLE_ABSENTE');
+  let token = await ensureLocalBearerToken();
+  const payload = JSON.stringify({
+    systemInstruction,
+    userPrompt,
+    imageBase64,
+    jsonSchema,
+    useWebSearch,
+    temperature,
+    fonction
+  });
+
+  const doCall = t => fetch('/api/ia/generer', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      ...(t ? { Authorization: `Bearer ${t}` } : {})
+    },
+    body: payload
+  });
+
+  let res = await doCall(token);
+  if (res.status === 401) {
+    localStorage.removeItem('ap_token');
+    token = await ensureLocalBearerToken();
+    if (token) res = await doCall(token);
   }
 
-  // Modèles officiels Gemini 4 actuels (avec repli automatique si un modèle est indisponible sur le forfait)
-  const rawPref = (cfg?.modele_ia || 'gemini-4-hydrogen').trim();
-  const safePref = /^gemini-[12]\./.test(rawPref) ? 'gemini-4-hydrogen' : rawPref;
-  const candidateModels = [...new Set([safePref, 'gemini-4-hydrogen', 'gemini-4-argon', 'gemini-3.5-flash-lite'])].slice(0, 3);
-
-  const normalizedSchema = jsonSchema ? toInteractionsJsonSchema(jsonSchema) : null;
-  const t0 = performance.now();
-  let lastErr = null;
-
-  for (const model of candidateModels) {
-    // 1. Appel principal : Gemini Interactions API (v1beta avec Api-Revision 2026-05-20, supporte AQ.* + Google Search + JSON Schema combinés !)
-    const inputPayload = imageBase64
-      ? [
-          { type: 'text', text: userPrompt },
-          { type: 'image', mime_type: 'image/jpeg', data: imageBase64 }
-        ]
-      : userPrompt;
-
-    const interactionsBody = {
-      model,
-      input: inputPayload,
-      store: false
-    };
-
-    if (systemInstruction) {
-      interactionsBody.system_instruction = systemInstruction;
-    }
-    if (typeof temperature === 'number') {
-      interactionsBody.generation_config = { temperature };
-    }
-    if (useWebSearch) {
-      interactionsBody.tools = [{ type: 'google_search' }];
-    }
-    if (normalizedSchema) {
-      interactionsBody.response_format = {
-        type: 'text',
-        mime_type: 'application/json',
-        schema: normalizedSchema
-      };
-    }
-
-    const endpoints = [
-      'https://generativelanguage.googleapis.com/v1beta/interactions',
-      'https://generativelanguage.googleapis.com/v1/interactions'
-    ];
-
-    for (const url of endpoints) {
-      try {
-        const ctrl = new AbortController();
-        const timer = setTimeout(() => ctrl.abort(), 24000);
-        const res = await fetch(url, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            'x-goog-api-key': apiKey,
-            'Api-Revision': '2026-05-20'
-          },
-          body: JSON.stringify(interactionsBody),
-          signal: ctrl.signal
-        });
-        clearTimeout(timer);
-
-        if (!res.ok) {
-          const errTxt = await res.text();
-          lastErr = new Error(`HTTP ${res.status} (${model}): ${errTxt.slice(0, 200)}`);
-          // Si 404/400 sur v1, on tente l'autre version ou le modèle suivant sans bloquer la clé
-          continue;
-        }
-
-        const data = await res.json();
-        const { rawText, sourcesWeb, tokensIn, tokensOut } = extractInteractionOutput(data);
-        if (!rawText) continue;
-
-        let parsed = rawText;
-        if (normalizedSchema) {
-          const cleaned = rawText.replace(/^```json\s*|```$/gi, '').trim();
-          parsed = JSON.parse(cleaned);
-        }
-
-        return {
-          ok: true,
-          data: parsed,
-          rawText,
-          sourcesWeb,
-          modele: model,
-          fournisseur: 'gemini-interactions-api',
-          duree_ms: Math.round(performance.now() - t0),
-          tokens_entree: tokensIn || Math.ceil(userPrompt.length / 4),
-          tokens_sortie: tokensOut || Math.ceil(rawText.length / 4)
-        };
-      } catch (err) {
-        lastErr = err;
-      }
-    }
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(data.erreur || `HTTP ${res.status}`);
   }
-
-  throw lastErr || new Error('ECHEC_CONNEXION_GEMINI');
+  return data;
 }
 
 // Synthétiseur contextuel de secours hors-ligne (analyse les relations causales et définitions au lieu de réciter)
