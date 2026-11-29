@@ -12,9 +12,10 @@
   <div id="selection-toolbar" class="selection-toolbar hidden" role="toolbar" aria-label="Actions sur la sélection">
     <button type="button" data-sel-action="expliquer" class="sel-btn">Expliquer</button>
     <button type="button" data-sel-action="feynman" class="sel-btn">Simplifier</button>
+    <button type="button" data-sel-action="note" class="sel-btn">+ Note</button>
     <button type="button" data-sel-action="fiche" class="sel-btn">Fiche visuelle</button>
     <button type="button" data-sel-action="dossier" class="sel-btn">Dossier cognitif</button>
-    <button type="button" data-sel-action="exercice" class="sel-btn">Exercice progressif</button>
+    <button type="button" data-sel-action="exercice" class="sel-btn">Exercice</button>
   </div>
 
   <button id="deferred-jump-btn" class="deferred-jump-btn hidden" type="button"></button>
@@ -122,11 +123,11 @@
       </div>
       <form id="form-upload-cours">
         <label class="dropzone" id="pdf-dropzone">
-          <input id="input-pdf-file" type="file" accept=".pdf,.txt,.md,application/pdf,text/plain" />
+          <input id="input-pdf-file" type="file" accept=".pdf,.txt,.md,.png,.jpg,.jpeg,.webp,application/pdf,text/plain,image/*" />
           <div class="dropzone-body">
             <div class="dropzone-ico" data-icon="uploadCloud"></div>
-            <div id="dropzone-filename" class="dropzone-title" data-i18n="import_drop">Déposer un fichier PDF ou cliquer pour parcourir</div>
-            <div class="dropzone-sub">Jusqu'à 50 Mo • Rendu PDF direct, fiches visuelles, dossiers cognitifs et exercices progressifs</div>
+            <div id="dropzone-filename" class="dropzone-title" data-i18n="import_drop">Déposer un PDF, photo de cours ou fichier texte</div>
+            <div class="dropzone-sub">Jusqu'à 50 Mo • PDF natif ou scanné (OCR Vision), photo de tableau/cahier, fiches et exercices</div>
           </div>
         </label>
 

@@ -36,6 +36,38 @@ import {
   detectDocumentLanguage
 } from './deep-analyzer.mjs';
 import { MINISTRY_EXAM_PROTOTYPES } from './epreuves-officielles.mjs';
+import {
+  ensureBrainCollections,
+  buildSemanticCacheKey,
+  getSemanticCacheEntry,
+  setSemanticCacheEntry,
+  recordLearningEvent,
+  inferChatMasterySignal,
+  getBrainDashboardSnapshot
+} from './brain-engine.mjs';
+import { analyzeDocumentImageWithVision, searchInsideCoursePages } from './modules/ocr-vision.mjs';
+import {
+  getCourseStudioBundle,
+  upsertVisualSheet,
+  upsertDeepDossier,
+  savePersonalNote,
+  deletePersonalNote,
+  buildCourseMarkdownExport
+} from './modules/sheets-engine.mjs';
+import {
+  validateMultiFormatQuestions,
+  evaluateSingleAssessmentItem,
+  evaluateProgressiveExercise,
+  resolveErrorEntry
+} from './modules/exercises-engine.mjs';
+import { saveCompositionDraft, gradeCompositionSubmission } from './modules/composition-engine.mjs';
+import {
+  getPlanningState,
+  savePlanningSlots,
+  addExamDate,
+  deleteExamDate,
+  autoGenerateSmartWeeklyPlan
+} from './modules/planning-engine.mjs';
 
 const SUPPORTED_LANG_NAMES = {
   fr: 'French (Français)',
@@ -422,79 +454,6 @@ function localGenerateFlashcards(cours, notions) {
   return cards.slice(0, 20);
 }
 
-function localGenerateQuiz(cours, notions, nbQuestions = 5, difficulte = 'mixte') {
-  const questions = [];
-  const pool = notions.length ? notions : [{ id: null, titre: cours.titre, resume: '', page_debut: 1 }];
-
-  for (let i = 0; i < nbQuestions; i++) {
-    const n = pool[i % pool.length];
-    const pageObj = cours.pages.find(p => p.page === n.page_debut) || cours.pages[i % cours.pages.length] || { page: 1, text: cours.texte_nettoye };
-    const sentences = String(pageObj.text || '')
-      .split(/(?<=[.!?])\s+|\n+/)
-      .map(s => s.trim())
-      .filter(s => s.length > 30 && s.length < 210);
-
-    const truth = sentences[i % Math.max(1, sentences.length)] || n.resume || `Concept clé étudié à la page ${pageObj.page}.`;
-    const otherNotions = pool.filter(x => x.id !== n.id);
-    const d1 = otherNotions[0]?.resume
-      ? `Cette propriété s'applique uniquement sans condition de référentiel ni conservation : ${otherNotions[0].titre}.`
-      : 'La grandeur reste toujours nulle quelle que soit la sollicitation extérieure appliquée au système.';
-    const d2 = 'La relation est indépendante des conditions initiales, des unités et du référentiel choisi.';
-    const d3 = 'Le phénomène produit systématiquement un gain spontané sans apport ni transformation extérieure.';
-
-    const bonne = truth.slice(0, 155);
-    const choix = [bonne, d1.slice(0, 155), d2, d3].sort((a, b) => a.localeCompare(b));
-
-    questions.push({
-      id: i + 1,
-      enonce: `D'après le cours sur « ${n.titre} » (Page ${pageObj.page}), quelle affirmation correspond exactement à l'enseignement du document ?`,
-      type: 'qcm',
-      choix,
-      bonne_reponse: bonne,
-      explication: `Ce point est explicitement établi à la page ${pageObj.page} dans la section « ${n.titre} ». Vérifie toujours les hypothèses du cours avant de conclure.`,
-      notion_id: n.id,
-      notion_titre: n.titre,
-      page_source: pageObj.page,
-      difficulte: difficulte === 'mixte' ? ((i % 3) + 1) : (difficulte === 'facile' ? 1 : difficulte === 'difficile' ? 3 : 2)
-    });
-  }
-  return questions;
-}
-
-// Contrôle qualité strict des questions de quiz côté serveur (Section 4.5)
-function validateQuizQuestions(rawQuestions, cours, notions, count) {
-  const maxPage = cours.nb_pages || cours.pages?.length || 1;
-  const valid = [];
-  for (const q of rawQuestions || []) {
-    if (!q || !q.enonce || !Array.isArray(q.choix) || q.choix.length !== 4) continue;
-    const uniqueChoices = new Set(q.choix.map(c => String(c).trim()));
-    if (uniqueChoices.size !== 4) continue;
-    const bonne = String(q.bonne_reponse || '').trim();
-    if (!uniqueChoices.has(bonne)) continue;
-    const page = Math.min(maxPage, Math.max(1, Number(q.page_source) || 1));
-    const notion = notions.find(n => n.id === Number(q.notion_id)) || notions.find(n => page >= n.page_debut && page <= n.page_fin) || notions[0];
-    valid.push({
-      id: valid.length + 1,
-      enonce: String(q.enonce).trim(),
-      type: 'qcm',
-      choix: Array.from(uniqueChoices),
-      bonne_reponse: bonne,
-      explication: String(q.explication || `Référence : Page ${page} du cours.`).trim(),
-      notion_id: notion?.id || null,
-      notion_titre: notion?.titre || cours.titre,
-      page_source: page,
-      difficulte: Number(q.difficulte) || 2
-    });
-  }
-  if (valid.length < count) {
-    const supplement = localGenerateQuiz(cours, notions, count - valid.length);
-    supplement.forEach(s => {
-      valid.push({ ...s, id: valid.length + 1 });
-    });
-  }
-  return valid.slice(0, count);
-}
-
 const server = http.createServer(async (req, res) => {
   const reqOrigin = req.headers.origin;
   const corsOrigin = (reqOrigin && /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(reqOrigin))
@@ -838,6 +797,7 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (pathname === '/api/profil-cognitif' && req.method === 'GET') {
+      ensureBrainCollections();
       if (!store.data.profils_cognitifs) store.data.profils_cognitifs = {};
       const prof = store.data.profils_cognitifs[user.id] || {
         analogies_utilisees: { learnlm_socratique: 3, football: 1 },
@@ -845,7 +805,12 @@ const server = http.createServer(async (req, res) => {
         indice_metacognitif: 72
       };
       const tentatives = store.data.tentatives_quiz.filter(t => t.utilisateur_id === user.id);
-      return sendJson(res, 200, { profil: prof, tentatives });
+      return sendJson(res, 200, { profil: prof, tentatives, brain: getBrainDashboardSnapshot(user.id) });
+    }
+
+    // Cerveau Central WISE : télémétrie unifiée, lacunes, événements récents & cache sémantique
+    if (pathname === '/api/brain/snapshot' && req.method === 'GET') {
+      return sendJson(res, 200, getBrainDashboardSnapshot(user.id));
     }
 
     // Accueil complet en une seule requête (Section 1.3 & 1.5)
@@ -1273,6 +1238,177 @@ const server = http.createServer(async (req, res) => {
       });
     }
 
+    // Import direct d'une photo/image de cahier, tableau ou page scannée via Gemini Vision OCR
+    if (pathname === '/api/cours/ocr-image' && req.method === 'POST') {
+      const { titre = 'Note photographiée', dossier_id = 'auto', image_base64 = '', langue = user.langue || 'fr' } = await readBody(req);
+      if (!image_base64) {
+        return sendJson(res, 400, { erreur: 'Image ou photo requise pour l’analyse Vision OCR.' });
+      }
+      const ocr = await analyzeDocumentImageWithVision({
+        user,
+        imageBase64: image_base64,
+        pageNumber: 1,
+        titleHint: titre,
+        langue
+      });
+      const pages = [{ page: 1, text: ocr.text || `Document photographié : ${titre}` }];
+      const cleanedPages = cleanExtractedPages(pages);
+      const fullCleanedText = `[Page 1]\n${cleanedPages[0]?.text || ocr.text}`;
+      const autoSubject = dossier_id && dossier_id !== 'auto'
+        ? store.data.dossiers.find(d => d.id === Number(dossier_id) && d.utilisateur_id === user.id)?.nom
+        : detectSubjectAutomatically(titre, fullCleanedText);
+
+      let targetDossier = store.data.dossiers.find(
+        d => d.utilisateur_id === user.id && d.nom.toLowerCase() === String(autoSubject || '').toLowerCase()
+      );
+      if (!targetDossier) {
+        targetDossier = { id: store.nextId('dossier'), utilisateur_id: user.id, parent_id: null, nom: autoSubject || 'Cours & Notes', type: 'dossier' };
+        store.data.dossiers.push(targetDossier);
+      }
+      let targetCahier = store.data.cahiers.find(c => c.dossier_id === targetDossier.id && c.utilisateur_id === user.id);
+      if (!targetCahier) {
+        targetCahier = { id: store.nextId('cahier'), utilisateur_id: user.id, dossier_id: targetDossier.id, nom: 'Cahier principal' };
+        store.data.cahiers.push(targetCahier);
+      }
+
+      const coursId = store.nextId('cours');
+      const newCours = {
+        id: coursId,
+        utilisateur_id: user.id,
+        dossier_id: targetDossier.id,
+        cahier_id: targetCahier.id,
+        matiere_detectee: targetDossier.nom,
+        langue_detectee: detectDocumentLanguage(fullCleanedText),
+        titre: String(titre || 'Photo de cours OCR').trim(),
+        type_fichier: 'image_ocr',
+        statut: 'pret',
+        etape: 'pret',
+        progression_import: 100,
+        nb_pages: 1,
+        empreinte: crypto.createHash('sha256').update(fullCleanedText + Date.now()).digest('hex'),
+        chemin_fichier: null,
+        pages: cleanedPages.length ? cleanedPages : pages,
+        texte_nettoye: fullCleanedText,
+        cree_le: new Date().toISOString()
+      };
+      store.data.cours.push(newCours);
+
+      const nObj = {
+        id: store.nextId('notion'),
+        cours_id: coursId,
+        titre: String(titre || 'Synthèse photo').trim().slice(0, 110),
+        resume: fullCleanedText.replace(/\[Page 1\]\s*/i, '').slice(0, 240),
+        page_debut: 1,
+        page_fin: 1,
+        debut_char: 0,
+        fin_char: fullCleanedText.length,
+        niveau: 1,
+        parent_id: null
+      };
+      store.data.notions.push(nObj);
+      store.data.progression_notions.push({
+        id: store.nextId('notion'),
+        utilisateur_id: user.id,
+        notion_id: nObj.id,
+        maitrise: 0,
+        nb_observations: 0,
+        nb_succes_consecutifs: 0,
+        nb_erreurs: 0,
+        derniere_revision: null,
+        prochaine_revision: todayISO()
+      });
+
+      const mRow = { id: store.nextId('morceau'), cours_id: coursId, notion_id: nObj.id, rang: 1, page: 1, texte: fullCleanedText, embedding: null };
+      store.data.morceaux.push(mRow);
+      reindexCourseChunksFTS5(coursId, [mRow]);
+
+      const convId = store.nextId('conversation');
+      store.data.conversations.push({ id: convId, utilisateur_id: user.id, cours_id: coursId, resume: '', cree_le: new Date().toISOString() });
+      store.data.messages.push({
+        id: store.nextId('message'),
+        conversation_id: convId,
+        role: 'tuteur',
+        texte_reponse: `J'ai analysé ton image « ${newCours.titre} » par Vision OCR. Tu peux me poser des questions, créer une fiche visuelle ou lancer un quiz directement dessus.`,
+        provenance: 'cours',
+        citations: [{ extrait: nObj.resume.slice(0, 90), page: 1, notion_id: nObj.id }],
+        notion_principale: nObj.id,
+        action_interface: 'aucune',
+        suggestions: ['Explique ce passage simplement', 'Crée un quiz QCM/QRC'],
+        question_verification: '',
+        sources_web: [],
+        cree_le: new Date().toISOString()
+      });
+
+      store.save();
+      return sendJson(res, 201, { cours_id: coursId, dossier_id: targetDossier.id, matiere_detectee: targetDossier.nom, mode_ia: ocr.mode_ia });
+    }
+
+    // OCR Vision ciblé sur une page PDF scannée ou contenant un schéma complexe
+    const matchOcrPage = pathname.match(/^\/api\/cours\/(\d+)\/ocr-page$/);
+    if (matchOcrPage && req.method === 'POST') {
+      const coursId = Number(matchOcrPage[1]);
+      const c = store.data.cours.find(x => x.id === coursId && x.utilisateur_id === user.id);
+      if (!c) return sendJson(res, 404, { erreur: 'Cours introuvable.' });
+      const { page = 1, image_base64 = '', langue = user.langue || 'fr' } = await readBody(req);
+      if (!image_base64) return sendJson(res, 400, { erreur: 'Capture de page requise.' });
+
+      const ocr = await analyzeDocumentImageWithVision({
+        user,
+        imageBase64: image_base64,
+        pageNumber: Number(page) || 1,
+        titleHint: c.titre,
+        langue
+      });
+
+      const targetPage = (c.pages || []).find(p => Number(p.page) === Number(page));
+      if (targetPage && ocr.text && !ocr.text.includes('indisponible hors ligne')) {
+        const merged = targetPage.text && targetPage.text.length > 45
+          ? `${targetPage.text}\n\n[Analyse Vision Page ${page}]\n${ocr.text}`
+          : ocr.text;
+        targetPage.text = merged;
+        targetPage.douteuse = false;
+        c.texte_nettoye = (c.pages || []).map(p => `[Page ${p.page}]\n${p.text}`).join('\n\n').slice(0, 500000);
+        const notions = store.data.notions.filter(n => n.cours_id === coursId);
+        const newChunks = buildChunks3000(c.pages, notions);
+        store.data.morceaux = store.data.morceaux.filter(m => m.cours_id !== coursId);
+        const indexedRows = [];
+        for (const ch of newChunks) {
+          const row = { id: store.nextId('morceau'), cours_id: coursId, notion_id: ch.notion_id, rang: ch.rang, page: ch.page, texte: ch.texte, embedding: null };
+          store.data.morceaux.push(row);
+          indexedRows.push(row);
+        }
+        reindexCourseChunksFTS5(coursId, indexedRows);
+        store.save();
+      }
+      return sendJson(res, 200, { ok: true, page: Number(page), texte_vision: ocr.text, mode_ia: ocr.mode_ia });
+    }
+
+    // Recherche plein texte dans un document PDF (hors sommaire si leçon disponible)
+    const matchSearchPdf = pathname.match(/^\/api\/cours\/(\d+)\/rechercher$/);
+    if (matchSearchPdf && req.method === 'GET') {
+      const coursId = Number(matchSearchPdf[1]);
+      const c = store.data.cours.find(x => x.id === coursId && x.utilisateur_id === user.id);
+      if (!c) return sendJson(res, 404, { erreur: 'Cours introuvable.' });
+      const q = urlObj.searchParams.get('q') || '';
+      const hits = searchInsideCoursePages(c, q, 10);
+      return sendJson(res, 200, { query: q, results: hits });
+    }
+
+    // Suppression propre d'un document de la bibliothèque
+    const matchDelCours = pathname.match(/^\/api\/cours\/(\d+)$/);
+    if (matchDelCours && req.method === 'DELETE') {
+      const coursId = Number(matchDelCours[1]);
+      const c = store.data.cours.find(x => x.id === coursId && x.utilisateur_id === user.id);
+      if (!c) return sendJson(res, 404, { erreur: 'Cours introuvable.' });
+      store.data.cours = store.data.cours.filter(x => x.id !== coursId);
+      store.data.notions = store.data.notions.filter(n => n.cours_id !== coursId);
+      store.data.morceaux = store.data.morceaux.filter(m => m.cours_id !== coursId);
+      store.data.cartes = store.data.cartes.filter(ca => ca.cours_id !== coursId);
+      reindexCourseChunksFTS5(coursId, []);
+      store.save();
+      return sendJson(res, 200, { ok: true, cours_id: coursId });
+    }
+
     // Suivi d'import GET /api/cours/:id/etat
     const matchEtat = pathname.match(/^\/api\/cours\/(\d+)\/etat$/);
     if (matchEtat && req.method === 'GET') {
@@ -1499,6 +1635,18 @@ ${mode_vocal ? '- Ne mets PAS de bloc « Vérification active : » figé en voca
       };
       store.data.messages.push(tutorMsg);
       recordDailyActivity(user.id, { addMessages: 1 });
+      const chatSignal = inferChatMasterySignal(texte);
+      if (chatSignal !== null) {
+        recordLearningEvent(user.id, {
+          type: 'chat',
+          cours_id: cours.id,
+          notion_id: tutorMsg.notion_principale,
+          score_01: chatSignal,
+          title: `Échange Étude PDF : ${String(texte).slice(0, 85)}`,
+          detail: cleanBody.slice(0, 180),
+          page_source: verifiedCitations[0]?.page || page_visible
+        });
+      }
       store.save();
 
       sendSse('done', {
@@ -1627,6 +1775,18 @@ ${mode_vocal ? '- Ne mets PAS de bloc « Vérification active : » figé en voca
       };
       store.data.messages.push(tutorMsg);
       recordDailyActivity(user.id, { addMessages: 1 });
+      const msgSig = inferChatMasterySignal(texte);
+      if (msgSig !== null) {
+        recordLearningEvent(user.id, {
+          type: 'chat',
+          cours_id: cours.id,
+          notion_id: tutorMsg.notion_principale,
+          score_01: msgSig,
+          title: `Question Étude PDF : ${String(texte).slice(0, 85)}`,
+          detail: String(tutorMsg.texte_reponse || '').slice(0, 180),
+          page_source: verifiedCitations[0]?.page || page_visible
+        });
+      }
       store.save();
 
       return sendJson(res, 200, { message_eleve: userMsg, message_tuteur: tutorMsg });
@@ -1698,31 +1858,68 @@ ${mode_vocal ? '- Ne mets PAS de bloc « Vérification active : » figé en voca
       return sendJson(res, 200, { resume: saved, cache: false });
     }
 
+    // Studio Fiches & Dossiers persisté en SQLite + Notes personnelles + Export Markdown
+    const matchStudioGet = pathname.match(/^\/api\/cours\/(\d+)\/studio$/);
+    if (matchStudioGet && req.method === 'GET') {
+      const coursId = Number(matchStudioGet[1]);
+      const c = store.data.cours.find(x => x.id === coursId && x.utilisateur_id === user.id);
+      if (!c) return sendJson(res, 404, { erreur: 'Cours introuvable.' });
+      return sendJson(res, 200, getCourseStudioBundle(user.id, coursId));
+    }
+
+    if (pathname === '/api/fiches-studio/visuelle' && req.method === 'POST') {
+      const { cours_id, notion_id = null, tier = 2, data } = await readBody(req);
+      if (!cours_id || !data) return sendJson(res, 400, { erreur: 'Données de fiche requises.' });
+      const saved = upsertVisualSheet({ userId: user.id, coursId: cours_id, notionId: notion_id, tier, data });
+      return sendJson(res, 201, { sheet: saved });
+    }
+
+    if (pathname === '/api/fiches-studio/dossier' && req.method === 'POST') {
+      const { cours_id, notion_id = null, tier = 2, data } = await readBody(req);
+      if (!cours_id || !data) return sendJson(res, 400, { erreur: 'Données de dossier cognitif requises.' });
+      const saved = upsertDeepDossier({ userId: user.id, coursId: cours_id, notionId: notion_id, tier, data });
+      return sendJson(res, 201, { dossier: saved });
+    }
+
+    const matchMdExport = pathname.match(/^\/api\/cours\/(\d+)\/export-markdown$/);
+    if (matchMdExport && req.method === 'GET') {
+      const coursId = Number(matchMdExport[1]);
+      const c = store.data.cours.find(x => x.id === coursId && x.utilisateur_id === user.id);
+      if (!c) return sendJson(res, 404, { erreur: 'Cours introuvable.' });
+      const notions = store.data.notions.filter(n => n.cours_id === coursId);
+      const md = buildCourseMarkdownExport({ cours: c, notions, userId: user.id });
+      res.writeHead(200, {
+        'Content-Type': 'text/markdown; charset=utf-8',
+        'Content-Disposition': `attachment; filename="wise-cours-${coursId}.md"`
+      });
+      return res.end(md);
+    }
+
     // Notes personnelles de l'élève ("faire des fiches de notes")
+    if (pathname === '/api/notes' && req.method === 'GET') {
+      const coursId = urlObj.searchParams.get('cours_id');
+      let list = store.data.notes_perso.filter(n => n.utilisateur_id === user.id);
+      if (coursId) list = list.filter(n => Number(n.cours_id) === Number(coursId));
+      return sendJson(res, 200, { notes: list });
+    }
+
     if (pathname === '/api/notes' && req.method === 'POST') {
       const { id, cours_id, notion_id = null, titre, contenu } = await readBody(req);
-      if (id) {
-        const existing = store.data.notes_perso.find(n => n.id === Number(id) && n.utilisateur_id === user.id);
-        if (existing) {
-          existing.titre = String(titre || 'Note').trim();
-          existing.contenu = String(contenu || '');
-          existing.modifie_le = new Date().toISOString();
-          store.save();
-          return sendJson(res, 200, { note: existing });
-        }
-      }
-      const note = {
-        id: store.nextId('fiche'),
-        utilisateur_id: user.id,
-        cours_id: Number(cours_id),
-        notion_id: notion_id ? Number(notion_id) : null,
-        titre: String(titre || 'Nouvelle fiche de notes').trim(),
-        contenu: String(contenu || ''),
-        modifie_le: new Date().toISOString()
-      };
-      store.data.notes_perso.unshift(note);
-      store.save();
-      return sendJson(res, 201, { note });
+      const { note, created } = savePersonalNote({
+        userId: user.id,
+        id,
+        coursId: cours_id,
+        notionId: notion_id,
+        titre,
+        contenu
+      });
+      return sendJson(res, created ? 201 : 200, { note });
+    }
+
+    const matchDelNote = pathname.match(/^\/api\/notes\/(\d+)$/);
+    if (matchDelNote && req.method === 'DELETE') {
+      const ok = deletePersonalNote(user.id, Number(matchDelNote[1]));
+      return sendJson(res, ok ? 200 : 404, { ok });
     }
 
     // Schémas Mermaid (Section 4.3)
@@ -1839,67 +2036,96 @@ ${mode_vocal ? '- Ne mets PAS de bloc « Vérification active : » figé en voca
       const carte = store.data.cartes.find(c => c.id === Number(carte_id) && c.utilisateur_id === user.id);
       if (!carte) return sendJson(res, 404, { erreur: 'Carte introuvable.' });
       updateFlashcardFSRS(carte, choix);
-      if (carte.notion_id) {
-        let prog = store.data.progression_notions.find(p => p.utilisateur_id === user.id && p.notion_id === carte.notion_id);
-        if (prog) {
-          const successVal = (choix === 'bien' || choix === 'facile') ? 1 : 0;
-          prog.maitrise = Number((0.8 * prog.maitrise + 0.2 * successVal).toFixed(4));
-          prog.nb_observations = (prog.nb_observations || 0) + 1;
-        }
-      }
+      const scoreMap = { a_revoir: 0.15, difficile: 0.55, bien: 0.85, facile: 1.0 };
+      const fcScore = scoreMap[choix] ?? 0.7;
+      recordLearningEvent(user.id, {
+        type: 'flashcard',
+        cours_id: carte.cours_id,
+        notion_id: carte.notion_id,
+        score_01: fcScore,
+        title: `Carte FSRS (${choix}) : ${String(carte.recto).slice(0, 90)}`,
+        detail: carte.verso,
+        bonne_reponse: carte.verso,
+        page_source: carte.page_source || 1
+      });
       recordDailyActivity(user.id, { addMinutes: Number(duree_minutes) || 0 });
       store.save();
       return sendJson(res, 200, { carte });
     }
 
-    // Génération et correction de Quiz avec contrôles qualité (Section 4.5)
+    // Génération et correction d'évaluations multi-formats (QCM vs QRC vs Texte à trous) + Exercices 1->5
     if (pathname === '/api/quiz/generer' && req.method === 'POST') {
-      const { cours_id, notion_id = null, nb_questions = 5, difficulte = 'mixte', mode = 'entrainement', langue = user.langue || 'fr' } = await readBody(req);
+      const { cours_id, notion_id = null, nb_questions = 6, difficulte = 'mixte', format = 'mixte', mode = 'entrainement', langue = user.langue || 'fr' } = await readBody(req);
       const cours = store.data.cours.find(c => c.id === Number(cours_id) && c.utilisateur_id === user.id);
       if (!cours) return sendJson(res, 404, { erreur: 'Cours introuvable.' });
       const notions = notion_id
         ? store.data.notions.filter(n => n.id === Number(notion_id) && n.cours_id === cours.id)
         : store.data.notions.filter(n => n.cours_id === cours.id);
 
-      const count = Math.min(20, Math.max(3, Number(nb_questions) || 5));
-      const iaRes = await appelerServiceIA({
-        utilisateur: user,
-        fonction: 'generation_quiz',
-        roleSysteme: `Crée un QCM pédagogique rigoureux basé uniquement sur le cours. Chaque question a exactement 4 choix distincts, une seule bonne réponse figurant à l'identique dans choix, une explication de 2 phrases et la page source.\n${buildBackendLanguageRule(langue)}`,
-        contexte: cours.texte_nettoye.slice(0, 40000),
-        tache: `Génère ${count} questions QCM (difficulté: ${difficulte}) sur les notions : ${notions.map(n => `${n.titre} (id=${n.id}, p.${n.page_debut})`).join(', ')}.`,
-        jsonSchema: {
-          type: 'ARRAY',
-          items: {
-            type: 'OBJECT',
-            properties: {
-              enonce: { type: 'STRING' },
-              choix: { type: 'ARRAY', items: { type: 'STRING' } },
-              bonne_reponse: { type: 'STRING' },
-              explication: { type: 'STRING' },
-              notion_id: { type: 'INTEGER' },
-              page_source: { type: 'INTEGER' },
-              difficulte: { type: 'INTEGER' }
-            },
-            required: ['enonce', 'choix', 'bonne_reponse', 'explication', 'page_source']
-          }
-        },
-        fallbackFn: () => localGenerateQuiz(cours, notions, count, difficulte)
-      });
+      const count = Math.min(20, Math.max(3, Number(nb_questions) || 6));
+      const fmt = ['qcm', 'qrc', 'cloze', 'mixte'].includes(format) ? format : 'mixte';
+      const formatDirective = fmt === 'qrc'
+        ? 'Produis UNIQUEMENT des questions QRC (type="qrc", choix=[] vide) exigeant une réponse rédigée courte précise (mots_cles scientifiques + unite_attendue).'
+        : fmt === 'cloze'
+          ? 'Produis UNIQUEMENT des textes à trous (type="cloze", choix=[] vide) contenant [________] dans une phrase réelle du cours et bonne_reponse = le mot/symbole exact manquant.'
+          : fmt === 'qcm'
+            ? 'Produis UNIQUEMENT des QCM diagnostiques (type="qcm", exactement 4 choix distincts, bonne_reponse identique à l’un des 4 choix).'
+            : 'Alterne intelligemment QCM diagnostiques (type="qcm", 4 choix), QRC rédigées courtes (type="qrc", choix=[]) et Textes à trous (type="cloze", choix=[]).';
 
-      const validatedQuestions = validateQuizQuestions(iaRes.data, cours, notions, count);
+      const cacheKey = buildSemanticCacheKey('quiz_v4', [cours.empreinte, notion_id || 'all', count, difficulte, fmt, langue]);
+      const cachedQuiz = getSemanticCacheEntry(cacheKey);
+      let validatedQuestions;
+      if (cachedQuiz) {
+        validatedQuestions = cachedQuiz;
+      } else {
+        const iaRes = await appelerServiceIA({
+          utilisateur: user,
+          fonction: `generation_quiz_${fmt}`,
+          roleSysteme: `Crée une évaluation rigoureuse ancrée exclusivement dans le cours. ${formatDirective} Chaque item inclut indice_1, indice_2, explication (2 phrases) et page_source exacte.\n${buildBackendLanguageRule(langue)}`,
+          contexte: cours.texte_nettoye.slice(0, 40000),
+          tache: `Génère ${count} questions au format "${fmt}" (difficulté: ${difficulte}) sur : ${notions.map(n => `${n.titre} (id=${n.id}, p.${n.page_debut})`).join(', ')}.`,
+          jsonSchema: {
+            type: 'ARRAY',
+            items: {
+              type: 'OBJECT',
+              properties: {
+                type: { type: 'STRING', enum: ['qcm', 'qrc', 'cloze'] },
+                enonce: { type: 'STRING' },
+                choix: { type: 'ARRAY', items: { type: 'STRING' } },
+                bonne_reponse: { type: 'STRING' },
+                mots_cles: { type: 'ARRAY', items: { type: 'STRING' } },
+                unite_attendue: { type: 'STRING' },
+                indice_1: { type: 'STRING' },
+                indice_2: { type: 'STRING' },
+                explication: { type: 'STRING' },
+                notion_id: { type: 'INTEGER' },
+                page_source: { type: 'INTEGER' },
+                difficulte: { type: 'INTEGER' }
+              },
+              required: ['type', 'enonce', 'bonne_reponse', 'explication', 'page_source']
+            }
+          },
+          fallbackFn: () => validateMultiFormatQuestions([], cours, notions, count, fmt)
+        });
+        validatedQuestions = validateMultiFormatQuestions(iaRes.data, cours, notions, count, fmt);
+        if (iaRes.mode === 'gemini') {
+          setSemanticCacheEntry(cacheKey, validatedQuestions, 1800);
+        }
+      }
+
       const quizObj = {
         id: store.nextId('quiz'),
         utilisateur_id: user.id,
         cours_id: cours.id,
         mode,
+        format: fmt,
         difficulte,
         questions: validatedQuestions,
         cree_le: new Date().toISOString()
       };
       store.data.quiz.unshift(quizObj);
       store.save();
-      return sendJson(res, 201, { quiz: quizObj });
+      return sendJson(res, 201, { quiz: quizObj, cache: Boolean(cachedQuiz) });
     }
 
     if (pathname === '/api/quiz/soumettre' && req.method === 'POST') {
@@ -1907,42 +2133,44 @@ ${mode_vocal ? '- Ne mets PAS de bloc « Vérification active : » figé en voca
       const quiz = store.data.quiz.find(q => q.id === Number(quiz_id) && q.utilisateur_id === user.id);
       if (!quiz) return sendJson(res, 404, { erreur: 'Quiz introuvable.' });
 
+      let sumScore = 0;
       let bonnes = 0;
       const parNotion = new Map();
       const details = quiz.questions.map(q => {
         const rep = String(reponses[q.id] || '');
-        const ok = rep === q.bonne_reponse;
-        if (ok) bonnes += 1;
+        const evalRes = evaluateSingleAssessmentItem(q, rep);
+        if (evalRes.correct) bonnes += 1;
+        sumScore += evalRes.score_01;
+
         if (q.notion_id) {
-          const cur = parNotion.get(q.notion_id) || { ok: 0, total: 0 };
+          const cur = parNotion.get(q.notion_id) || { sum: 0, total: 0 };
           cur.total += 1;
-          if (ok) cur.ok += 1;
+          cur.sum += evalRes.score_01;
           parNotion.set(q.notion_id, cur);
         }
-        if (!ok) {
-          store.data.mes_erreurs.unshift({
-            id: Date.now() + Math.random(),
-            utilisateur_id: user.id,
+        if (!evalRes.correct) {
+          recordLearningEvent(user.id, {
+            type: 'quiz',
             cours_id: quiz.cours_id,
             notion_id: q.notion_id,
-            notion_titre: q.notion_titre,
-            page_source: q.page_source,
-            enonce: q.enonce,
+            score_01: evalRes.score_01,
+            title: q.enonce,
+            detail: `${evalRes.feedback} ${q.explication || ''}`.trim(),
             votre_reponse: rep || 'Aucune réponse',
             bonne_reponse: q.bonne_reponse,
-            explication: q.explication,
-            cree_le: new Date().toISOString()
+            page_source: q.page_source || 1,
+            skip_mastery: true
           });
         }
-        return { ...q, reponse_eleve: rep, correct: ok };
+        return { ...q, reponse_eleve: rep, correct: evalRes.correct, score_01: evalRes.score_01, feedback: evalRes.feedback };
       });
 
-      const ratio = quiz.questions.length ? bonnes / quiz.questions.length : 0;
+      const ratio = quiz.questions.length ? sumScore / quiz.questions.length : 0;
       const noteSur20 = Number((ratio * 20).toFixed(1));
 
       const notionsMisesAJour = [];
       for (const [nId, stats] of parNotion.entries()) {
-        const scoreNotion = stats.ok / stats.total;
+        const scoreNotion = stats.sum / stats.total;
         const p = updateNotionMasteryAfterQuiz(user.id, nId, scoreNotion);
         const nObj = store.data.notions.find(x => x.id === nId);
         notionsMisesAJour.push({
@@ -1959,6 +2187,7 @@ ${mode_vocal ? '- Ne mets PAS de bloc « Vérification active : » figé en voca
         quiz_id: quiz.id,
         utilisateur_id: user.id,
         cours_id: quiz.cours_id,
+        format: quiz.format || 'qcm',
         score_sur_20: noteSur20,
         bonnes,
         total: quiz.questions.length,
@@ -1977,8 +2206,45 @@ ${mode_vocal ? '- Ne mets PAS de bloc « Vérification active : » figé en voca
       });
     }
 
+    // Évaluation stricte et persistante d'un exercice progressif (Échelons 1->5)
+    if (pathname === '/api/exercices/evaluer' && req.method === 'POST') {
+      const {
+        cours_id,
+        notion_id = null,
+        echelon = 1,
+        enonce = '',
+        critere_reussite = '',
+        solution_detaillee = '',
+        reponse_eleve = '',
+        langue = user.langue || 'fr'
+      } = await readBody(req);
+      const evalRes = await evaluateProgressiveExercise({
+        user,
+        coursId: cours_id,
+        notionId: notion_id,
+        echelon,
+        enonce,
+        critere: critere_reussite,
+        solutionDetaillee: solution_detaillee,
+        reponseEleve: reponse_eleve,
+        langue
+      });
+      return sendJson(res, 200, evalRes);
+    }
+
     if (pathname === '/api/erreurs' && req.method === 'GET') {
-      return sendJson(res, 200, { erreurs: store.data.mes_erreurs.filter(e => e.utilisateur_id === user.id).slice(0, 50) });
+      const all = store.data.mes_erreurs.filter(e => e.utilisateur_id === user.id);
+      return sendJson(res, 200, {
+        erreurs: all.filter(e => !e.resolue).slice(0, 50),
+        resolues: all.filter(e => e.resolue).slice(0, 25)
+      });
+    }
+
+    const matchResolveErr = pathname.match(/^\/api\/erreurs\/([^/]+)\/resoudre$/);
+    if (matchResolveErr && req.method === 'POST') {
+      const item = resolveErrorEntry(user.id, decodeURIComponent(matchResolveErr[1]));
+      if (!item) return sendJson(res, 404, { erreur: 'Erreur introuvable.' });
+      return sendJson(res, 200, { ok: true, erreur_resolue: item });
     }
 
     // Mode Concentration / Minuteur Pomodoro (alimente activite_jour.minutes_etude)
@@ -2131,64 +2397,64 @@ ${mode_vocal ? '- Ne mets PAS de bloc « Vérification active : » figé en voca
       return sendJson(res, 200, { composition: comp, heure_serveur: now, restant_s: Math.max(0, Math.floor((comp.fin_prevue_ms - now) / 1000)) });
     }
 
+    const matchCompBrouillon = pathname.match(/^\/api\/compositions\/(\d+)\/brouillon$/);
+    if (matchCompBrouillon && req.method === 'POST') {
+      const { copie_texte = '' } = await readBody(req);
+      const updated = saveCompositionDraft(user.id, matchCompBrouillon[1], copie_texte);
+      if (!updated) return sendJson(res, 404, { erreur: 'Composition active introuvable.' });
+      return sendJson(res, 200, { ok: true, sauve_le: updated.brouillon_sauve_le });
+    }
+
     const matchCompRendre = pathname.match(/^\/api\/compositions\/(\d+)\/rendre$/);
     if (matchCompRendre && req.method === 'POST') {
       const comp = store.data.compositions.find(c => c.id === Number(matchCompRendre[1]) && c.utilisateur_id === user.id);
       if (!comp) return sendJson(res, 404, { erreur: 'Composition introuvable.' });
       const { copie_texte = '', copie_image_dataurl = null, correction_navigateur = null, langue = user.langue || 'fr' } = await readBody(req);
-      if ((!copie_texte || copie_texte.trim().length < 10) && !copie_image_dataurl) {
-        return sendJson(res, 400, { erreur: 'Rédige ta copie ou joins la photo / le scan de ta feuille avant de rendre.' });
+      try {
+        const graded = await gradeCompositionSubmission({
+          user,
+          comp,
+          copieTexte: copie_texte,
+          copieImageDataUrl: copie_image_dataurl,
+          correctionNavigateur: correction_navigateur,
+          langue
+        });
+        return sendJson(res, 200, { composition: graded });
+      } catch (err) {
+        if (err.message === 'COPIE_VIDE') {
+          return sendJson(res, 400, { erreur: 'Rédige ta copie ou joins la photo / le scan de ta feuille avant de rendre.' });
+        }
+        throw err;
       }
-      comp.copie_texte = String(copie_texte || '').trim();
-      comp.copie_image_dataurl = copie_image_dataurl || null;
-      comp.statut = 'en_correction';
+    }
 
-      if (correction_navigateur && typeof correction_navigateur === 'object') {
-        comp.correction = {
-          mention: 'Correction indicative par IA — ne remplace pas la notation officielle d’un enseignant.',
-          ...correction_navigateur
-        };
-        comp.statut = 'corrigee';
-        recordDailyActivity(user.id, { addMinutes: 25 });
-        store.save();
-        return sendJson(res, 200, { composition: comp });
-      }
+    // Planning hebdomadaire persistant + Examens + Auto-planificateur FSRS-6
+    if (pathname === '/api/planning' && req.method === 'GET') {
+      return sendJson(res, 200, getPlanningState(user.id));
+    }
 
-      const iaRes = await appelerServiceIA({
-        utilisateur: user,
-        fonction: 'correction_composition',
-        roleSysteme: `Tu es un correcteur rigoureux et juste d'examen (${comp.matiere || 'Académique'}). Ta correction est INDICATIVE.
-RÈGLES DE NOTATION STRICTES ET HONNÊTES :
-1. Vérifie d'abord la pertinence réelle face à l'énoncé. Si la copie contient du charabia clavier (lettres aléatoires, phrases hors sujet, quelques mots vagues sans réponse aux questions), attribue STRICTEMENT 0/20 (ou 0.5/20) sans aucune complaisance.
-2. Évalue selon 3 critères transparents sur 20 : Pertinence face aux questions (/8), Exactitude scientifique / concepts & outils (/8), Clarté, étapes et unités (/4).
-3. Détaille chaque ligne de \`bareme\` au format clair : « Critère ou Exercice : X / Y pts — justification ».
-4. Donne 3 conseils concrets et ZÉRO emoji.\n${buildBackendLanguageRule(langue)}`,
-        contexte: `SUJET D'ÉPREUVE :\n${comp.enonce}\n\nCOPIE DE L'ÉLÈVE :\n${comp.copie_texte}`,
-        tache: 'Corrige honnêtement cette copie sur 20 selon le barème et explique chaque point attribué ou retiré.',
-        jsonSchema: {
-          type: 'OBJECT',
-          properties: {
-            note_sur_20: { type: 'NUMBER' },
-            bareme_estime: { type: 'BOOLEAN' },
-            bareme: { type: 'ARRAY', items: { type: 'STRING' } },
-            commentaires: { type: 'ARRAY', items: { type: 'STRING' } },
-            points_forts: { type: 'ARRAY', items: { type: 'STRING' } },
-            erreurs_types: { type: 'ARRAY', items: { type: 'STRING' } },
-            conseils: { type: 'ARRAY', items: { type: 'STRING' } }
-          },
-          required: ['note_sur_20', 'bareme', 'commentaires', 'points_forts', 'erreurs_types', 'conseils']
-        },
-        fallbackFn: () => evaluateCompositionLocally(comp.enonce, comp.copie_texte)
-      });
+    if (pathname === '/api/planning' && req.method === 'POST') {
+      const { slots = [] } = await readBody(req);
+      const saved = savePlanningSlots(user.id, slots);
+      return sendJson(res, 200, { ok: true, slots: saved });
+    }
 
-      comp.correction = {
-        mention: 'Correction indicative par IA — ne remplace pas la notation officielle d’un enseignant.',
-        ...iaRes.data
-      };
-      comp.statut = 'corrigee';
-      recordDailyActivity(user.id, { addMinutes: 20 });
-      store.save();
-      return sendJson(res, 200, { composition: comp });
+    if (pathname === '/api/planning/auto-fsrs' && req.method === 'POST') {
+      const { budget_minutes = 90 } = await readBody(req);
+      const saved = autoGenerateSmartWeeklyPlan(user.id, budget_minutes);
+      return sendJson(res, 200, { ok: true, slots: saved });
+    }
+
+    if (pathname === '/api/examens' && req.method === 'POST') {
+      const body = await readBody(req);
+      const ex = addExamDate(user.id, body);
+      return sendJson(res, 201, { examen: ex });
+    }
+
+    const matchDelExam = pathname.match(/^\/api\/examens\/(\d+)$/);
+    if (matchDelExam && req.method === 'DELETE') {
+      const ok = deleteExamDate(user.id, Number(matchDelExam[1]));
+      return sendJson(res, ok ? 200 : 404, { ok });
     }
 
     // Abonnement simulé MTN / Orange Money (Volume 7)

@@ -24,6 +24,7 @@ function getDb() {
   if (dbInstance) return dbInstance;
   const db = new DatabaseSync(SQLITE_DB_PATH);
   db.exec(`
+    PRAGMA busy_timeout = 5000;
     PRAGMA journal_mode = WAL;
     PRAGMA synchronous = NORMAL;
     PRAGMA temp_store = MEMORY;

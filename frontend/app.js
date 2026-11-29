@@ -30,11 +30,14 @@ import {
   loadLearnerCalibration,
   saveLearnerCalibration,
   inferConversationPhase,
-  buildCognitiveAdaptationDirective,
-  computeFsrsMetrics,
-  buildLocalDeepCognitiveDossier,
-  buildProgressiveExerciseLadder
+  buildCognitiveAdaptationDirective
 } from './cognitive-engine.js';
+import {
+  renderFichesAndDossiersHubModule,
+  renderVisualChapterSheetModule,
+  renderDeepCognitiveDossierModule
+} from './sheets-studio.js';
+import { renderExercisesAndQuizHubModule } from './exercises-studio.js';
 
 function loadCustomSchedule() {
   try {
@@ -66,15 +69,22 @@ const state = {
   readerTab: 'cours', // 'cours' | 'visuel' | 'dossier'
   drawerOpen: false,
   // Studio Fiches & Dossiers
-  fichesMode: 'visuelles', // 'visuelles' | 'dossiers' | 'fsrs'
+  fichesMode: 'visuelles', // 'visuelles' | 'dossiers' | 'notes' | 'fsrs'
   visualSheetsCache: {},
   deepDossiersCache: {},
+  editingNoteId: null,
   // Studio Exercices & Quiz
-  exoMode: 'progression', // 'progression' | 'quiz'
+  exoMode: 'progression', // 'progression' | 'quiz' | 'erreurs'
+  quizFormat: 'mixte',
+  quizHints: {},
   exerciseLaddersCache: {},
   unlockedEchelon: 1,
   exoDrafts: {},
   exoFeedback: {},
+  brainSnapshot: null,
+  bibQuery: '',
+  planningExams: [],
+  selectedGradedId: null,
   // Calibrage Âge & Palier Cognitif (1 -> 5)
   calibration: loadLearnerCalibration(),
   lang: getActiveLanguage(),
@@ -205,16 +215,8 @@ document.addEventListener('click', e => {
   if (e.target.closest('button')) sensory.playEarcon('tap');
 });
 
-// ================= EXTRACTION PDF À L'IMPORT =================
-async function extractFilePages(file, onProgress) {
-  const ext = file.name.split('.').pop().toLowerCase();
-  if (ext === 'txt' || ext === 'md') {
-    const txt = await file.text();
-    const parts = txt.split(/\f|\n{4,}/).filter(Boolean);
-    const pages = (parts.length ? parts : [txt]).slice(0, 200).map((t, idx) => ({ page: idx + 1, text: t }));
-    return { pages, pdfBase64: null, type: ext };
-  }
-
+// ================= EXTRACTION PDF / IMAGE OCR À L'IMPORT =================
+async function fileToBase64NoHeader(file) {
   const buf = await file.arrayBuffer();
   const bytes = new Uint8Array(buf);
   let binary = '';
@@ -222,7 +224,23 @@ async function extractFilePages(file, onProgress) {
   for (let i = 0; i < bytes.length; i += chunkSize) {
     binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
   }
-  const pdfBase64 = btoa(binary);
+  return { buf, b64: btoa(binary) };
+}
+
+async function extractFilePages(file, onProgress) {
+  const ext = file.name.split('.').pop().toLowerCase();
+  if (['png', 'jpg', 'jpeg', 'webp'].includes(ext)) {
+    const { b64 } = await fileToBase64NoHeader(file);
+    return { pages: [], imageBase64: b64, pdfBase64: null, type: 'image' };
+  }
+  if (ext === 'txt' || ext === 'md') {
+    const txt = await file.text();
+    const parts = txt.split(/\f|\n{4,}/).filter(Boolean);
+    const pages = (parts.length ? parts : [txt]).slice(0, 200).map((t, idx) => ({ page: idx + 1, text: t }));
+    return { pages, pdfBase64: null, type: ext };
+  }
+
+  const { buf, b64: pdfBase64 } = await fileToBase64NoHeader(file);
 
   const pdfjs = await loadPdfJsLib();
   if (pdfjs) {
@@ -244,7 +262,23 @@ async function extractFilePages(file, onProgress) {
       }
       pages.push({ page: p, text: pageText.trim() });
     }
-    return { pages, pdfBase64, type: 'pdf' };
+
+    // Si PDF scanné sans couche texte (ex. photos collées dans un PDF), capture la page 1 pour OCR Vision automatique
+    const totalChars = pages.reduce((s, x) => s + x.text.replace(/\s+/g, '').length, 0);
+    let scannedPage1Image = null;
+    if (totalChars < 35 && pdf.numPages >= 1) {
+      if (onProgress) onProgress(58, 'PDF scanné détecté : préparation Vision OCR…');
+      const p1 = await pdf.getPage(1);
+      const vp = p1.getViewport({ scale: 1.45 });
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.round(vp.width);
+      canvas.height = Math.round(vp.height);
+      const ctx = canvas.getContext('2d');
+      await p1.render({ canvasContext: ctx, viewport: vp }).promise;
+      scannedPage1Image = canvas.toDataURL('image/jpeg', 0.82).split(',')[1] || null;
+    }
+
+    return { pages, pdfBase64, imageBase64: scannedPage1Image, type: 'pdf' };
   }
   throw new Error('Module PDF indisponible, réessaie dans un instant.');
 }
@@ -375,10 +409,12 @@ async function refreshCoreData() {
   if (!state.token) {
     state.token = await ensureLocalBearerToken();
   }
-  const [sante, accueil, bib] = await Promise.all([
+  const [sante, accueil, bib, brain, planData] = await Promise.all([
     api('/api/sante'),
     api('/api/accueil'),
-    api('/api/bibliotheque')
+    api('/api/bibliotheque'),
+    api('/api/brain/snapshot').catch(() => null),
+    api('/api/planning').catch(() => null)
   ]);
   if (!localStorage.getItem('ap_lang') && accueil?.utilisateur?.langue) {
     await applyUILanguage(accueil.utilisateur.langue, false);
@@ -386,6 +422,14 @@ async function refreshCoreData() {
   state.sante = sante;
   state.accueil = accueil;
   state.bibliotheque = bib;
+  if (brain) state.brainSnapshot = brain;
+  if (planData) {
+    if (Array.isArray(planData.slots)) {
+      state.schedule = planData.slots;
+      saveCustomSchedule(state.schedule);
+    }
+    state.planningExams = planData.examens || [];
+  }
 
   if (!state.activeCoursId && bib.cours.length > 0) {
     const ready = bib.cours.filter(c => c.statut === 'pret');
@@ -394,6 +438,24 @@ async function refreshCoreData() {
 
   renderSubjectBar();
   syncTopbarCalibrationBadge();
+}
+
+function getStudioCtx() {
+  return {
+    state,
+    api,
+    cleanText,
+    escapeHtml,
+    renderMathInElementSafe,
+    showToast,
+    aller_a,
+    refreshCoreData,
+    ensureActiveCourseLoaded,
+    openContinuousVoiceCall,
+    openUploadModal,
+    buildCognitiveAdaptationDirective,
+    syncTopbarCalibrationBadge
+  };
 }
 
 async function renderApp() {
@@ -410,10 +472,10 @@ async function renderApp() {
 
   if (state.view === 'accueil') renderAccueil(root);
   else if (state.view === 'etude') await loadAndRenderStudy(root);
-  else if (state.view === 'fiches') await renderFichesAndDossiersHub(root);
-  else if (state.view === 'exercices') await renderExercisesAndQuizHub(root);
+  else if (state.view === 'fiches') await renderFichesAndDossiersHubModule(root, getStudioCtx());
+  else if (state.view === 'exercices') await renderExercisesAndQuizHubModule(root, getStudioCtx());
   else if (state.view === 'composition') await loadAndRenderComposition(root);
-  else if (state.view === 'planning') renderEditablePlanning(root);
+  else if (state.view === 'planning') await renderEditablePlanning(root);
   else if (state.view === 'bibliotheque') renderBibliotheque(root);
   else if (state.view === 'cognitif') await renderCognitiveAndSettings(root);
 }
@@ -453,6 +515,7 @@ function buildMasteryCurveSvg(themes = []) {
 
 function renderAccueil(root) {
   const a = state.accueil;
+  const br = state.brainSnapshot;
   const shortDays = ['Dim', 'Lun', 'Mar', 'Mer', 'Jeu', 'Ven', 'Sam'];
   const tierObj = COGNITIVE_TIERS.find(t => t.level === state.calibration.currentTier) || COGNITIVE_TIERS[1];
   const prenom = a.utilisateur?.prenom || 'Charles';
@@ -465,18 +528,34 @@ function renderAccueil(root) {
       })
     : a.plan_du_jour;
 
+  const reco = br?.recommended_action || null;
+
   root.innerHTML = `
     <div class="page-wrap">
       <section class="hero-welcome-bar">
         <div>
           <h1 class="hero-greeting">Bonjour, ${cleanText(prenom)}</h1>
-          <div class="hero-date-sub" style="text-transform:capitalize;">${escapeHtml(dateLabel)} • ${escapeHtml(tierObj.shortLabel)}</div>
+          <div class="hero-date-sub" style="text-transform:capitalize;">
+            ${escapeHtml(dateLabel)} • ${escapeHtml(tierObj.shortLabel)}
+            ${br ? ` • Préparation : ${br.readiness_score}%` : ''}
+          </div>
         </div>
         <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
+          ${br?.open_errors_count ? `<button type="button" class="btn-outline btn-sm" id="home-goto-errors">${icon('alertTriangle', 13)} ${br.open_errors_count} erreur(s) à corriger</button>` : ''}
           <button type="button" class="btn-outline btn-sm" id="home-goto-fiches">${icon('layoutGrid', 13)} Fiches & Dossiers</button>
           <button type="button" class="btn-primary btn-sm" id="home-goto-study">${icon('bookOpen', 13)} Étudier le PDF</button>
         </div>
       </section>
+
+      ${reco ? `
+        <section class="brain-reco-bar">
+          <div style="display:flex; align-items:center; gap:10px; min-width:0;">
+            <span class="subtle-badge blue">${icon('brain', 12)} Priorité du Cerveau WISE</span>
+            <span style="font-size:13px; font-weight:500;">${cleanText(reco.label)}</span>
+          </div>
+          <button type="button" class="btn-accent btn-sm" id="home-launch-reco">${icon('arrowUpRight', 13)} Commencer maintenant</button>
+        </section>
+      ` : ''}
 
       <div class="bento-grid-2">
         <div style="display:flex; flex-direction:column; gap:16px;">
@@ -503,6 +582,7 @@ function renderAccueil(root) {
             <div style="display:flex; gap:6px; margin-top:14px; flex-wrap:wrap;">
               <button type="button" class="btn-outline btn-xs" id="home-goto-exos">${icon('listChecks', 12)} Exercices progressifs</button>
               <button type="button" class="btn-outline btn-xs" id="home-goto-plan">${icon('calendar', 12)} Mon planning</button>
+              ${br ? `<span class="subtle-badge">${br.due_flashcards_count} carte(s) FSRS due(s)</span>` : ''}
             </div>
           </section>
 
@@ -576,8 +656,20 @@ function renderAccueil(root) {
   root.querySelector('#home-goto-study')?.addEventListener('click', () => { state.view = 'etude'; renderApp(); });
   root.querySelector('#home-goto-fiches')?.addEventListener('click', () => { state.view = 'fiches'; renderApp(); });
   root.querySelector('#home-goto-exos')?.addEventListener('click', () => { state.view = 'exercices'; renderApp(); });
+  root.querySelector('#home-goto-errors')?.addEventListener('click', () => { state.view = 'exercices'; state.exoMode = 'erreurs'; renderApp(); });
   root.querySelector('#home-goto-plan')?.addEventListener('click', () => { state.view = 'planning'; renderApp(); });
   root.querySelector('#home-cal-btn')?.addEventListener('click', () => { state.view = 'cognitif'; renderApp(); });
+
+  root.querySelector('#home-launch-reco')?.addEventListener('click', () => {
+    if (!reco) return;
+    if (reco.cours_id) state.activeCoursId = Number(reco.cours_id);
+    if (reco.notion_id) state.activeNotionId = Number(reco.notion_id);
+    state.activeCoursData = null;
+    if (reco.submode && reco.view === 'exercices') state.exoMode = reco.submode;
+    if (reco.submode && reco.view === 'fiches') state.fichesMode = reco.submode;
+    state.view = reco.view || 'etude';
+    renderApp();
+  });
 
   root.querySelector('#home-plan-30')?.addEventListener('click', async () => {
     state.accueil = await api('/api/accueil?minutes=30');
@@ -659,13 +751,19 @@ async function renderStudyWorkspace(root = document.getElementById('view-root'))
         ${state.readerTab === 'cours' ? `
           <div class="pdf-floating-bar" id="pdf-floating-hud">
             <button type="button" class="pdf-bar-btn" id="pdf-prev-page" title="Page précédente">${icon('chevronLeft', 14)}</button>
-            <span id="pdf-hud-page-label" style="padding:0 6px;">Page 1 / ${d.cours.nb_pages}</span>
+            <span id="pdf-hud-page-label" style="padding:0 5px;">Page 1 / ${d.cours.nb_pages}</span>
             <button type="button" class="pdf-bar-btn" id="pdf-next-page" title="Page suivante">${icon('chevronRight', 14)}</button>
             <span class="pdf-bar-sep"></span>
             <button type="button" class="pdf-bar-btn" id="pdf-zoom-out" title="Réduire">${icon('minus', 13)}</button>
-            <span id="pdf-hud-zoom-label" style="min-width:38px; text-align:center;">${Math.round(pdfViewer.zoom * 100)}%</span>
+            <span id="pdf-hud-zoom-label" style="min-width:34px; text-align:center;">${Math.round(pdfViewer.zoom * 100)}%</span>
             <button type="button" class="pdf-bar-btn" id="pdf-zoom-in" title="Agrandir">${icon('plus', 13)}</button>
             <span class="pdf-bar-sep"></span>
+            <form id="pdf-search-form" class="pdf-search-box" title="Rechercher un concept dans le document">
+              <input type="search" id="pdf-search-input" placeholder="Chercher…" />
+            </form>
+            <button type="button" class="pdf-bar-btn" id="btn-pdf-ocr-page" title="Analyser cette page / schéma avec Vision OCR" style="width:auto; padding:0 7px; font-size:11px; gap:4px; display:inline-flex; align-items:center;">
+              ${icon('camera', 12)} <span>Vision</span>
+            </button>
             <button type="button" class="pdf-bar-btn" id="pdf-night-toggle" title="Adapter les pages blanches du PDF au Mode Nuit" style="width:auto; padding:0 7px; font-size:11px; gap:4px; display:inline-flex; align-items:center;">
               ${icon('sunMoon', 12)} <span>${state.pdfNightFilter ? t('pdf_light') : t('pdf_night')}</span>
             </button>
@@ -831,732 +929,13 @@ async function renderStudyCenterTab() {
   }
 
   if (state.readerTab === 'visuel') {
-    renderVisualChapterSheetTab(box, d);
+    await renderVisualChapterSheetModule(box, d, getStudioCtx(), false);
     return;
   }
 
   if (state.readerTab === 'dossier') {
-    renderDeepCognitiveDossierBox(box, d);
+    await renderDeepCognitiveDossierModule(box, d, getStudioCtx(), false);
   }
-}
-
-// ================= 3. STUDIO DÉDIÉ : FICHES VISUELLES, GROSSES FICHES COGNITIVES & CARTES FSRS =================
-async function renderFichesAndDossiersHub(root) {
-  const d = await ensureActiveCourseLoaded();
-  if (!d) {
-    root.innerHTML = `<div class="page-wrap"><div class="card" style="text-align:center; padding:40px;"><button type="button" class="btn-primary" id="f-up">${icon('plus', 14)} Importer un PDF</button></div></div>`;
-    root.querySelector('#f-up')?.addEventListener('click', openUploadModal);
-    return;
-  }
-  const allReady = state.bibliotheque.cours.filter(c => c.statut === 'pret');
-
-  root.innerHTML = `
-    <div class="page-wrap">
-      <div class="card" style="margin-bottom:14px; padding:12px 16px; display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap;">
-        <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
-          ${icon('bookOpen', 15)}
-          <select id="fiches-course-sel" class="course-select-clean">
-            ${allReady.map(c => `<option value="${c.id}" ${c.id === d.cours.id ? 'selected' : ''}>${cleanText(c.titre)}</option>`).join('')}
-          </select>
-          <select id="fiches-notion-sel" class="field" style="padding:5px 10px; border-radius:6px; background:var(--bg-muted); border:1px solid var(--border); font-size:12.5px;">
-            ${d.notions.map((n, i) => `<option value="${n.id}" ${n.id === state.activeNotionId ? 'selected' : ''}>Chapitre ${i + 1} — ${cleanText(n.titre)} (p. ${n.page_debut})</option>`).join('')}
-          </select>
-        </div>
-
-        <div class="toolbar-segments">
-          <button type="button" class="seg-item ${state.fichesMode === 'visuelles' ? 'active' : ''}" data-fmode="visuelles">${icon('layoutGrid', 13)} Fiches visuelles</button>
-          <button type="button" class="seg-item ${state.fichesMode === 'dossiers' ? 'active' : ''}" data-fmode="dossiers">${icon('brain', 13)} Dossiers cognitifs approfondis</button>
-          <button type="button" class="seg-item ${state.fichesMode === 'fsrs' ? 'active' : ''}" data-fmode="fsrs">${icon('layers', 13)} Cartes FSRS (${d.cartes_count})</button>
-        </div>
-      </div>
-
-      <div id="fiches-hub-stage"></div>
-    </div>
-  `;
-
-  root.querySelector('#fiches-course-sel')?.addEventListener('change', async e => {
-    state.activeCoursId = Number(e.target.value);
-    state.activeCoursData = null;
-    state.activeNotionId = null;
-    await renderFichesAndDossiersHub(root);
-  });
-
-  root.querySelector('#fiches-notion-sel')?.addEventListener('change', e => {
-    state.activeNotionId = Number(e.target.value);
-    renderFichesHubStage(root.querySelector('#fiches-hub-stage'), d);
-  });
-
-  root.querySelectorAll('[data-fmode]').forEach(btn => {
-    btn.addEventListener('click', () => {
-      state.fichesMode = btn.dataset.fmode;
-      renderFichesAndDossiersHub(root);
-    });
-  });
-
-  renderFichesHubStage(root.querySelector('#fiches-hub-stage'), d);
-}
-
-function renderFichesHubStage(stageEl, d) {
-  if (!stageEl) return;
-  if (state.fichesMode === 'visuelles') {
-    renderVisualChapterSheetTab(stageEl, d, true);
-  } else if (state.fichesMode === 'dossiers') {
-    renderDeepCognitiveDossierBox(stageEl, d, true);
-  } else {
-    renderFlashcardsCenter(stageEl, d);
-  }
-}
-
-// ---------- A) FICHES VISUELLES PAR LEÇON / CHAPITRE ----------
-async function renderVisualChapterSheetTab(box, d, hideSelector = false) {
-  const activeNotion = d.notions.find(n => n.id === state.activeNotionId) || d.notions[0];
-  const cacheKey = `${d.cours.id}_${activeNotion?.id || 'all'}_t${state.calibration.currentTier}`;
-  const sheet = state.visualSheetsCache[cacheKey];
-
-  box.innerHTML = `
-    <div style="display:flex; justify-content:space-between; gap:8px; align-items:center; flex-wrap:wrap; margin-bottom:12px;">
-      ${hideSelector ? `
-        <div style="display:flex; gap:6px; align-items:center;">
-          <span class="subtle-badge blue">Double encodage (Paivio & Mayer)</span>
-          <button type="button" class="btn-outline btn-xs" id="vs-open-pdf">${icon('crosshair', 12)} Voir Page ${activeNotion?.page_debut || 1} dans le PDF</button>
-        </div>
-      ` : `
-        <select id="vs-select-notion" class="field" style="padding:6px 10px; border-radius:6px; background:var(--bg-input); border:1px solid var(--border-strong); flex:1;">
-          ${d.notions.map(n => `<option value="${n.id}" ${n.id === activeNotion?.id ? 'selected' : ''}>${cleanText(n.titre)} (p. ${n.page_debut})</option>`).join('')}
-        </select>
-      `}
-      <div style="display:flex; gap:6px;">
-        <button type="button" class="btn-primary btn-sm" id="btn-build-visual-sheet">${icon('sparkles', 13)} Générer via Gemini</button>
-        <button type="button" class="btn-outline btn-sm" id="btn-print-sheet">${icon('printer', 13)} Imprimer</button>
-      </div>
-    </div>
-    <div id="visual-sheet-stage">
-      ${sheet ? renderVisualSheetHtml(sheet) : buildInstantVisualSheetPreview(d, activeNotion)}
-    </div>
-  `;
-
-  box.querySelector('#btn-print-sheet')?.addEventListener('click', () => window.print());
-  box.querySelector('#vs-open-pdf')?.addEventListener('click', () => {
-    aller_a({ notionId: activeNotion?.id, page: activeNotion?.page_debut || 1, extrait: activeNotion?.titre || '', force: true });
-  });
-
-  const mmdBox = box.querySelector('#vs-mermaid-box');
-  if (sheet?.mermaid_code) renderMermaidInBox(mmdBox, sheet.mermaid_code);
-  else if (mmdBox?.dataset?.mmd) renderMermaidInBox(mmdBox, mmdBox.dataset.mmd);
-  renderMathInElementSafe(box.querySelector('#visual-sheet-stage'));
-
-  box.querySelector('#vs-select-notion')?.addEventListener('change', e => {
-    state.activeNotionId = Number(e.target.value);
-    renderVisualChapterSheetTab(box, d, hideSelector);
-  });
-
-  box.querySelector('#btn-build-visual-sheet')?.addEventListener('click', async e => {
-    const btn = e.currentTarget;
-    btn.disabled = true;
-    btn.textContent = 'Génération…';
-    try {
-      const nObj = d.notions.find(n => n.id === state.activeNotionId) || d.notions[0];
-      const pagesSlice = d.cours.pages
-        .filter(p => p.page >= (nObj?.page_debut || 1) && p.page <= Math.min((nObj?.page_debut || 1) + 4, d.cours.nb_pages))
-        .map(p => `[Page ${p.page}]\n${p.text}`)
-        .join('\n\n')
-        .slice(0, 18000);
-
-      const gemRes = await callGeminiFromBrowser({
-        systemInstruction: `Synthétise cette leçon en une Fiche Visuelle à double encodage (Paivio & Mayer), sans aucun emoji.\n${buildCognitiveAdaptationDirective(state.calibration)}\n${buildLanguageDirective(state.lang)}`,
-        userPrompt: `Chapitre : ${nObj?.titre || d.cours.titre}\nContenu PDF :\n${pagesSlice}`,
-        jsonSchema: {
-          type: 'OBJECT',
-          properties: {
-            titre: { type: 'STRING' },
-            image_mentale: { type: 'STRING' },
-            analogie_express: { type: 'STRING' },
-            formules_cles: {
-              type: 'ARRAY',
-              items: {
-                type: 'OBJECT',
-                properties: { expression: { type: 'STRING' }, sens_physique: { type: 'STRING' } },
-                required: ['expression', 'sens_physique']
-              }
-            },
-            vrai_vs_faux: {
-              type: 'OBJECT',
-              properties: { a_retenir: { type: 'STRING' }, piege_a_eviter: { type: 'STRING' } },
-              required: ['a_retenir', 'piege_a_eviter']
-            },
-            etapes_methode: { type: 'ARRAY', items: { type: 'STRING' } },
-            mermaid_code: { type: 'STRING' },
-            defi_flash: { type: 'STRING' }
-          },
-          required: ['titre', 'image_mentale', 'analogie_express', 'formules_cles', 'vrai_vs_faux', 'etapes_methode', 'defi_flash']
-        }
-      });
-
-      state.visualSheetsCache[cacheKey] = gemRes.data;
-      sensory.playEarcon('success');
-      renderVisualChapterSheetTab(box, d, hideSelector);
-      showToast('Fiche visuelle générée.');
-    } catch {
-      showToast('Fiche structurée directement depuis le chapitre.');
-    } finally {
-      btn.disabled = false;
-      btn.innerHTML = `${icon('sparkles', 13)} Générer via Gemini`;
-    }
-  });
-}
-
-function buildInstantVisualSheetPreview(d, notion) {
-  const startP = notion?.page_debut || 1;
-  const endP = Math.min(d.cours.nb_pages, notion?.page_fin || startP + 4);
-  const pages = d.cours.pages.filter(p => p.page >= startP && p.page <= endP);
-  const lines = pages
-    .flatMap(p =>
-      String(p.text || '')
-        .split(/\n+/)
-        .map(l => ({ page: p.page, text: l.trim().replace(/^Ñ\s*/, '') }))
-    )
-    .filter(x => x.text.length > 18 && !/^(table des matières|sommaire|\d+\s+chapitre)/i.test(x.text));
-
-  const extractedFormulas = Array.isArray(notion?.formules) ? notion.formules.slice(0, 4) : [];
-  const extractedDefs = Array.isArray(notion?.definitions) ? notion.definitions.slice(0, 3) : [];
-  const extractedLessons = Array.isArray(notion?.lecons) ? notion.lecons.slice(0, 4) : [];
-
-  const matchedFormulaLines = lines
-    .filter(x => /[=∑Δ²∧]|cos|sin|loi|théorème/i.test(x.text))
-    .slice(0, 4)
-    .map(x => ({ expression: x.text.slice(0, 105), sens_physique: `Page ${x.page} — relation clé extraite du chapitre.` }));
-
-  const formulaEntries = [
-    ...extractedFormulas.map(f => ({ expression: String(f).slice(0, 105), sens_physique: `Pages ${startP}–${endP} — relation structurante du cours.` })),
-    ...matchedFormulaLines
-  ].slice(0, 4);
-
-  const safeTitle = String(notion?.titre || d.cours.titre).replace(/["[\]()]/g, '').slice(0, 34);
-  const flowLabels = extractedLessons.length >= 2
-    ? extractedLessons.map((l, idx) => `${idx + 1}. ${String(l.titre || l).slice(0, 26)}`)
-    : [`1. Cadre (p.${startP})`, `2. ${safeTitle}`, '3. Relations & Preuves', '4. Cas pratique'];
-
-  const mmd = `flowchart LR\n  ${flowLabels.map((lbl, i) => `N${i}["${lbl.replace(/"/g, '')}"]`).join(' --> ')}`;
-
-  return renderVisualSheetHtml({
-    titre: notion?.titre || d.cours.titre,
-    image_mentale: notion?.resume || extractedDefs[0] || lines.slice(0, 2).map(x => x.text).join(' — '),
-    analogie_express: extractedDefs[0]
-      ? `À partir du texte (p. ${startP}) : ${extractedDefs[0]}`
-      : `Relier chaque notion de « ${notion?.titre || d.cours.titre} » à sa cause et à ses conditions d'application (pages ${startP} à ${endP}).`,
-    formules_cles: formulaEntries.length
-      ? formulaEntries
-      : lines.slice(0, 3).map(x => ({ expression: x.text.slice(0, 105), sens_physique: `Repère clé (Page ${x.page})` })),
-    vrai_vs_faux: {
-      a_retenir: extractedDefs[1] || extractedDefs[0] || lines[0]?.text || `Maîtriser le mécanisme central de « ${notion?.titre || d.cours.titre} » (p. ${startP}).`,
-      piege_a_eviter: 'Appliquer un résultat hors de ses hypothèses de validité ou confondre signe, unité et sens de variation.'
-    },
-    etapes_methode: extractedLessons.length >= 2
-      ? extractedLessons.slice(0, 4).map(l => `${l.titre || l}${l.page ? ` (Page ${l.page})` : ''}`)
-      : [
-          `1. Poser le cadre et les données exactes du passage (Page ${startP}).`,
-          `2. Relier la notion aux lois clés du chapitre sans sauter d’étape.`,
-          `3. Vérifier la cohérence du résultat, le signe et les unités.`
-        ],
-    mermaid_code: mmd,
-    defi_flash: `Restituer de mémoire les points directeurs de « ${notion?.titre || d.cours.titre} » (pages ${startP}–${endP}) puis cliquer sur « Générer via Gemini » pour une synthèse complète.`
-  });
-}
-
-function renderVisualSheetHtml(s) {
-  return `
-    <div class="sheet-grid">
-      <div class="sheet-cell full tone-blue">
-        <div class="section-label"><span class="tone-lbl-blue">${icon('lightbulb', 13)} Modèle mental de la leçon</span></div>
-        <div style="font-weight:600; font-size:15.5px; margin-bottom:6px;">${cleanText(s.titre)}</div>
-        <p style="margin:0; font-size:13.5px; line-height:1.6;">${cleanText(s.image_mentale)}</p>
-        <div class="sheet-tip-box">
-          <strong>Repère intuitif :</strong> ${cleanText(s.analogie_express)}
-        </div>
-      </div>
-
-      <div class="sheet-cell full tone-teal">
-        <div class="section-label"><span class="tone-lbl-teal">${icon('functionSquare', 13)} Éléments clés & Relations décodées</span></div>
-        <div class="formula-grid">
-          ${(s.formules_cles || []).map(f => `
-            <div class="formula-item">
-              <div style="font-weight:600; margin-bottom:3px;">${cleanText(f.expression)}</div>
-              <div style="font-size:11.5px; color:var(--text-muted);">${cleanText(f.sens_physique)}</div>
-            </div>
-          `).join('')}
-        </div>
-      </div>
-
-      <div class="sheet-cell tone-green">
-        <div class="section-label"><span class="tone-lbl-green">${icon('checkCircle', 13)} Invariant à maîtriser</span></div>
-        <p style="margin:0; font-size:13px; line-height:1.58;">${cleanText(s.vrai_vs_faux?.a_retenir || '')}</p>
-      </div>
-
-      <div class="sheet-cell tone-amber">
-        <div class="section-label"><span class="tone-lbl-amber">${icon('alertTriangle', 13)} Biais & erreur fréquente</span></div>
-        <p style="margin:0; font-size:13px; line-height:1.58;">${cleanText(s.vrai_vs_faux?.piege_a_eviter || '')}</p>
-      </div>
-
-      <div class="sheet-cell full tone-slate">
-        <div class="section-label"><span>${icon('gitBranch', 13)} Architecture visuelle du chapitre</span></div>
-        <div id="vs-mermaid-box" data-mmd="${escapeHtml(s.mermaid_code || '')}" style="padding:6px; overflow-x:auto;"></div>
-      </div>
-
-      <div class="sheet-cell full tone-green">
-        <div class="section-label"><span class="tone-lbl-green">${icon('listChecks', 13)} Protocole opératoire</span></div>
-        <ol class="method-step-list">
-          ${(s.etapes_methode || []).map(et => `<li>${cleanText(et)}</li>`).join('')}
-        </ol>
-        <div class="sheet-recall-banner">
-          <strong>Rappel actif :</strong> ${cleanText(s.defi_flash || '')}
-        </div>
-      </div>
-    </div>
-  `;
-}
-
-// ---------- B) DOSSIERS COGNITIFS APPROFONDIS ("GROSSES FICHES COGNITIVES" : FEUERSTEIN + HEUER ACH + SWELLER + OXFORD) ----------
-function renderDeepCognitiveDossierBox(box, d, inHub = false) {
-  const activeNotion = d.notions.find(n => n.id === state.activeNotionId) || d.notions[0];
-  const cacheKey = `${d.cours.id}_${activeNotion?.id || 'all'}_p${state.calibration.currentTier}`;
-  const dossier = state.deepDossiersCache[cacheKey] || buildLocalDeepCognitiveDossier(d, activeNotion, state.calibration);
-
-  box.innerHTML = `
-    <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap; margin-bottom:12px;">
-      <div style="display:flex; gap:6px; align-items:center; flex-wrap:wrap;">
-        <span class="subtle-badge blue">${cleanText(dossier.calibrage)}</span>
-        <span class="subtle-badge">${cleanText(dossier.plage_pages)}</span>
-        ${inHub ? `<button type="button" class="btn-outline btn-xs" id="dc-jump-pdf">${icon('crosshair', 12)} Cibler dans le PDF</button>` : ''}
-      </div>
-      <div style="display:flex; gap:6px;">
-        <button type="button" class="btn-primary btn-sm" id="btn-gen-deep-dossier">${icon('sparkles', 13)} Approfondir via Gemini</button>
-        <button type="button" class="btn-outline btn-sm" id="btn-print-dossier">${icon('printer', 13)} Imprimer le dossier</button>
-      </div>
-    </div>
-
-    <div class="sheet-grid">
-      <div class="sheet-cell full tone-blue">
-        <div class="section-label"><span class="tone-lbl-blue">${icon('brain', 13)} 1. Ancrage & Médiation Structurelle (Feuerstein MLE)</span></div>
-        <div style="font-weight:600; font-size:15.5px; margin-bottom:6px;">${cleanText(dossier.titre)}</div>
-        <p style="margin:0; font-size:13.5px; line-height:1.6;">${cleanText(dossier.ancrage_concret)}</p>
-      </div>
-
-      <div class="sheet-cell full tone-slate">
-        <div class="section-label"><span>${icon('gitBranch', 13)} 2. Chaîne Déductive Complète (Origine & Structure de la Loi)</span></div>
-        <ol class="method-step-list">
-          ${(dossier.chaine_deductive || []).map(step => `<li>${cleanText(step)}</li>`).join('')}
-        </ol>
-      </div>
-
-      <div class="sheet-cell full tone-teal">
-        <div class="section-label"><span class="tone-lbl-teal">${icon('functionSquare', 13)} 3. Lois Fondamentales & Contrôle des Postulats</span></div>
-        <div class="formula-grid">
-          ${(dossier.relations_fondamentales || []).map(r => `
-            <div class="formula-item">
-              <div style="font-weight:600; margin-bottom:4px;">${cleanText(r.formule)}</div>
-              <div style="font-size:11.5px; color:var(--text-muted);">${cleanText(r.condition_validite)}</div>
-            </div>
-          `).join('')}
-        </div>
-      </div>
-
-      <div class="sheet-cell full tone-amber">
-        <div class="section-label"><span class="tone-lbl-amber">${icon('shieldCheck', 13)} 4. Analyse des Hypothèses Concurrentes (Protocole Analytique Heuer ACH)</span></div>
-        <div class="sheet-grid">
-          ${(dossier.analyse_heuer_ach || []).map(item => `
-            <div class="formula-item">
-              <div style="font-size:12px; font-weight:600; color:var(--amber); margin-bottom:4px;">Piste biaisée : ${cleanText(item.hypothese_erronee)}</div>
-              <div style="font-size:12px; color:var(--text-main);">Réfutation : ${cleanText(item.refutation_factuelle)}</div>
-            </div>
-          `).join('')}
-        </div>
-      </div>
-
-      <div class="sheet-cell full tone-green">
-        <div class="section-label"><span class="tone-lbl-green">${icon('layers', 13)} 5. Séquence à Estompage Progressif (Sweller & Kalyuga Worked-Example Fading)</span></div>
-        <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(210px, 1fr)); gap:8px;">
-          <div class="formula-item">
-            <div style="font-weight:600; font-size:12px; margin-bottom:4px;">Étape A • Guidage complet</div>
-            <div style="font-size:12px; color:var(--text-muted);">${cleanText(dossier.estompage_sweller?.niveau_1_guide)}</div>
-          </div>
-          <div class="formula-item">
-            <div style="font-weight:600; font-size:12px; margin-bottom:4px;">Étape B • Complétion partielle</div>
-            <div style="font-size:12px; color:var(--text-muted);">${cleanText(dossier.estompage_sweller?.niveau_2_completion)}</div>
-          </div>
-          <div class="formula-item">
-            <div style="font-weight:600; font-size:12px; margin-bottom:4px;">Étape C • Transfert abstrait</div>
-            <div style="font-size:12px; color:var(--text-muted);">${cleanText(dossier.estompage_sweller?.niveau_3_transfert)}</div>
-          </div>
-        </div>
-      </div>
-
-      <div class="sheet-cell full tone-blue">
-        <div class="section-label"><span class="tone-lbl-blue">${icon('graduationCap', 13)} 6. Défense Socratique Orale (Méthode Tutorial d'Oxford)</span></div>
-        <div style="display:flex; justify-content:space-between; align-items:center; gap:12px; flex-wrap:wrap;">
-          <p style="margin:0; font-size:13px; flex:1;">${cleanText(dossier.defense_oxford)}</p>
-          <button type="button" class="btn-accent btn-sm" id="dc-defend-voice">${icon('waveform', 13)} Défendre à l'oral</button>
-        </div>
-      </div>
-    </div>
-  `;
-
-  box.querySelector('#btn-print-dossier')?.addEventListener('click', () => window.print());
-  box.querySelector('#dc-jump-pdf')?.addEventListener('click', () => {
-    aller_a({ notionId: activeNotion?.id, page: activeNotion?.page_debut || 1, extrait: activeNotion?.titre || '', force: true });
-  });
-  box.querySelector('#dc-defend-voice')?.addEventListener('click', openContinuousVoiceCall);
-
-  box.querySelector('#btn-gen-deep-dossier')?.addEventListener('click', async e => {
-    const btn = e.currentTarget;
-    btn.disabled = true;
-    btn.textContent = 'Analyse cognitive…';
-    try {
-      const startP = activeNotion?.page_debut || 1;
-      const pagesSlice = d.cours.pages
-        .filter(p => p.page >= startP && p.page <= Math.min(startP + 5, d.cours.nb_pages))
-        .map(p => `[Page ${p.page}]\n${p.text}`)
-        .join('\n\n')
-        .slice(0, 20000);
-
-      const gem = await callGeminiFromBrowser({
-        systemInstruction: `Construis un Dossier Cognitif Approfondi de niveau avancé, sans aucun emoji, combinant Feuerstein (médiation), Richards Heuer (ACH hypothèses concurrentes), Sweller (estompage en 3 niveaux) et Oxford (défense socratique).\n${buildCognitiveAdaptationDirective(state.calibration)}\n${buildLanguageDirective(state.lang)}`,
-        userPrompt: `Chapitre : ${activeNotion?.titre || d.cours.titre}\nExtraits PDF :\n${pagesSlice}`,
-        jsonSchema: {
-          type: 'OBJECT',
-          properties: {
-            titre: { type: 'STRING' },
-            ancrage_concret: { type: 'STRING' },
-            chaine_deductive: { type: 'ARRAY', items: { type: 'STRING' } },
-            relations_fondamentales: {
-              type: 'ARRAY',
-              items: {
-                type: 'OBJECT',
-                properties: { formule: { type: 'STRING' }, condition_validite: { type: 'STRING' } },
-                required: ['formule', 'condition_validite']
-              }
-            },
-            analyse_heuer_ach: {
-              type: 'ARRAY',
-              items: {
-                type: 'OBJECT',
-                properties: { hypothese_erronee: { type: 'STRING' }, refutation_factuelle: { type: 'STRING' } },
-                required: ['hypothese_erronee', 'refutation_factuelle']
-              }
-            },
-            estompage_sweller: {
-              type: 'OBJECT',
-              properties: {
-                niveau_1_guide: { type: 'STRING' },
-                niveau_2_completion: { type: 'STRING' },
-                niveau_3_transfert: { type: 'STRING' }
-              },
-              required: ['niveau_1_guide', 'niveau_2_completion', 'niveau_3_transfert']
-            },
-            defense_oxford: { type: 'STRING' }
-          },
-          required: ['titre', 'ancrage_concret', 'chaine_deductive', 'relations_fondamentales', 'analyse_heuer_ach', 'estompage_sweller', 'defense_oxford']
-        }
-      });
-
-      state.deepDossiersCache[cacheKey] = {
-        ...dossier,
-        ...gem.data
-      };
-      sensory.playEarcon('success');
-      renderDeepCognitiveDossierBox(box, d, inHub);
-      showToast('Dossier cognitif approfondi généré.');
-    } catch {
-      showToast('Dossier cognitif structuré à partir des pages du cours.');
-    } finally {
-      btn.disabled = false;
-      btn.innerHTML = `${icon('sparkles', 13)} Approfondir via Gemini`;
-    }
-  });
-}
-
-async function renderMermaidInBox(el, code) {
-  if (!el || !code) return;
-  const cleaned = String(code).replace(/```mermaid|```/g, '').trim();
-  const labels = [...cleaned.matchAll(/"([^"]{2,65})"/g)].map(m => m[1]);
-  const nodes = (labels.length
-    ? labels
-    : cleaned.split(/\n+/).map(l => l.replace(/^flowchart\s+\w+|^mindmap/i, '').trim()).filter(Boolean)
-  ).slice(0, 5);
-
-  if (nodes.length >= 2) {
-    const boxW = 158;
-    const gap = 30;
-    const h = 72;
-    const padX = 8;
-    const totalW = padX * 2 + nodes.length * boxW + (nodes.length - 1) * gap;
-    const tones = [
-      { fill: 'rgba(68, 129, 181, 0.14)', stroke: '#4481b5' },
-      { fill: 'rgba(52, 135, 148, 0.14)', stroke: '#348794' },
-      { fill: 'rgba(58, 139, 104, 0.14)', stroke: '#3a8b68' },
-      { fill: 'rgba(184, 121, 46, 0.14)', stroke: '#b8792e' },
-      { fill: 'rgba(68, 129, 181, 0.14)', stroke: '#4481b5' }
-    ];
-
-    const wrapLines = txt => {
-      const words = String(txt).split(/\s+/);
-      const out = [];
-      let cur = '';
-      for (const w of words) {
-        if (cur && (cur.length + w.length + 1 > 21)) {
-          out.push(cur);
-          cur = w;
-          if (out.length >= 2) break;
-        } else {
-          cur = cur ? `${cur} ${w}` : w;
-        }
-      }
-      if (cur && out.length < 2) out.push(cur);
-      return out.length ? out : [txt.slice(0, 21)];
-    };
-
-    el.innerHTML = `
-      <svg viewBox="0 0 ${totalW} ${h}" style="width:100%; min-width:${Math.min(540, totalW)}px; height:auto; display:block;" role="img" aria-label="Schéma visuel de la leçon">
-        <defs>
-          <marker id="diag-arrow" markerWidth="7" markerHeight="7" refX="6" refY="3.5" orient="auto">
-            <path d="M0,0.5 L6.5,3.5 L0,6.5 z" fill="#4481b5" />
-          </marker>
-        </defs>
-        ${nodes.map((lbl, idx) => {
-          const x = padX + idx * (boxW + gap);
-          const t = tones[idx % tones.length];
-          const lines = wrapLines(stripKeyboardEmojis(lbl));
-          const arrowSvg = idx < nodes.length - 1
-            ? `<line x1="${x + boxW + 2}" y1="${h / 2}" x2="${x + boxW + gap - 4}" y2="${h / 2}" stroke="#4481b5" stroke-width="1.8" marker-end="url(#diag-arrow)" />`
-            : '';
-          return `
-            <g>
-              <rect x="${x}" y="8" width="${boxW}" height="${h - 16}" rx="10" fill="${t.fill}" stroke="${t.stroke}" stroke-opacity="0.5" stroke-width="1.3" />
-              <text x="${x + boxW / 2}" y="${lines.length > 1 ? 31 : 40}" text-anchor="middle" font-size="11.5" font-weight="600" fill="currentColor">
-                ${lines.map((ln, li) => `<tspan x="${x + boxW / 2}" dy="${li === 0 ? 0 : 14}">${escapeHtml(ln)}</tspan>`).join('')}
-              </text>
-            </g>
-            ${arrowSvg}
-          `;
-        }).join('')}
-      </svg>
-    `;
-    return;
-  }
-  el.innerHTML = `<pre style="font-size:12px; color:var(--text-muted); margin:0;">${escapeHtml(cleaned)}</pre>`;
-}
-
-// ================= 4. STUDIO EXERCICES À ÉLÉVATION PROGRESSIVE (PALIER 1 -> 5) & QUIZ =================
-async function renderExercisesAndQuizHub(root) {
-  const d = await ensureActiveCourseLoaded();
-  if (!d) {
-    root.innerHTML = `<div class="page-wrap"><div class="card" style="text-align:center; padding:40px;"><button type="button" class="btn-primary" id="ex-up">${icon('plus', 14)} Importer un PDF</button></div></div>`;
-    root.querySelector('#ex-up')?.addEventListener('click', openUploadModal);
-    return;
-  }
-  const allReady = state.bibliotheque.cours.filter(c => c.statut === 'pret');
-
-  root.innerHTML = `
-    <div class="page-wrap">
-      <div class="card" style="margin-bottom:14px; padding:12px 16px; display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap;">
-        <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
-          ${icon('listChecks', 15)}
-          <select id="exo-course-sel" class="course-select-clean">
-            ${allReady.map(c => `<option value="${c.id}" ${c.id === d.cours.id ? 'selected' : ''}>${cleanText(c.titre)}</option>`).join('')}
-          </select>
-          <select id="exo-notion-sel" class="field" style="padding:5px 10px; border-radius:6px; background:var(--bg-muted); border:1px solid var(--border); font-size:12.5px;">
-            ${d.notions.map((n, i) => `<option value="${n.id}" ${n.id === state.activeNotionId ? 'selected' : ''}>Chapitre ${i + 1} — ${cleanText(n.titre)} (p. ${n.page_debut})</option>`).join('')}
-          </select>
-        </div>
-
-        <div class="toolbar-segments">
-          <button type="button" class="seg-item ${state.exoMode === 'progression' ? 'active' : ''}" data-emode="progression">${icon('activity', 13)} Élévation progressive (Palier ${state.calibration.currentTier} → ${state.calibration.targetTier})</button>
-          <button type="button" class="seg-item ${state.exoMode === 'quiz' ? 'active' : ''}" data-emode="quiz">${icon('checkCircle', 13)} Quiz diagnostique (/20)</button>
-        </div>
-      </div>
-
-      <div id="exo-hub-stage"></div>
-    </div>
-  `;
-
-  root.querySelector('#exo-course-sel')?.addEventListener('change', async e => {
-    state.activeCoursId = Number(e.target.value);
-    state.activeCoursData = null;
-    state.activeNotionId = null;
-    await renderExercisesAndQuizHub(root);
-  });
-
-  root.querySelector('#exo-notion-sel')?.addEventListener('change', e => {
-    state.activeNotionId = Number(e.target.value);
-    renderExoStage(root.querySelector('#exo-hub-stage'), d);
-  });
-
-  root.querySelectorAll('[data-emode]').forEach(btn => {
-    btn.addEventListener('click', () => {
-      state.exoMode = btn.dataset.emode;
-      renderExercisesAndQuizHub(root);
-    });
-  });
-
-  renderExoStage(root.querySelector('#exo-hub-stage'), d);
-}
-
-function renderExoStage(stageEl, d) {
-  if (!stageEl) return;
-  if (state.exoMode === 'quiz') {
-    renderQuizCenter(stageEl, d);
-    return;
-  }
-
-  const activeNotion = d.notions.find(n => n.id === state.activeNotionId) || d.notions[0];
-  const ladderKey = `${d.cours.id}_${activeNotion?.id || 0}_p${state.calibration.currentTier}`;
-  const ladder = state.exerciseLaddersCache[ladderKey] || buildProgressiveExerciseLadder(d, activeNotion, state.calibration);
-
-  stageEl.innerHTML = `
-    <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:12px; flex-wrap:wrap; gap:8px;">
-      <div style="font-size:12.5px; color:var(--text-muted);">
-        Progression guidée Feuerstein & DARPA 4-Sigma : valide chaque échelon pour élever progressivement la complexité jusqu'au Palier 5.
-      </div>
-      <button type="button" class="btn-outline btn-sm" id="btn-gen-custom-ladder">${icon('sparkles', 13)} Générer 3 nouveaux échelons via Gemini</button>
-    </div>
-
-    <div style="display:flex; flex-direction:column; gap:12px;">
-      ${ladder.map(ex => {
-        const key = `${ladderKey}_e${ex.echelon}`;
-        const fb = state.exoFeedback[key];
-        return `
-          <section class="card">
-            <div class="section-label">
-              <span>Échelon ${ex.echelon} / 3 • ${cleanText(ex.type)} (Palier ${ex.palier_cible})</span>
-              <button type="button" class="btn-outline btn-xs" data-exo-pdf="${ex.page_source}">${icon('crosshair', 12)} Page ${ex.page_source}</button>
-            </div>
-            <p style="font-weight:500; font-size:13.5px; margin:0 0 10px;">${cleanText(ex.enonce)}</p>
-            <div style="padding:7px 10px; border-radius:6px; background:var(--bg-muted); font-size:12px; color:var(--text-muted); margin-bottom:10px;">
-              <strong>Médiation cognitive :</strong> ${cleanText(ex.indice_mediation)}
-            </div>
-            <textarea class="exo-ans-input" data-exo-key="${key}" rows="3" placeholder="Rédige ton raisonnement étape par étape…" style="width:100%; padding:8px 10px; border-radius:6px; background:var(--bg-input); border:1px solid var(--border-strong); margin-bottom:8px;">${escapeHtml(state.exoDrafts[key] || '')}</textarea>
-            <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
-              <button type="button" class="btn-primary btn-sm" data-eval-echelon="${ex.echelon}" data-exo-key="${key}">${icon('checkCircle', 13)} Évaluer mon raisonnement</button>
-              <button type="button" class="btn-outline btn-sm" data-show-sol="${key}">Voir le corrigé structuré</button>
-            </div>
-            ${fb ? `
-              <div style="margin-top:10px; padding:10px 12px; border-radius:6px; background:${fb.ok ? 'var(--green-soft)' : 'var(--bg-muted)'}; border:1px solid var(--border); font-size:12.5px; white-space:pre-wrap;">${cleanText(fb.text)}</div>
-            ` : ''}
-          </section>
-        `;
-      }).join('')}
-    </div>
-  `;
-
-  stageEl.querySelectorAll('[data-exo-pdf]').forEach(b => {
-    b.addEventListener('click', () => aller_a({ page: Number(b.dataset.exoPdf), notionId: activeNotion?.id, force: true }));
-  });
-
-  stageEl.querySelectorAll('.exo-ans-input').forEach(ta => {
-    ta.addEventListener('input', () => { state.exoDrafts[ta.dataset.exoKey] = ta.value; });
-  });
-
-  stageEl.querySelectorAll('[data-show-sol]').forEach((btn, idx) => {
-    btn.addEventListener('click', () => {
-      const k = btn.dataset.showSol;
-      const ex = ladder[idx];
-      state.exoFeedback[k] = { ok: false, text: `Corrigé méthodique :\n${ex.solution_detaillee}` };
-      renderExoStage(stageEl, d);
-    });
-  });
-
-  stageEl.querySelectorAll('[data-eval-echelon]').forEach((btn, idx) => {
-    btn.addEventListener('click', async () => {
-      const k = btn.dataset.exoKey;
-      const ex = ladder[idx];
-      const draft = (state.exoDrafts[k] || '').trim();
-      if (draft.length < 8) {
-        showToast('Écris au moins quelques mots de raisonnement avant de valider.');
-        return;
-      }
-      btn.disabled = true;
-      btn.textContent = 'Diagnostic…';
-      try {
-        const gem = await callGeminiFromBrowser({
-          systemInstruction: `Évalue la démarche de l'apprenant avec bienveillance et exigence (protocole DARPA 4-Sigma & Feuerstein), sans aucun emoji.\n${buildCognitiveAdaptationDirective(state.calibration)}\n${buildLanguageDirective(state.lang)}`,
-          userPrompt: `Énoncé : ${ex.enonce}\nCritère : ${ex.critere_reussite}\nRéponse de l'apprenant : ${draft}`,
-          jsonSchema: {
-            type: 'OBJECT',
-            properties: {
-              valide: { type: 'BOOLEAN' },
-              diagnostic: { type: 'STRING' },
-              prochaine_etape: { type: 'STRING' }
-            },
-            required: ['valide', 'diagnostic', 'prochaine_etape']
-          }
-        });
-        state.exoFeedback[k] = {
-          ok: gem.data.valide,
-          text: `${gem.data.diagnostic}\nConseil d'élévation : ${gem.data.prochaine_etape}`
-        };
-      } catch {
-        state.exoFeedback[k] = {
-          ok: true,
-          text: `Démarche analysée selon le critère : ${ex.critere_reussite}\nCorrigé de référence :\n${ex.solution_detaillee}`
-        };
-      }
-
-      if (ex.echelon === 3 && state.calibration.currentTier < state.calibration.targetTier) {
-        state.calibration.currentTier = Math.min(5, state.calibration.currentTier + 1);
-        state.calibration.completedSteps += 1;
-        saveLearnerCalibration(state.calibration);
-        syncTopbarCalibrationBadge();
-        showToast(`Progression cognitive : passage au Palier ${state.calibration.currentTier} débloqué.`);
-      }
-      sensory.playEarcon('success');
-      renderExoStage(stageEl, d);
-    });
-  });
-
-  stageEl.querySelector('#btn-gen-custom-ladder')?.addEventListener('click', async e => {
-    const btn = e.currentTarget;
-    btn.disabled = true;
-    btn.textContent = 'Création…';
-    try {
-      const startP = activeNotion?.page_debut || 1;
-      const slice = d.cours.pages.filter(p => p.page >= startP && p.page <= startP + 3).map(p => p.text).join('\n').slice(0, 14000);
-      const gem = await callGeminiFromBrowser({
-        systemInstruction: `Crée exactement 3 exercices progressifs (Échelon 1 accessible à tout QI de départ, Échelon 2 intermédiaire à estompage, Échelon 3 haute abstraction) ancrés sur cet extrait, sans aucun emoji.\n${buildCognitiveAdaptationDirective(state.calibration)}\n${buildLanguageDirective(state.lang)}`,
-        userPrompt: `Chapitre : ${activeNotion?.titre || d.cours.titre} (Page ${startP})\nContenu :\n${slice}`,
-        jsonSchema: {
-          type: 'OBJECT',
-          properties: {
-            exercices: {
-              type: 'ARRAY',
-              items: {
-                type: 'OBJECT',
-                properties: {
-                  echelon: { type: 'INTEGER' },
-                  palier_cible: { type: 'INTEGER' },
-                  type: { type: 'STRING' },
-                  enonce: { type: 'STRING' },
-                  indice_mediation: { type: 'STRING' },
-                  critere_reussite: { type: 'STRING' },
-                  solution_detaillee: { type: 'STRING' }
-                },
-                required: ['echelon', 'palier_cible', 'type', 'enonce', 'indice_mediation', 'critere_reussite', 'solution_detaillee']
-              }
-            }
-          },
-          required: ['exercices']
-        }
-      });
-      if (gem.data.exercices?.length) {
-        state.exerciseLaddersCache[ladderKey] = gem.data.exercices.map(x => ({ ...x, page_source: startP }));
-        renderExoStage(stageEl, d);
-        showToast('Nouvelle échelle progressive générée.');
-      }
-    } catch {
-      showToast('Échelle calibrée sur le chapitre actif.');
-    } finally {
-      btn.disabled = false;
-      btn.innerHTML = `${icon('sparkles', 13)} Générer 3 nouveaux échelons via Gemini`;
-    }
-  });
 }
 
 // ---------- INTERACTION TUTEUR STREAMING SSE + SYNCHRONISATION DIRECTE SUR LE PDF ----------
@@ -1724,147 +1103,6 @@ function scrollChatBottom() {
   if (b) b.scrollTop = b.scrollHeight;
 }
 
-// ---------- CARTES MÉMOIRE FSRS (DSR) & QUIZ ----------
-async function renderFlashcardsCenter(box, d) {
-  if (!state.flashcards.length || state.flashcards[0]?.cours_id !== d.cours.id) {
-    const res = await api(`/api/cours/${d.cours.id}/cartes`);
-    state.flashcards = res.cartes_seance || [];
-    state.fcIndex = 0;
-    state.fcFlipped = false;
-  }
-  const card = state.flashcards[state.fcIndex];
-  const fsrs = card ? computeFsrsMetrics(card) : null;
-
-  box.innerHTML = `
-    <div style="max-width:640px; margin:0 auto;">
-      <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:12px; flex-wrap:wrap; gap:8px;">
-        <div style="display:flex; gap:6px; align-items:center;">
-          <span style="font-weight:600; font-size:13px;">Carte ${state.flashcards.length ? state.fcIndex + 1 : 0} / ${state.flashcards.length}</span>
-          ${fsrs ? `<span class="subtle-badge">FSRS • D:${fsrs.difficulty} • S:${fsrs.stability}j • R:${fsrs.retrievability}%</span>` : ''}
-        </div>
-        <button type="button" class="btn-outline btn-sm" id="fc-gen-ai">${icon('plus', 13)} Générer 10 cartes</button>
-      </div>
-      ${!card
-        ? `<div class="card"><div style="color:var(--text-muted);">Aucune carte en attente pour cette séance.</div></div>`
-        : `
-          <div class="flashcard-box" id="fc-card-click">
-            <span class="subtle-badge blue" style="margin-bottom:12px;">${state.fcFlipped ? 'Réponse' : 'Rappel actif'} • Page ${card.page_source || 1}</span>
-            <div style="font-size:16px; font-weight:${state.fcFlipped ? '400' : '600'}; line-height:1.6;">
-              ${cleanText(state.fcFlipped ? card.verso : card.recto)}
-            </div>
-          </div>
-          ${state.fcFlipped
-            ? `<div class="rating-grid">
-                <button type="button" class="btn-danger" data-rate="a_revoir">Oublié (10m)</button>
-                <button type="button" class="btn-outline" data-rate="difficile">Difficile (1j)</button>
-                <button type="button" class="btn-outline" data-rate="bien">Consolidé (3j+)</button>
-                <button type="button" class="btn-primary" data-rate="facile">Stable (7j+)</button>
-              </div>`
-            : `<div style="text-align:center; margin-top:12px;"><button type="button" class="btn-primary" id="fc-flip-btn">Vérifier la réponse</button></div>`
-          }
-        `
-      }
-    </div>
-  `;
-
-  box.querySelector('#fc-card-click')?.addEventListener('click', () => { state.fcFlipped = !state.fcFlipped; renderFlashcardsCenter(box, d); });
-  box.querySelector('#fc-flip-btn')?.addEventListener('click', () => { state.fcFlipped = true; renderFlashcardsCenter(box, d); });
-  renderMathInElementSafe(box);
-  box.querySelector('#fc-gen-ai')?.addEventListener('click', async e => {
-    e.currentTarget.disabled = true;
-    await api(`/api/cours/${d.cours.id}/cartes`, { method: 'POST', body: JSON.stringify({ notion_id: state.activeNotionId }) });
-    const res = await api(`/api/cours/${d.cours.id}/cartes`);
-    state.flashcards = res.cartes_seance || [];
-    state.fcIndex = 0;
-    state.fcFlipped = false;
-    renderFlashcardsCenter(box, d);
-    showToast('Nouvelles cartes FSRS créées.');
-  });
-  box.querySelectorAll('[data-rate]').forEach(btn => {
-    btn.addEventListener('click', async () => {
-      await api('/api/cartes/revision', { method: 'POST', body: JSON.stringify({ carte_id: card.id, choix: btn.dataset.rate, duree_minutes: 1 }) });
-      if (btn.dataset.rate === 'a_revoir') state.flashcards.push(card);
-      state.fcIndex = (state.fcIndex + 1) % Math.max(1, state.flashcards.length);
-      state.fcFlipped = false;
-      sensory.playEarcon('success');
-      renderFlashcardsCenter(box, d);
-    });
-  });
-}
-
-function renderQuizCenter(box, d) {
-  const qz = state.currentQuiz;
-  const sub = state.quizSubmitted;
-
-  box.innerHTML = `
-    <div style="display:flex; gap:8px; flex-wrap:wrap; margin-bottom:14px;">
-      <select id="qz-scope" class="field" style="padding:6px 10px; border-radius:6px; background:var(--bg-input); border:1px solid var(--border-strong);">
-        <option value="">Document entier</option>
-        ${d.notions.map(n => `<option value="${n.id}" ${n.id === state.activeNotionId ? 'selected' : ''}>${cleanText(n.titre)}</option>`).join('')}
-      </select>
-      <select id="qz-nb" class="field" style="padding:6px 10px; border-radius:6px; background:var(--bg-input); border:1px solid var(--border-strong);">
-        <option value="5">5 questions</option>
-        <option value="10">10 questions</option>
-      </select>
-      <button type="button" class="btn-primary btn-sm" id="qz-start-btn">${icon('play', 13)} Démarrer le quiz</button>
-    </div>
-    ${!qz
-      ? `<div class="card"><div style="color:var(--text-muted); font-size:13px;">L'évaluation par rappel actif (Roediger & Karpicke) mesure ta compréhension réelle et met à jour ta maîtrise chapitre par chapitre.</div></div>`
-      : `
-        ${sub ? `<div class="card" style="margin-bottom:12px;"><div style="font-weight:600; font-size:15px;">Score : ${sub.tentative.score_sur_20} / 20</div><div style="color:var(--text-muted); font-size:12.5px; margin-top:4px;">${cleanText(sub.recommandations.join(' • ') || 'Évaluation enregistrée.')}</div></div>` : ''}
-        ${qz.questions.map((q, i) => {
-          const chosen = state.quizAnswers[q.id];
-          const reveal = Boolean(sub) || Boolean(chosen);
-          return `
-            <div class="card" style="margin-bottom:10px;">
-              <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px;">
-                <span class="subtle-badge">Question ${i + 1} • Page ${q.page_source}</span>
-                <button type="button" class="btn-outline btn-xs" data-qz-jump="${q.page_source}">${icon('crosshair', 12)} Voir dans le PDF</button>
-              </div>
-              <p style="font-weight:500; margin:0 0 10px;">${cleanText(q.enonce)}</p>
-              ${q.choix.map(ch => {
-                let cls = chosen === ch ? 'selected' : '';
-                if (reveal) {
-                  if (ch === q.bonne_reponse) cls = 'correct';
-                  else if (chosen === ch) cls = 'wrong';
-                }
-                return `<button type="button" class="quiz-choice ${cls}" data-qid="${q.id}" data-ch="${escapeHtml(ch)}" ${sub ? 'disabled' : ''}>${cleanText(ch)}</button>`;
-              }).join('')}
-              ${reveal ? `<div style="font-size:12px; color:var(--text-muted); margin-top:6px;">${cleanText(q.explication)}</div>` : ''}
-            </div>
-          `;
-        }).join('')}
-        ${!sub ? `<button type="button" class="btn-primary" id="qz-finish-btn">Valider mes réponses</button>` : ''}
-      `
-    }
-  `;
-
-  box.querySelector('#qz-start-btn')?.addEventListener('click', async e => {
-    e.currentTarget.disabled = true;
-    const notion_id = box.querySelector('#qz-scope').value || null;
-    const nb_questions = Number(box.querySelector('#qz-nb').value);
-    const res = await api('/api/quiz/generer', { method: 'POST', body: JSON.stringify({ cours_id: d.cours.id, notion_id, nb_questions, mode: 'entrainement', langue: state.lang }) });
-    state.currentQuiz = res.quiz;
-    state.quizAnswers = {};
-    state.quizSubmitted = null;
-    state.quizStartMs = Date.now();
-    renderQuizCenter(box, d);
-  });
-  box.querySelectorAll('.quiz-choice').forEach(b => b.addEventListener('click', () => {
-    state.quizAnswers[b.dataset.qid] = b.dataset.ch;
-    renderQuizCenter(box, d);
-  }));
-  box.querySelectorAll('[data-qz-jump]').forEach(b => b.addEventListener('click', () => aller_a({ page: Number(b.dataset.qzJump), force: true })));
-  box.querySelector('#qz-finish-btn')?.addEventListener('click', async () => {
-    const duree_s = Math.round((Date.now() - state.quizStartMs) / 1000);
-    state.quizSubmitted = await api('/api/quiz/soumettre', { method: 'POST', body: JSON.stringify({ quiz_id: state.currentQuiz.id, reponses: state.quizAnswers, duree_s }) });
-    sensory.playEarcon('success');
-    await refreshCoreData();
-    renderQuizCenter(box, d);
-  });
-  renderMathInElementSafe(box);
-}
-
 function bindStudyEvents(root) {
   const reader = root.querySelector('#reader-scroll-container');
   reader?.addEventListener('wheel', () => { state.lastUserScrollAt = Date.now(); }, { passive: true });
@@ -1915,6 +1153,48 @@ function bindStudyEvents(root) {
     localStorage.setItem('ap_pdf_night', state.pdfNightFilter ? '1' : '0');
     reader?.classList.toggle('pdf-night-pages', state.pdfNightFilter);
     e.currentTarget.innerHTML = `${icon('sunMoon', 12)} <span>${state.pdfNightFilter ? 'PDF Clair' : 'PDF Nuit'}</span>`;
+  });
+
+  root.querySelector('#pdf-search-form')?.addEventListener('submit', async e => {
+    e.preventDefault();
+    const q = root.querySelector('#pdf-search-input')?.value?.trim();
+    if (!q || !state.activeCoursData) return;
+    try {
+      const res = await api(`/api/cours/${state.activeCoursData.cours.id}/rechercher?q=${encodeURIComponent(q)}`);
+      if (!res.results?.length) {
+        showToast(`Aucun passage trouvé pour « ${q} ».`);
+        return;
+      }
+      const best = res.results[0];
+      showToast(`${res.results.length} résultat(s) • Page ${best.page}`);
+      await aller_a({ page: best.page, extrait: best.extrait, force: true });
+    } catch (err) {
+      showToast(err.message);
+    }
+  });
+
+  root.querySelector('#btn-pdf-ocr-page')?.addEventListener('click', async e => {
+    const btn = e.currentTarget;
+    if (!state.activeCoursData) return;
+    const p = pdfViewer.currentPage || 1;
+    btn.disabled = true;
+    try {
+      const b64 = await pdfViewer.capturePageImageBase64?.(p);
+      if (!b64) {
+        await askNeuroCognitiveTutor(`Explique en détail la page ${p} du document.`, false);
+        return;
+      }
+      showToast(`Analyse Vision OCR de la page ${p}…`);
+      const ocrRes = await api(`/api/cours/${state.activeCoursData.cours.id}/ocr-page`, {
+        method: 'POST',
+        body: JSON.stringify({ page: p, image_base64: b64, langue: state.lang })
+      });
+      await askNeuroCognitiveTutor(`Voici la lecture Vision de la page ${p} : explique clairement le schéma ou les équations clés.\n${String(ocrRes.texte_vision || '').slice(0, 600)}`, false);
+    } catch (err) {
+      showToast(err.message);
+    } finally {
+      btn.disabled = false;
+    }
   });
 
   root.querySelectorAll('[data-prism]').forEach(btn => {
@@ -2098,6 +1378,23 @@ document.getElementById('selection-toolbar')?.addEventListener('click', async e 
   } else if (act === 'feynman') {
     state.activePrism = 'feynman_enfant';
     await askNeuroCognitiveTutor(`Explique ce passage simplement sans jargon : « ${currentSelectionText} »`, false);
+  } else if (act === 'note') {
+    if (state.activeCoursData) {
+      const nRes = await api('/api/notes', {
+        method: 'POST',
+        body: JSON.stringify({
+          cours_id: state.activeCoursData.cours.id,
+          notion_id: state.activeNotionId || null,
+          titre: `Extrait p.${pdfViewer.currentPage || 1} — ${currentSelectionText.slice(0, 42)}`,
+          contenu: `${currentSelectionText}\n\n[Repère : Page ${pdfViewer.currentPage || 1}]`
+        })
+      });
+      if (nRes.note) {
+        state.activeCoursData.notes_perso = [nRes.note, ...(state.activeCoursData.notes_perso || [])];
+      }
+      sensory.playEarcon('success');
+      showToast('Extrait enregistré dans Fiches & Dossiers -> Mes notes.');
+    }
   } else if (act === 'fiche') {
     state.readerTab = 'visuel';
     renderStudyWorkspace();
@@ -2129,10 +1426,12 @@ function renderCompositionStudio(root) {
   clearInterval(state.compInterval);
   const { epreuves, compositions } = state.compositionsData;
   const active = state.activeComp;
-  const lastGraded = compositions.find(c => c.statut === 'corrigee');
+  const gradedList = compositions.filter(c => c.statut === 'corrigee');
+  const shownGraded = (state.selectedGradedId && gradedList.find(c => c.id === state.selectedGradedId)) || gradedList[0] || null;
 
   if (active && (active.statut === 'en_cours' || active.statut === 'a_rendre')) {
-    const draftVal = state.examDrafts[active.id] ?? active.copie_texte ?? '';
+    const savedLocal = localStorage.getItem(`wise_exam_draft_${active.id}`);
+    const draftVal = state.examDrafts[active.id] ?? (savedLocal !== null ? savedLocal : (active.copie_texte ?? ''));
     const countWords = txt => (txt.trim() ? txt.trim().split(/\s+/).length : 0);
 
     root.innerHTML = `
@@ -2165,16 +1464,16 @@ function renderCompositionStudio(root) {
           <div class="card">
             <div class="section-label">
               <span>Rédaction & remise de la copie</span>
-              <span class="subtle-badge">Barème strict sur 20</span>
+              <span id="exam-draft-saved-lbl" class="subtle-badge">Brouillon auto-sauvé</span>
             </div>
             <textarea id="exam-live-answer" class="exam-answer-pad" rows="13" placeholder="Rédige clairement tes réponses exercice par exercice (données, formule, raisonnement, unités) ou joins une photo de ta feuille manuscrite…">${escapeHtml(draftVal)}</textarea>
 
             <div style="display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap;">
               <label class="btn-outline btn-sm" style="cursor:pointer;">
-                ${icon('camera', 14)} Joindre un scan / photo
+                ${icon('camera', 14)} Joindre un scan / photo manuscrite (OCR Vision)
                 <input type="file" id="input-copy-photo" accept="image/*" capture="environment" style="display:none;" />
               </label>
-              <span id="copy-photo-status" style="font-size:12px; color:var(--green);">${state.stagedCopyImage ? 'Image jointe' : ''}</span>
+              <span id="copy-photo-status" style="font-size:12px; color:var(--green);">${state.stagedCopyImage ? 'Image jointe (analyse Vision prête)' : ''}</span>
             </div>
           </div>
         </div>
@@ -2185,9 +1484,18 @@ function renderCompositionStudio(root) {
 
     const answerTa = root.querySelector('#exam-live-answer');
     const wcBadge = root.querySelector('#exam-word-count');
+    let draftTimer = null;
     answerTa?.addEventListener('input', () => {
       state.examDrafts[active.id] = answerTa.value;
+      try { localStorage.setItem(`wise_exam_draft_${active.id}`, answerTa.value); } catch {}
       if (wcBadge) wcBadge.textContent = `${countWords(answerTa.value)} mot(s)`;
+      clearTimeout(draftTimer);
+      draftTimer = setTimeout(() => {
+        api(`/api/compositions/${active.id}/brouillon`, {
+          method: 'POST',
+          body: JSON.stringify({ copie_texte: answerTa.value })
+        }).catch(() => {});
+      }, 900);
     });
 
     const tick = () => {
@@ -2217,7 +1525,7 @@ function renderCompositionStudio(root) {
       const reader = new FileReader();
       reader.onload = () => {
         state.stagedCopyImage = reader.result;
-        document.getElementById('copy-photo-status').textContent = `Joint : ${f.name}`;
+        document.getElementById('copy-photo-status').textContent = `Joint : ${f.name} (sera lu par Gemini Vision)`;
       };
       reader.readAsDataURL(f);
     });
@@ -2230,41 +1538,48 @@ function renderCompositionStudio(root) {
         return;
       }
       btn.disabled = true;
-      btn.textContent = 'Correction stricte…';
+      btn.textContent = state.stagedCopyImage ? 'Lecture Vision & Correction…' : 'Correction stricte…';
 
       let correction_navigateur = null;
-      try {
-        const gem = await callGeminiFromBrowser({
-          systemInstruction: `Évalue STRICTEMENT et honnêtement cette copie sur 20 selon 3 critères (Pertinence /8, Exactitude scientifique /8, Clarté & Unités /4). Si la copie contient du charabia clavier ou est hors-sujet, mets 0/20 avec explication claire. Zéro emoji.\n${buildLanguageDirective(state.lang)}`,
-          userPrompt: `SUJET :\n${active.enonce}\n\nCOPIE :\n${copie_texte || '[Copie manuscrite jointe]'}`,
-          jsonSchema: {
-            type: 'OBJECT',
-            properties: {
-              note_sur_20: { type: 'NUMBER' },
-              bareme: { type: 'ARRAY', items: { type: 'STRING' } },
-              points_forts: { type: 'ARRAY', items: { type: 'STRING' } },
-              erreurs_types: { type: 'ARRAY', items: { type: 'STRING' } },
-              conseils: { type: 'ARRAY', items: { type: 'STRING' } }
-            },
-            required: ['note_sur_20', 'bareme', 'points_forts', 'erreurs_types', 'conseils']
-          }
-        });
-        correction_navigateur = gem.data;
-      } catch {}
+      if (copie_texte.length >= 20 || state.stagedCopyImage) {
+        try {
+          const gem = await callGeminiFromBrowser({
+            systemInstruction: `Évalue STRICTEMENT et honnêtement cette copie sur 20 selon 3 critères (Pertinence /8, Exactitude scientifique /8, Clarté & Unités /4). ${state.stagedCopyImage ? 'Lis d’abord la copie manuscrite sur la photo jointe.' : ''} Si la copie est du charabia clavier ou hors-sujet, mets 0/20. Zéro emoji.\n${buildLanguageDirective(state.lang)}`,
+            userPrompt: `SUJET :\n${active.enonce}\n\nCOPIE ÉCRITE :\n${copie_texte || '[Voir photo manuscrite jointe]'}`,
+            imageBase64: state.stagedCopyImage || null,
+            jsonSchema: {
+              type: 'OBJECT',
+              properties: {
+                note_sur_20: { type: 'NUMBER' },
+                transcription_extrait: { type: 'STRING' },
+                bareme: { type: 'ARRAY', items: { type: 'STRING' } },
+                points_forts: { type: 'ARRAY', items: { type: 'STRING' } },
+                erreurs_types: { type: 'ARRAY', items: { type: 'STRING' } },
+                conseils: { type: 'ARRAY', items: { type: 'STRING' } }
+              },
+              required: ['note_sur_20', 'bareme', 'points_forts', 'erreurs_types', 'conseils']
+            }
+          });
+          correction_navigateur = gem.data;
+        } catch {}
+      }
 
-      await api(`/api/compositions/${active.id}/rendre`, {
+      const graded = await api(`/api/compositions/${active.id}/rendre`, {
         method: 'POST',
         body: JSON.stringify({
-          copie_texte: copie_texte || 'Copie manuscrite remise pour correction.',
+          copie_texte: copie_texte || '',
           copie_image_dataurl: state.stagedCopyImage,
           correction_navigateur,
           langue: state.lang
         })
       });
       delete state.examDrafts[active.id];
+      localStorage.removeItem(`wise_exam_draft_${active.id}`);
       state.activeComp = null;
       state.stagedCopyImage = null;
+      state.selectedGradedId = graded.composition?.id || null;
       sensory.playEarcon('success');
+      await refreshCoreData();
       await loadAndRenderComposition(root);
     });
     return;
@@ -2334,9 +1649,26 @@ function renderCompositionStudio(root) {
         </section>
       ` : ''}
 
-      ${lastGraded ? renderGradedSplitView(lastGraded) : ''}
+      ${gradedList.length > 1 ? `
+        <div class="toolbar-segments" style="margin-bottom:12px; flex-wrap:wrap;">
+          ${gradedList.slice(0, 6).map(g => `
+            <button type="button" class="seg-item ${shownGraded?.id === g.id ? 'active' : ''}" data-pick-graded="${g.id}">
+              ${cleanText(String(g.titre_epreuve || 'Copie').slice(0, 26))} • ${Number(g.correction?.note_sur_20 ?? 0)}/20
+            </button>
+          `).join('')}
+        </div>
+      ` : ''}
+
+      ${shownGraded ? renderGradedSplitView(shownGraded) : ''}
     </div>
   `;
+
+  root.querySelectorAll('[data-pick-graded]').forEach(b => {
+    b.addEventListener('click', () => {
+      state.selectedGradedId = Number(b.dataset.pickGraded);
+      renderCompositionStudio(root);
+    });
+  });
 
   const protoSel = root.querySelector('#sel-apc-proto');
   const protoPreviewBox = root.querySelector('#apc-proto-preview');
@@ -2414,9 +1746,10 @@ function renderCompositionStudio(root) {
   });
 
   root.querySelector('#btn-debrief-tutor')?.addEventListener('click', () => {
+    if (!shownGraded) return;
     state.view = 'etude';
     renderApp().then(() => {
-      askNeuroCognitiveTutor(`Analysons ma dernière copie (${lastGraded.correction?.note_sur_20}/20) sur « ${lastGraded.titre_epreuve} » étape par étape.`, false);
+      askNeuroCognitiveTutor(`Analysons ma copie (${shownGraded.correction?.note_sur_20}/20) sur « ${shownGraded.titre_epreuve} » étape par étape.`, false);
     });
   });
 }
@@ -2467,6 +1800,7 @@ function renderGradedSplitView(comp) {
       <section class="card">
         <div class="section-label"><span>Copie remise</span></div>
         ${comp.copie_image_dataurl ? `<img src="${comp.copie_image_dataurl}" alt="Copie" style="width:100%; border-radius:8px; margin-bottom:10px;" />` : ''}
+        ${c.transcription_extrait ? `<div style="font-size:12px; padding:8px 10px; border-radius:6px; background:var(--bg-muted); margin-bottom:10px;"><strong>Lecture Vision :</strong> ${cleanText(c.transcription_extrait)}</div>` : ''}
         <div class="copy-sheet">
           <div style="white-space:pre-wrap;">${cleanText(comp.copie_texte)}</div>
         </div>
@@ -2475,8 +1809,8 @@ function renderGradedSplitView(comp) {
   `;
 }
 
-// ================= 6. PLANNING HEBDOMADAIRE 100% CRÉÉ ET PERSONNALISABLE PAR L'APPRENANT =================
-function renderEditablePlanning(root) {
+// ================= 6. PLANNING HEBDOMADAIRE PERSISTANT, EXAMENS & AUTO-PLANIFICATEUR FSRS-6 =================
+async function renderEditablePlanning(root) {
   const days = ['Lun', 'Mar', 'Mer', 'Jeu', 'Ven', 'Sam', 'Dim'];
   const allTimes = [...new Set([...state.scheduleHours, ...state.schedule.map(s => s.time)])].sort();
   const subjects = state.bibliotheque.dossiers.length
@@ -2492,46 +1826,98 @@ function renderEditablePlanning(root) {
     'Composition'
   ];
 
+  const syncScheduleRemote = async () => {
+    saveCustomSchedule(state.schedule);
+    await api('/api/planning', {
+      method: 'POST',
+      body: JSON.stringify({ slots: state.schedule })
+    }).catch(() => {});
+  };
+
+  const todayMs = Date.now();
+  const exams = state.planningExams || [];
+
   root.innerHTML = `
     <div class="page-wrap">
-      <!-- Barre de création directe par l'apprenant -->
-      <section class="card" style="margin-bottom:16px;">
-        <div class="section-label">
-          <span>${icon('calendar', 13)} Construire mon planning de la semaine</span>
-          <button type="button" class="btn-outline btn-xs" id="plan-clear-all">Vider la grille</button>
-        </div>
-        <form id="form-add-slot" style="display:flex; gap:8px; align-items:flex-end; flex-wrap:wrap;">
-          <label class="field" style="min-width:105px;">
-            <span>Jour</span>
-            <select id="plan-day">
-              ${days.map(d => `<option value="${d}">${d}</option>`).join('')}
-            </select>
-          </label>
-          <label class="field" style="min-width:105px;">
-            <span>Horaire</span>
-            <input id="plan-time" type="time" value="16:00" required />
-          </label>
-          <label class="field" style="flex:1; min-width:150px;">
-            <span>Matière ou objectif</span>
-            <input id="plan-subj" type="text" list="plan-subj-list" value="${cleanText(subjects[0] || 'Physique')}" placeholder="Ex : Physique Chapitre 3" required />
-            <datalist id="plan-subj-list">
-              ${subjects.map(s => `<option value="${cleanText(s)}"></option>`).join('')}
-            </datalist>
-          </label>
-          <label class="field" style="flex:1; min-width:165px;">
-            <span>Mécanisme cognitif</span>
-            <select id="plan-mech">
-              ${mechanisms.map(m => `<option value="${m}">${m}</option>`).join('')}
-            </select>
-          </label>
-          <button type="submit" class="btn-primary">${icon('plus', 13)} Ajouter au planning</button>
-        </form>
-      </section>
+      <div class="bento-grid-2" style="margin-bottom:16px;">
+        <section class="card">
+          <div class="section-label">
+            <span>${icon('calendar', 13)} Construire mon planning de la semaine</span>
+            <div style="display:flex; gap:6px;">
+              <button type="button" class="btn-accent btn-xs" id="btn-auto-fsrs-plan">${icon('sparkles', 12)} Auto-planifier FSRS</button>
+              <button type="button" class="btn-outline btn-xs" id="plan-clear-all">Vider</button>
+            </div>
+          </div>
+          <form id="form-add-slot" style="display:flex; gap:8px; align-items:flex-end; flex-wrap:wrap;">
+            <label class="field" style="min-width:95px;">
+              <span>Jour</span>
+              <select id="plan-day">
+                ${days.map(d => `<option value="${d}">${d}</option>`).join('')}
+              </select>
+            </label>
+            <label class="field" style="min-width:95px;">
+              <span>Horaire</span>
+              <input id="plan-time" type="time" value="16:00" required />
+            </label>
+            <label class="field" style="flex:1; min-width:130px;">
+              <span>Matière ou objectif</span>
+              <input id="plan-subj" type="text" list="plan-subj-list" value="${cleanText(subjects[0] || 'Physique')}" placeholder="Ex : Physique Chapitre 3" required />
+              <datalist id="plan-subj-list">
+                ${subjects.map(s => `<option value="${cleanText(s)}"></option>`).join('')}
+              </datalist>
+            </label>
+            <label class="field" style="flex:1; min-width:145px;">
+              <span>Mécanisme cognitif</span>
+              <select id="plan-mech">
+                ${mechanisms.map(m => `<option value="${m}">${m}</option>`).join('')}
+              </select>
+            </label>
+            <button type="submit" class="btn-primary btn-sm">${icon('plus', 13)} Ajouter</button>
+          </form>
+        </section>
 
-      <!-- Grille interactive 7 jours : cliquer sur + pour ajouter, cliquer sur un créneau pour lancer / valider / supprimer -->
+        <section class="card">
+          <div class="section-label">
+            <span>${icon('clock', 13)} Échéances d'examens & Compte à rebours (${exams.length})</span>
+          </div>
+          <form id="form-add-exam" style="display:flex; gap:8px; align-items:flex-end; flex-wrap:wrap;">
+            <label class="field" style="flex:1; min-width:120px;">
+              <span>Matière</span>
+              <input id="ex-matiere-inp" type="text" value="${cleanText(subjects[0] || 'Physique')}" required />
+            </label>
+            <label class="field" style="min-width:135px;">
+              <span>Date examen</span>
+              <input id="ex-date-inp" type="date" required />
+            </label>
+            <button type="submit" class="btn-outline btn-sm">${icon('plus', 12)} Échéance</button>
+          </form>
+          <div>
+            ${exams.length === 0
+              ? `<div style="font-size:12px; color:var(--text-muted); margin-top:10px;">Aucune échéance configurée — ajoute une date pour prioriser tes créneaux.</div>`
+              : exams.map(ex => {
+                  const diffDays = Math.ceil((new Date(`${ex.date_examen}T12:00:00Z`).getTime() - todayMs) / 86400000);
+                  const badgeTxt = diffDays > 0 ? `J-${diffDays}` : diffDays === 0 ? "Aujourd'hui" : 'Passé';
+                  return `
+                    <div class="exam-countdown-row">
+                      <div>
+                        <strong>${cleanText(ex.matiere)}</strong>
+                        <span style="font-size:11.5px; color:var(--text-muted); margin-left:6px;">${escapeHtml(ex.date_examen)}</span>
+                      </div>
+                      <div style="display:flex; gap:6px; align-items:center;">
+                        <span class="subtle-badge ${diffDays <= 7 && diffDays >= 0 ? 'amber' : 'blue'}">${badgeTxt}</span>
+                        <button type="button" class="icon-btn-sm" data-del-exam="${ex.id}" title="Supprimer">${icon('x', 11)}</button>
+                      </div>
+                    </div>
+                  `;
+                }).join('')
+            }
+          </div>
+        </section>
+      </div>
+
       <section class="card">
         <div class="section-label">
-          <span>Grille interactive (clique sur une case vide pour ajouter ou sur une séance pour l'ouvrir)</span>
+          <span>Grille interactive (clique sur + pour ajouter ou sur une séance pour l'ouvrir)</span>
           <span class="subtle-badge">${state.schedule.filter(s => s.done).length} / ${state.schedule.length} effectuées</span>
         </div>
 
@@ -2573,7 +1959,37 @@ function renderEditablePlanning(root) {
     </div>
   `;
 
-  root.querySelector('#form-add-slot')?.addEventListener('submit', e => {
+  root.querySelector('#btn-auto-fsrs-plan')?.addEventListener('click', async () => {
+    const res = await api('/api/planning/auto-fsrs', { method: 'POST', body: JSON.stringify({ budget_minutes: 90 }) });
+    state.schedule = res.slots || [];
+    saveCustomSchedule(state.schedule);
+    sensory.playEarcon('success');
+    showToast('Planning généré selon vos cartes FSRS dues, erreurs actives et examens.');
+    await renderEditablePlanning(root);
+  });
+
+  root.querySelector('#form-add-exam')?.addEventListener('submit', async e => {
+    e.preventDefault();
+    const matiere = root.querySelector('#ex-matiere-inp').value.trim();
+    const date_examen = root.querySelector('#ex-date-inp').value;
+    if (!matiere || !date_examen) return;
+    const res = await api('/api/examens', { method: 'POST', body: JSON.stringify({ matiere, date_examen }) });
+    if (res.examen) state.planningExams = [...(state.planningExams || []), res.examen];
+    sensory.playEarcon('success');
+    showToast(`Examen ajouté : ${matiere} (${date_examen}).`);
+    await renderEditablePlanning(root);
+  });
+
+  root.querySelectorAll('[data-del-exam]').forEach(btn => {
+    btn.addEventListener('click', async () => {
+      const id = Number(btn.dataset.delExam);
+      await api(`/api/examens/${id}`, { method: 'DELETE' });
+      state.planningExams = (state.planningExams || []).filter(x => x.id !== id);
+      await renderEditablePlanning(root);
+    });
+  });
+
+  root.querySelector('#form-add-slot')?.addEventListener('submit', async e => {
     e.preventDefault();
     const day = root.querySelector('#plan-day').value;
     const time = root.querySelector('#plan-time').value || '16:00';
@@ -2583,45 +1999,41 @@ function renderEditablePlanning(root) {
 
     state.schedule = state.schedule.filter(s => !(s.day === day && s.time === time));
     state.schedule.push({ id: `s_${Date.now()}`, day, time, subject, mechanism, done: false });
-    saveCustomSchedule(state.schedule);
-    renderEditablePlanning(root);
+    await syncScheduleRemote();
+    await renderEditablePlanning(root);
     showToast(`Créneau ajouté (${day} à ${time}).`);
   });
 
   root.querySelectorAll('[data-empty-day]').forEach(btn => {
-    btn.addEventListener('click', () => {
+    btn.addEventListener('click', async () => {
       const day = btn.dataset.emptyDay;
       const time = btn.dataset.emptyTime;
-      const daySel = root.querySelector('#plan-day');
-      const timeInp = root.querySelector('#plan-time');
-      if (daySel) daySel.value = day;
-      if (timeInp) timeInp.value = time;
       const subj = root.querySelector('#plan-subj').value.trim() || subjects[0] || 'Révision';
       const mech = root.querySelector('#plan-mech').value;
       state.schedule.push({ id: `s_${Date.now()}`, day, time, subject: subj, mechanism: mech, done: false });
-      saveCustomSchedule(state.schedule);
-      renderEditablePlanning(root);
+      await syncScheduleRemote();
+      await renderEditablePlanning(root);
     });
   });
 
   root.querySelectorAll('[data-toggle-done]').forEach(btn => {
-    btn.addEventListener('click', e => {
+    btn.addEventListener('click', async e => {
       e.stopPropagation();
       const s = state.schedule.find(x => x.id === btn.dataset.toggleDone);
       if (s) {
         s.done = !s.done;
-        saveCustomSchedule(state.schedule);
-        renderEditablePlanning(root);
+        await syncScheduleRemote();
+        await renderEditablePlanning(root);
       }
     });
   });
 
   root.querySelectorAll('[data-del-slot]').forEach(btn => {
-    btn.addEventListener('click', e => {
+    btn.addEventListener('click', async e => {
       e.stopPropagation();
       state.schedule = state.schedule.filter(x => x.id !== btn.dataset.delSlot);
-      saveCustomSchedule(state.schedule);
-      renderEditablePlanning(root);
+      await syncScheduleRemote();
+      await renderEditablePlanning(root);
     });
   });
 
@@ -2629,6 +2041,8 @@ function renderEditablePlanning(root) {
     el.addEventListener('click', () => {
       const s = state.schedule.find(x => x.id === el.dataset.openSlot);
       if (!s) return;
+      if (s.cours_id) state.activeCoursId = Number(s.cours_id);
+      if (s.notion_id) state.activeNotionId = Number(s.notion_id);
       if (s.mechanism === 'Fiche visuelle') { state.view = 'fiches'; state.fichesMode = 'visuelles'; }
       else if (s.mechanism === 'Dossier cognitif') { state.view = 'fiches'; state.fichesMode = 'dossiers'; }
       else if (s.mechanism === 'Cartes FSRS') { state.view = 'fiches'; state.fichesMode = 'fsrs'; }
@@ -2640,55 +2054,72 @@ function renderEditablePlanning(root) {
     });
   });
 
-  root.querySelector('#plan-clear-all')?.addEventListener('click', () => {
+  root.querySelector('#plan-clear-all')?.addEventListener('click', async () => {
     state.schedule = [];
-    saveCustomSchedule(state.schedule);
-    renderEditablePlanning(root);
+    await syncScheduleRemote();
+    await renderEditablePlanning(root);
   });
 }
 
-// ================= 7. DOCUMENTS PDF =================
+// ================= 7. DOCUMENTS PDF & IMAGES OCR =================
 function renderBibliotheque(root) {
   const { dossiers, cours } = state.bibliotheque;
-  const shownCours = state.activeDossierId ? cours.filter(c => c.dossier_id === state.activeDossierId) : cours;
+  const qNorm = String(state.bibQuery || '').toLowerCase().trim();
+  const baseCours = state.activeDossierId ? cours.filter(c => c.dossier_id === state.activeDossierId) : cours;
+  const shownCours = qNorm
+    ? baseCours.filter(c => c.titre.toLowerCase().includes(qNorm) || (c.matiere_detectee || '').toLowerCase().includes(qNorm))
+    : baseCours;
 
   root.innerHTML = `
     <div class="page-wrap">
       <div class="bento-grid-2">
         <section class="card">
-          <div class="section-label"><span>${icon('library', 13)} Documents indexés (${shownCours.length})</span></div>
-          ${shownCours.map(c => {
-            const d = dossiers.find(x => x.id === c.dossier_id);
-            return `
-              <div class="list-row">
-                <div style="display:flex; align-items:flex-start; gap:10px; min-width:0;">
-                  <span style="color:var(--text-muted); margin-top:2px;">${icon('fileText', 16)}</span>
-                  <div style="min-width:0;">
-                    <div style="font-weight:500;">${cleanText(c.titre)}</div>
-                    <div style="font-size:11.5px; color:var(--text-muted);">
-                      ${cleanText(d?.nom || 'Cours')} • ${c.nb_pages} pages • ${c.nb_notions} chapitres
+          <div class="section-label">
+            <span>${icon('library', 13)} Documents indexés (${shownCours.length})</span>
+            <input type="search" id="bib-filter-inp" value="${escapeHtml(state.bibQuery || '')}" placeholder="Filtrer…" style="padding:4px 9px; border-radius:7px; border:1px solid var(--border-strong); background:var(--bg-input); font-size:12px;" />
+          </div>
+          ${shownCours.length === 0
+            ? `<div style="font-size:13px; color:var(--text-muted); padding:10px 0;">Aucun document correspondant.</div>`
+            : shownCours.map(c => {
+                const d = dossiers.find(x => x.id === c.dossier_id);
+                return `
+                  <div class="list-row">
+                    <div style="display:flex; align-items:flex-start; gap:10px; min-width:0;">
+                      <span style="color:var(--text-muted); margin-top:2px;">${icon('fileText', 16)}</span>
+                      <div style="min-width:0;">
+                        <div style="font-weight:500;">${cleanText(c.titre)}</div>
+                        <div style="font-size:11.5px; color:var(--text-muted);">
+                          ${cleanText(d?.nom || 'Cours')} • ${c.nb_pages} page(s) • ${c.nb_notions} chapitre(s) • ${c.maitrise_pct || 0}%
+                        </div>
+                      </div>
+                    </div>
+                    <div style="display:flex; gap:6px; flex-shrink:0;">
+                      <button type="button" class="btn-outline btn-sm" data-bib-fiches="${c.id}">Fiches</button>
+                      <button type="button" class="btn-primary btn-sm" data-bib-open="${c.id}">Étudier</button>
+                      <button type="button" class="btn-outline btn-xs" data-bib-del="${c.id}" title="Supprimer">${icon('x', 11)}</button>
                     </div>
                   </div>
-                </div>
-                <div style="display:flex; gap:6px; flex-shrink:0;">
-                  <button type="button" class="btn-outline btn-sm" data-bib-fiches="${c.id}">Fiches</button>
-                  <button type="button" class="btn-primary btn-sm" data-bib-open="${c.id}">Étudier</button>
-                </div>
-              </div>
-            `;
-          }).join('')}
+                `;
+              }).join('')
+          }
         </section>
 
         <section class="card" style="display:flex; flex-direction:column; justify-content:center; align-items:center; text-align:center; border-style:dashed; cursor:pointer;" id="bib-big-drop">
           <div style="color:var(--text-muted); margin-bottom:8px;">${icon('uploadCloud', 28)}</div>
-          <div style="font-weight:600; margin-bottom:4px;">Ajouter un document PDF</div>
-          <div style="font-size:12.5px; color:var(--text-muted); max-width:320px; margin-bottom:14px;">Manuels, polycopiés ou sujets jusqu'à 200 pages avec rendu visuel direct, dossiers cognitifs et exercices progressifs.</div>
-          <button type="button" class="btn-primary btn-sm">Choisir un fichier</button>
+          <div style="font-weight:600; margin-bottom:4px;">Ajouter un PDF ou une photo de cours</div>
+          <div style="font-size:12.5px; color:var(--text-muted); max-width:340px; margin-bottom:14px;">Manuels PDF (natifs ou scannés OCR Vision), photos de tableau/cahier ou texte jusqu'à 200 pages.</div>
+          <button type="button" class="btn-primary btn-sm">Choisir un fichier ou photo</button>
         </section>
       </div>
     </div>
   `;
 
+  root.querySelector('#bib-filter-inp')?.addEventListener('input', e => {
+    state.bibQuery = e.target.value;
+    renderBibliotheque(root);
+    const inp = root.querySelector('#bib-filter-inp');
+    if (inp) { inp.focus(); inp.setSelectionRange(inp.value.length, inp.value.length); }
+  });
   root.querySelector('#bib-big-drop')?.addEventListener('click', openUploadModal);
   root.querySelectorAll('[data-bib-open]').forEach(b => b.addEventListener('click', () => {
     state.activeCoursId = Number(b.dataset.bibOpen);
@@ -2702,6 +2133,17 @@ function renderBibliotheque(root) {
     state.activeCoursData = null;
     state.view = 'fiches';
     renderApp();
+  }));
+  root.querySelectorAll('[data-bib-del]').forEach(b => b.addEventListener('click', async () => {
+    const id = Number(b.dataset.bibDel);
+    await api(`/api/cours/${id}`, { method: 'DELETE' });
+    if (state.activeCoursId === id) {
+      state.activeCoursId = null;
+      state.activeCoursData = null;
+    }
+    await refreshCoreData();
+    renderBibliotheque(root);
+    showToast('Document retiré de la bibliothèque.');
   }));
 }
 
@@ -2779,10 +2221,26 @@ async function renderCognitiveAndSettings(root) {
         </section>
 
         <section class="card">
-          <div class="section-label"><span>${icon('sliders', 13)} Ce que règle ton profil personnel WISE</span></div>
+          <div class="section-label"><span>${icon('sliders', 13)} Cerveau Central WISE & Cache Cloud</span></div>
           <p style="font-size:12.5px; color:var(--text-muted); line-height:1.6; margin:0 0 12px;">
-            Tes réglages d’âge, de palier (1 à 5) et de langue ajustent en temps réel le niveau de langage du tuteur, la profondeur des fiches et la complexité des exercices générés à partir de tes documents.
+            Tes réglages d’âge, de palier (1 à 5) et de langue pilotent en direct le tuteur, les fiches et les épreuves. Tous les modules alimentent le Cerveau Central.
           </p>
+          ${state.brainSnapshot ? `
+            <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(120px, 1fr)); gap:8px; margin-bottom:14px;">
+              <div class="formula-item">
+                <div style="font-size:11px; color:var(--text-muted);">Préparation</div>
+                <div style="font-size:16px; font-weight:700;">${state.brainSnapshot.readiness_score}%</div>
+              </div>
+              <div class="formula-item">
+                <div style="font-size:11px; color:var(--text-muted);">Erreurs actives</div>
+                <div style="font-size:16px; font-weight:700;">${state.brainSnapshot.open_errors_count}</div>
+              </div>
+              <div class="formula-item">
+                <div style="font-size:11px; color:var(--text-muted);">Cache sémantique</div>
+                <div style="font-size:16px; font-weight:700;">${state.brainSnapshot.cache_stats?.entries || 0} • ${state.brainSnapshot.cache_stats?.hit_rate_pct || 0}%</div>
+              </div>
+            </div>
+          ` : ''}
           <details class="dev-accordion">
             <summary>Paramètres avancés (Développeur • Moteur IA local)</summary>
             <div style="font-size:12px; color:var(--text-muted); margin:10px 0;">
@@ -2947,17 +2405,43 @@ document.getElementById('form-upload-cours')?.addEventListener('submit', async e
   btn.disabled = true;
   try {
     setP(15, 'Lecture du document…');
-    const { pages, pdfBase64, type } = await extractFilePages(stagedPdf, setP);
-    setP(65, 'Analyse de la matière et des chapitres…');
+    const { pages, pdfBase64, imageBase64, type } = await extractFilePages(stagedPdf, setP);
     const titre = document.getElementById('input-cours-titre').value.trim();
     const rawDossierVal = document.getElementById('select-cours-dossier').value;
     const dossier_id = rawDossierVal === 'auto' ? 'auto' : Number(rawDossierVal);
-    const res = await api('/api/cours', { method: 'POST', body: JSON.stringify({ titre, dossier_id, type_fichier: type, pages_extraites: pages, pdf_base64: pdfBase64 }) });
+
+    let res;
+    if (type === 'image' && imageBase64) {
+      setP(55, 'Transcription Vision OCR de la photo de cours…');
+      res = await api('/api/cours/ocr-image', {
+        method: 'POST',
+        body: JSON.stringify({ titre, dossier_id, image_base64: imageBase64, langue: state.lang })
+      });
+    } else {
+      let workingPages = pages;
+      const totalChars = (workingPages || []).reduce((s, p) => s + String(p.text || '').replace(/\s+/g, '').length, 0);
+      if (totalChars < 25 && imageBase64) {
+        setP(55, 'PDF scanné sans texte : transcription Vision OCR page 1…');
+        workingPages = [{ page: 1, text: `Document scanné : ${titre}. (Page 1 analysable via Vision OCR)` }];
+      }
+      setP(68, 'Analyse de la matière et des chapitres…');
+      res = await api('/api/cours', {
+        method: 'POST',
+        body: JSON.stringify({ titre, dossier_id, type_fichier: type, pages_extraites: workingPages, pdf_base64: pdfBase64 })
+      });
+      if (totalChars < 25 && imageBase64 && res?.cours_id) {
+        await api(`/api/cours/${res.cours_id}/ocr-page`, {
+          method: 'POST',
+          body: JSON.stringify({ page: 1, image_base64: imageBase64, langue: state.lang })
+        }).catch(() => {});
+      }
+    }
+
     if (res.matiere_detectee && rawDossierVal === 'auto') {
       showToast(`Matière détectée automatiquement : ${res.matiere_detectee}`);
     }
     if (res.dossier_id) state.activeDossierId = res.dossier_id;
-    if (!res.doublon) {
+    if (!res.doublon && type !== 'image') {
       for (let i = 0; i < 25; i++) {
         await new Promise(r => setTimeout(r, 700));
         const et = await api(`/api/cours/${res.cours_id}/etat`);
