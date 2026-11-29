@@ -1,0 +1,20 @@
+{
+  "meta": {
+    "generator": "graphify",
+    "project": "agent-pedagogue",
+    "version": "3.0.0",
+    "generated_at": "2026-11-26T16:52:00+01:00"
+  },
+  "communities": [
+    { "id": "core-backend", "label": "Serveur Local & Persistance", "files": ["backend/server.mjs", "backend/db.mjs", "backend/ia.mjs", "database/schema.sql"] },
+    { "id": "document-graph", "label": "Rendu PDF Visuel & Graphe Graphify", "files": ["frontend/pdf-viewer.js", "frontend/graphify-engine.js"] },
+    { "id": "cognitive-tutor", "label": "Pont Gemini LearnLM & Voix Continue", "files": ["frontend/gemini-client.js", "frontend/voice-engine.js"] },
+    { "id": "apple-shadcn-ui", "label": "Système Visuel Unslop (Apple HIG + shadcn)", "files": ["frontend/index.html", "frontend/styles.css", "frontend/icons.js", "frontend/app.js"] }
+  ],
+  "god_nodes": [
+    { "id": "app.js:aller_a", "role": "Synchronise la conversation, le défilement PDF, le cadre lumineux sur la page et la flèche de Bézier" },
+    { "id": "pdf-viewer.js:VisualDocumentViewer", "role": "Rendu continu pdf.js sur canvas + couche texte positionnée + encadrement de passage" },
+    { "id": "graphify-engine.js:buildCourseKnowledgeGraph", "role": "Extraction sans base vectorielle des communautés thématiques et ponts inter-chapitres" },
+    { "id": "server.mjs:handleApi", "role": "Passerelle REST locale (cours, PDF original, conversations vérifiées, compositions 4h)" }
+  ]
+}

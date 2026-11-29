@@ -1,0 +1,172 @@
+<!DOCTYPE html>
+<html lang="fr" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Agent Pédagogue</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <!-- Flèche vectorielle monochrome Bleu Système Apple (zéro dégradé violet) -->
+  <svg id="arrow-overlay" aria-hidden="true">
+    <defs>
+      <marker id="arrowhead" markerWidth="10" markerHeight="8" refX="8.5" refY="4" orient="auto">
+        <path d="M0,0.5 L9.5,4 L0,7.5 L2,4 Z" fill="#0071e3" />
+      </marker>
+    </defs>
+    <path id="bezier-arrow-path" d="" fill="none" stroke="#0071e3" stroke-width="2.2" stroke-linecap="round" marker-end="url(#arrowhead)" />
+  </svg>
+
+  <!-- Barre contextuelle sobre au surlignage d'un passage sur le PDF -->
+  <div id="selection-toolbar" class="selection-toolbar hidden" role="toolbar" aria-label="Actions sur la sélection">
+    <button type="button" data-sel-action="expliquer" class="sel-btn">Expliquer</button>
+    <button type="button" data-sel-action="feynman" class="sel-btn">Simplifier</button>
+    <button type="button" data-sel-action="fiche" class="sel-btn">Fiche visuelle</button>
+    <button type="button" data-sel-action="dossier" class="sel-btn">Dossier cognitif</button>
+    <button type="button" data-sel-action="exercice" class="sel-btn">Exercice progressif</button>
+  </div>
+
+  <button id="deferred-jump-btn" class="deferred-jump-btn hidden" type="button"></button>
+
+  <div class="app-shell">
+    <!-- Barre latérale macOS centrée à 100% sur l'apprentissage (icônes vectorielles pures, zéro titre superflu) -->
+    <aside id="main-sidebar" class="sidebar">
+      <div class="brand">
+        <span class="brand-mark" id="brand-mark-slot"></span>
+        <span class="brand-name">Agent Pédagogue</span>
+      </div>
+
+      <nav class="nav-links" aria-label="Navigation d'apprentissage">
+        <button type="button" class="nav-item active" data-nav="accueil">
+          <span class="nav-ico" data-icon="home"></span><span>Suivi</span>
+        </button>
+        <button type="button" class="nav-item" data-nav="etude">
+          <span class="nav-ico" data-icon="bookOpen"></span><span>Étude PDF</span>
+        </button>
+        <button type="button" class="nav-item" data-nav="fiches">
+          <span class="nav-ico" data-icon="layoutGrid"></span><span>Fiches & Dossiers</span>
+        </button>
+        <button type="button" class="nav-item" data-nav="exercices">
+          <span class="nav-ico" data-icon="listChecks"></span><span>Exercices & Quiz</span>
+        </button>
+        <button type="button" class="nav-item" data-nav="composition">
+          <span class="nav-ico" data-icon="clock"></span><span>Composition</span>
+        </button>
+        <button type="button" class="nav-item" data-nav="planning">
+          <span class="nav-ico" data-icon="calendar"></span><span>Planning</span>
+        </button>
+        <button type="button" class="nav-item" data-nav="bibliotheque">
+          <span class="nav-ico" data-icon="library"></span><span>Documents</span>
+        </button>
+        <button type="button" class="nav-item" data-nav="cognitif">
+          <span class="nav-ico" data-icon="brain"></span><span>Profil & Clé IA</span>
+        </button>
+      </nav>
+
+      <div class="sidebar-bottom">
+        <button id="btn-open-upload" class="btn-sidebar-action" type="button">
+          <span data-icon="plus"></span><span>Importer un PDF</span>
+        </button>
+
+        <div class="sidebar-controls-row">
+          <button id="btn-theme-toggle" type="button" class="chip-ctrl" title="Basculer Clair / Sombre">
+            <span data-icon="sunMoon"></span><span>Thème</span>
+          </button>
+          <button id="btn-sound-toggle" type="button" class="chip-ctrl" title="Activer ou couper le son">
+            <span id="ico-sound-slot" data-icon="volume2"></span><span id="lbl-sound-slot">Son</span>
+          </button>
+        </div>
+      </div>
+    </aside>
+
+    <!-- Colonne principale avec barre d'outils unifiée fine : Matières + Calibrage Âge/Palier + Minuteur -->
+    <div class="workspace-column">
+      <header id="subject-switcher-bar" class="window-toolbar">
+        <div id="subject-pills-container" class="toolbar-segments"></div>
+        <div class="topbar-right-tools">
+          <button type="button" id="btn-topbar-palier" class="btn-outline btn-xs" title="Calibrage cognitif (âge & palier de raisonnement)"></button>
+          <button type="button" id="btn-topbar-theme" class="btn-outline btn-xs" title="Basculer Mode Nuit / Mode Jour"></button>
+          <div class="timer-box" title="Session de concentration">
+            <span data-icon="clock"></span>
+            <strong id="global-timer-display">25:00</strong>
+            <button id="btn-timer-toggle" type="button" class="icon-btn-sm" aria-label="Démarrer ou mettre en pause"></button>
+            <button id="btn-timer-reset" type="button" class="icon-btn-sm" aria-label="Réinitialiser"></button>
+          </div>
+        </div>
+      </header>
+
+      <main id="main-content" class="main-area">
+        <div id="toast-container" class="toast-container" aria-live="polite"></div>
+        <div id="view-root"></div>
+      </main>
+    </div>
+  </div>
+
+  <!-- Barre vocale flottante sobre type HUD macOS -->
+  <div id="voice-call-dock" class="voice-hud hidden" role="region" aria-label="Session vocale">
+    <div class="voice-orb-holder" id="voice-orb">
+      <canvas id="voice-wave-canvas" width="56" height="56"></canvas>
+    </div>
+    <div class="voice-hud-text">
+      <div class="voice-hud-top">
+        <span id="voice-state-label" class="voice-hud-title">Session vocale</span>
+        <select id="voice-select-picker" class="voice-picker" title="Voix"></select>
+      </div>
+      <div id="voice-live-transcript" class="voice-hud-sub">Écoute continue active…</div>
+    </div>
+    <div class="voice-hud-buttons">
+      <button id="btn-voice-ptt" type="button" class="hud-sq-btn" title="Parler maintenant"></button>
+      <button id="btn-voice-mute" type="button" class="hud-sq-btn" title="Pause / Reprendre"></button>
+      <button id="btn-voice-hangup" type="button" class="hud-sq-btn danger" title="Terminer"></button>
+    </div>
+  </div>
+
+  <!-- Fenêtre d'import PDF sobre -->
+  <div id="upload-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="upload-modal-title">
+    <div class="modal-card">
+      <div class="modal-header">
+        <span id="upload-modal-title" class="modal-title-txt">Importer un document</span>
+        <button id="btn-close-upload" type="button" class="icon-btn-sm" aria-label="Fermer"></button>
+      </div>
+      <form id="form-upload-cours">
+        <label class="dropzone" id="pdf-dropzone">
+          <input id="input-pdf-file" type="file" accept=".pdf,.txt,.md,application/pdf,text/plain" />
+          <div class="dropzone-body">
+            <div class="dropzone-ico" data-icon="uploadCloud"></div>
+            <div id="dropzone-filename" class="dropzone-title">Déposer un fichier PDF ou cliquer pour parcourir</div>
+            <div class="dropzone-sub">Jusqu'à 50 Mo • Rendu PDF direct, fiches visuelles, dossiers cognitifs et exercices progressifs</div>
+          </div>
+        </label>
+
+        <div class="form-row-2">
+          <label class="field">
+            <span>Nom du document</span>
+            <input id="input-cours-titre" type="text" placeholder="Ex : Physique Terminale" required />
+          </label>
+          <label class="field">
+            <span>Matière</span>
+            <select id="select-cours-dossier"></select>
+          </label>
+        </div>
+
+        <div id="upload-progress-box" class="progress-box hidden">
+          <div class="progress-labels">
+            <span id="upload-step-text">Indexation…</span>
+            <span id="upload-step-pct">20%</span>
+          </div>
+          <div class="progress-track">
+            <div id="upload-progress-bar" class="progress-fill" style="width: 20%"></div>
+          </div>
+        </div>
+
+        <div class="modal-actions">
+          <button type="button" id="btn-cancel-upload" class="btn-outline">Annuler</button>
+          <button type="submit" id="btn-submit-upload" class="btn-primary">Importer</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <script type="module" src="/app.js"></script>
+</body>
+</html>

@@ -1,0 +1,7 @@
+.env
+donnees.json
+donnees.json.backup*
+donnees.sqlite
+donnees.sqlite-*
+uploads/
+node_modules/

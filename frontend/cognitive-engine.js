@@ -1,0 +1,259 @@
+// Moteur d'Évolution Neuro-Cognitive & Protocoles Scientifiques Éprouvés
+// Intègre :
+// 1. Modifiabilité Cognitive Structurelle (Reuven Feuerstein — élévation progressive du raisonnement fluide Gf)
+// 2. Estompage d'exemples résolus & Charge Cognitive (John Sweller, Slava Kalyuga, Alexander Renkl)
+// 3. Tuteur Numérique 4-Sigma par micro-résolution diagnostique (J.D. Fletcher / DARPA Digital Tutor)
+// 4. Techniques Analytiques Structurées & Hypothèses Concurrentes ACH (Richards J. Heuer Jr.)
+// 5. Modèle mathématique de mémoire FSRS (Jarrett Ye — Difficulté D, Stabilité S, Récupérabilité R)
+// 6. Tutorat Socratique d'Oxford & Auto-explication métacognitive (Chi, Bjork, Dunlosky)
+
+export const AGE_BRACKETS = [
+  {
+    id: 'primaire_8_11',
+    label: '8 – 11 ans',
+    vocab: 'phrases courtes, mots du quotidien, images concrètes manipulables avant tout symbole abstrait',
+    chunkLimit: 2
+  },
+  {
+    id: 'college_12_14',
+    label: '12 – 14 ans',
+    vocab: 'vocabulaire progressif, transition guidée entre observation concrète et première relation formelle',
+    chunkLimit: 3
+  },
+  {
+    id: 'lycee_15_18',
+    label: '15 – 18 ans',
+    vocab: 'rigueur scientifique structurée, démonstration étape par étape, maîtrise des unités et représentations vectorielles',
+    chunkLimit: 4
+  },
+  {
+    id: 'superieur_adulte',
+    label: 'Supérieur / Adulte',
+    vocab: 'précision analytique dense, conditions limites, modélisation formelle et transfert inter-domaines',
+    chunkLimit: 5
+  }
+];
+
+export const COGNITIVE_TIERS = [
+  {
+    level: 1,
+    code: 'palier_1',
+    shortLabel: 'Palier 1 • Fondations guidées',
+    title: 'Médiation concrète pas-à-pas (Feuerstein MLE)',
+    desc: 'Découpe chaque idée en micro-étapes élémentaires avec exemples entièrement résolus. Idéal pour débloquer une notion difficile quel que soit le niveau de départ.',
+    directive: 'Ne saute aucune étape implicite. Explique chaque symbole avec un objet concret, limite la mémoire de travail à 2 variables simultanées et montre un exemple 100% détaillé.'
+  },
+  {
+    level: 2,
+    code: 'palier_2',
+    shortLabel: 'Palier 2 • Liaison structurée',
+    title: 'Estompage guidé initial (Sweller & Renkl)',
+    desc: 'Relie l’intuition à la règle formelle et accompagne l’élève sur la dernière étape du raisonnement.',
+    directive: 'Relie explicitement la cause physique à la formule, fournis les 2 premières étapes résolues puis guide l’élève pour conclure.'
+  },
+  {
+    level: 3,
+    code: 'palier_3',
+    shortLabel: 'Palier 3 • Raisonnement autonome',
+    title: 'Résolution structurée & Vérification des hypothèses',
+    desc: 'Application autonome des lois du cours avec contrôle systématique des conditions de validité.',
+    directive: 'Exige l’énoncé des hypothèses avant le calcul, vérifie l’homogénéité des unités et confronte l’élève aux confusions fréquentes.'
+  },
+  {
+    level: 4,
+    code: 'palier_4',
+    shortLabel: 'Palier 4 • Analyse multi-facteurs',
+    title: 'Hypothèses concurrentes & Entrelacement (Heuer ACH / Bjork)',
+    desc: 'Croise plusieurs concepts, élimine les raisonnements biaisés et teste les cas limites.',
+    directive: 'Combine deux notions liées, applique l’analyse d’hypothèses concurrentes (pourquoi les pistes intuitives fausses échouent) et teste un cas limite.'
+  },
+  {
+    level: 5,
+    code: 'palier_5',
+    shortLabel: 'Palier 5 • Haute abstraction',
+    title: 'Synthèse experte & Transfert inédit (4-Sigma / Oxford)',
+    desc: 'Problèmes ouverts à haute exigence cognitive, modélisation sans guidage et défense rigoureuse du raisonnement.',
+    directive: 'Évite toute redondance (effet d’inversion de l’expertise de Kalyuga) : pose des problèmes de synthèse multi-étapes exigeant un raisonnement abstrait élevé et une justification complète.'
+  }
+];
+
+export const PROVEN_RESEARCH_PROTOCOLS = [
+  {
+    institution: 'Institute for Defense Analyses / DARPA (J.D. Fletcher)',
+    mechanism: 'Tutorat diagnostique 4-Sigma par micro-problèmes',
+    evidence: 'Gain empirique mesuré de 3 à 4 écarts-types au-dessus d’un cours magistral classique en remplaçant la lecture passive par une boucle continue de diagnostic et correction immédiate.'
+  },
+  {
+    institution: 'Institut Feuerstein (Reuven Feuerstein)',
+    mechanism: 'Modifiabilité Cognitive Structurelle (SCM) & Enrichissement Instrumental',
+    evidence: 'Démontre que le raisonnement fluide (Gf) n’est pas figé : la médiation intentionnelle fait progresser un apprenant depuis des opérations concrètes élémentaires vers l’abstraction complexe.'
+  },
+  {
+    institution: 'UNSW & Université de Fribourg (John Sweller, Slava Kalyuga, Alexander Renkl)',
+    mechanism: 'Estompage progressif d’exemples résolus & Inversion de l’expertise',
+    evidence: 'Thèses expérimentales prouvant qu’un novice apprend beaucoup plus vite par exemples résolus à retrait graduel d’indices, tandis qu’un profil avancé progresse par défis ouverts sans guidage superflu.'
+  },
+  {
+    institution: 'Analyse Structurée du Renseignement (Richards J. Heuer Jr. — SAT / ACH)',
+    mechanism: 'Analyse des Hypothèses Concurrentes & Contrôle des Postulats',
+    evidence: 'Neutralise le biais de confirmation et l’illusion de compréhension en forçant l’apprenant à réfuter méthodiquement les pistes erronées à partir des preuves du document.'
+  },
+  {
+    institution: 'Modélisation Computationnelle de la Mémoire (Jarrett Ye — IEEE TKDE / FSRS, Pékin & NTU)',
+    mechanism: 'Planification stochastique DSR (Difficulté, Stabilité, Récupérabilité)',
+    evidence: 'Calcule la probabilité exacte de rappel R(t) = (1 + t / (9·S))^(-1) pour déclencher chaque révision juste avant le seuil d’oubli.'
+  },
+  {
+    institution: 'Université d’Oxford & UCLA Bjork Learning Lab',
+    mechanism: 'Défense socratique orale, Entrelacement & Difficultés désirables',
+    evidence: 'Alterner les types de problèmes et justifier oralement chaque étape consolide le transfert durable face aux sujets inédits.'
+  }
+];
+
+export function loadLearnerCalibration() {
+  try {
+    const raw = localStorage.getItem('ap_cognitive_calibration');
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      return {
+        ageId: parsed.ageId || 'lycee_15_18',
+        currentTier: Math.max(1, Math.min(5, Number(parsed.currentTier) || 2)),
+        targetTier: Math.max(2, Math.min(5, Number(parsed.targetTier) || 5)),
+        completedSteps: Number(parsed.completedSteps) || 0
+      };
+    }
+  } catch {}
+  return {
+    ageId: 'lycee_15_18',
+    currentTier: 2,
+    targetTier: 5,
+    completedSteps: 0
+  };
+}
+
+export function saveLearnerCalibration(cal) {
+  localStorage.setItem('ap_cognitive_calibration', JSON.stringify(cal));
+}
+
+export function buildCognitiveAdaptationDirective(cal) {
+  const age = AGE_BRACKETS.find(a => a.id === cal.ageId) || AGE_BRACKETS[2];
+  const tier = COGNITIVE_TIERS.find(t => t.level === cal.currentTier) || COGNITIVE_TIERS[1];
+  const target = COGNITIVE_TIERS.find(t => t.level === cal.targetTier) || COGNITIVE_TIERS[4];
+  return `CALIBRAGE COGNITIF DE L'APPRENANT :
+- Tranche d'âge : ${age.label} (${age.vocab} ; maximum ${age.chunkLimit} concepts nouveaux par bloc).
+- Niveau de raisonnement actuel : ${tier.shortLabel} (${tier.directive}).
+- Objectif d'élévation cognitive : amener progressivement l'apprenant vers ${target.shortLabel} par médiation structurée (Feuerstein SCM & Sweller Fading).`;
+}
+
+// Calcul mathématique FSRS (DSR : Difficulty, Stability, Retrievability)
+export function computeFsrsMetrics(card, elapsedDays = 1) {
+  const reps = Number(card?.repetitions || 0);
+  const interval = Math.max(0.5, Number(card?.intervalle_jours || 1));
+  const ease = Number(card?.facilite || 2.5);
+  const difficulty = Math.max(1, Math.min(10, Number((11 - ease * 3.1).toFixed(1))));
+  const stability = Number((interval * (1 + reps * 0.35)).toFixed(1));
+  const retrievability = Math.round(100 * Math.pow(1 + elapsedDays / (9 * stability), -1));
+  return { difficulty, stability, retrievability: Math.max(12, Math.min(99, retrievability)) };
+}
+
+// Génère localement un Dossier Cognitif Approfondi ("Grosse Fiche Cognitive") structuré à partir des vraies pages du PDF
+export function buildLocalDeepCognitiveDossier(coursData, notion, calibration) {
+  const d = coursData;
+  const startP = notion?.page_debut || 1;
+  const endP = Math.min(d.cours.nb_pages, notion?.page_fin || startP + 3);
+  const pages = (d.cours.pages || []).filter(p => p.page >= startP && p.page <= endP);
+  const rawLines = pages
+    .flatMap(p =>
+      String(p.text || '')
+        .split(/\n+/)
+        .map(l => ({ page: p.page, text: l.trim().replace(/^Ñ\s*/, '') }))
+        .filter(x => x.text.length > 20)
+    );
+
+  const coreStatements = rawLines.slice(0, 4).map(x => `${x.text} (p. ${x.page})`);
+  const formulas = rawLines.filter(x => /[=∑Δ²∧]|cos|sin|loi|principe|théorème/i.test(x.text)).slice(0, 4);
+  const tier = COGNITIVE_TIERS.find(t => t.level === calibration.currentTier) || COGNITIVE_TIERS[1];
+  const age = AGE_BRACKETS.find(a => a.id === calibration.ageId) || AGE_BRACKETS[2];
+
+  return {
+    titre: notion?.titre || d.cours.titre,
+    plage_pages: `Pages ${startP} à ${endP}`,
+    calibrage: `${age.label} • ${tier.shortLabel}`,
+    ancrage_concret: coreStatements[0] || notion?.resume || `Étude structurée du chapitre « ${notion?.titre || d.cours.titre} ».`,
+    chaine_deductive: coreStatements.length >= 2
+      ? coreStatements
+      : [
+          `1. Observation du système étudié à la page ${startP} et identification des grandeurs pertinentes.`,
+          `2. Mise en relation des variables et formulation de la loi directrice du chapitre.`,
+          `3. Déduction des conséquences mesurables et vérification des unités du Système International.`
+        ],
+    relations_fondamentales: (formulas.length ? formulas : rawLines.slice(0, 3)).map(f => ({
+      formule: f.text.slice(0, 110),
+      page: f.page,
+      condition_validite: 'Vérifier le référentiel, le domaine de validité et l’orientation des axes avant application.'
+    })),
+    analyse_heuer_ach: [
+      {
+        hypothese_erronee: 'Appliquer mécaniquement la formule sans vérifier les conditions initiales ni le signe.',
+        refutation_factuelle: `Réfuté par la structure du chapitre (p. ${startP}) : le sens physique et l'orientation gouvernent le signe du résultat.`
+      },
+      {
+        hypothese_erronee: 'Confondre proportionnalité directe et variation non linéaire lorsque l’un des paramètres double.',
+        refutation_factuelle: 'Tester mentalement le doublement d’une variable dans la relation met immédiatement en évidence l’exposant réel.'
+      }
+    ],
+    estompage_sweller: {
+      niveau_1_guide: `Exemple décodé (p. ${startP}) : on identifie d'abord les données connues en unités SI, on pose la relation littérale du cours, puis on remplace chaque terme pas à pas.`,
+      niveau_2_completion: `Étape semi-guidée : les données et la loi de la page ${startP} sont posées ; isole toi-même la grandeur inconnue avant tout calcul numérique.`,
+      niveau_3_transfert: `Défi d'abstraction (Palier ${Math.min(5, calibration.currentTier + 1)}) : que devient le comportement du système dans un cas limite extrême (paramètre nul ou doublé) ? Justifie sans calculatrice.`
+    },
+    defense_oxford: `Explique à voix haute en 45 secondes pourquoi la relation principale de « ${notion?.titre || d.cours.titre} » est cohérente physiquement, comme si tu la défendais devant un jury.`
+  };
+}
+
+// Génère une échelle progressive de 3 exercices calibrés (Palier accessible -> Intermédiaire -> Haute abstraction)
+export function buildProgressiveExerciseLadder(coursData, notion, calibration) {
+  const startP = notion?.page_debut || 1;
+  const pageObj = (coursData.cours.pages || []).find(p => p.page === startP) || coursData.cours.pages?.[0] || { page: 1, text: '' };
+  const lines = String(pageObj.text || '')
+    .split(/\n+/)
+    .map(l => l.trim().replace(/^Ñ\s*/, ''))
+    .filter(l => l.length > 18);
+
+  const excerpt = lines[0] || notion?.titre || coursData.cours.titre;
+  const formula = lines.find(l => /[=∑Δ²∧]|cos|sin/.test(l)) || lines[1] || excerpt;
+  const baseTier = calibration.currentTier;
+
+  return [
+    {
+      echelon: 1,
+      palier_cible: Math.max(1, baseTier),
+      type: 'Fondation médiatisée (Exemple guidé — accessible à tous)',
+      page_source: pageObj.page,
+      enonce: `À partir du passage de la page ${pageObj.page} (« ${excerpt.slice(0, 120)} »), identifie les grandeurs mises en jeu et explique dans quel sens évolue le système lorsqu'on augmente la cause principale.`,
+      indice_mediation: 'Procède en deux temps : 1) Nomme ce qui agit et ce qui subit l’action ; 2) Relie chaque mot du texte à son symbole.',
+      critere_reussite: `Distinguer clairement les grandeurs d'entrée, le cadre d'application et le sens de variation décrit page ${pageObj.page}.`,
+      solution_detaillee: `1. On repère le système étudié à la page ${pageObj.page}.\n2. La relation repérée est : ${formula.slice(0, 110)}.\n3. Chaque terme doit être exprimé en unités SI avant toute conclusion.`
+    },
+    {
+      echelon: 2,
+      palier_cible: Math.min(5, baseTier + 1),
+      type: 'Estompage partiel & Élimination de piège (Sweller + Heuer ACH)',
+      page_source: pageObj.page,
+      enonce: `Un élève applique directement « ${formula.slice(0, 90)} » sans préciser ses hypothèses ni vérifier ses unités, et affirme que doubler un paramètre divise toujours le résultat par deux. Analyse cette affirmation et rédige la démarche exacte.`,
+      indice_mediation: 'Teste l’hypothèse de l’élève en remplaçant une valeur simple (1 puis 2) dans l’expression littérale.',
+      critere_reussite: 'Réfuter rigoureusement l’affirmation erronée par le calcul littéral et énoncer la condition de validité.',
+      solution_detaillee: `1. Vérification des hypothèses implicites de la page ${pageObj.page}.\n2. En substituant x → 2x dans la relation littérale, on observe le facteur exact de variation au lieu de se fier à l'intuition.\n3. On conclut avec l'unité exacte.`
+    },
+    {
+      echelon: 3,
+      palier_cible: Math.min(5, Math.max(baseTier + 2, calibration.targetTier)),
+      type: 'Synthèse abstraite & Transfert de haut niveau (Élévation Gf)',
+      page_source: pageObj.page,
+      enonce: `Problème de transfert sur « ${notion?.titre || coursData.cours.titre} » : modélise une situation où deux effets antagonistes issus du chapitre agissent simultanément jusqu'à atteindre un état d'équilibre ou un régime limite. Détermine la condition littérale d'équilibre et discute sa stabilité.`,
+      indice_mediation: 'Pose l’égalité des effets opposés sous forme littérale pure avant d’analyser ce qui se passe pour un léger écart autour de l’équilibre.',
+      critere_reussite: 'Établir l’équation littérale complète sans aide intermédiaire et analyser correctement le cas limite.',
+      solution_detaillee: `1. Modélisation abstraite : mise en équation simultanée des interactions décrites autour de la page ${pageObj.page}.\n2. Condition critique obtenue par annulation de la variation nette.\n3. Analyse de stabilité : si l'écart ramène le système vers l'équilibre, celui-ci est stable.`
+    }
+  ];
+}
