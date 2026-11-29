@@ -46,9 +46,11 @@ export class VisualDocumentViewer {
     this.renderingPromises = new Map();
     this.onPageChange = null;
     this.activeCalloutEl = null;
+    this.focusToken = 0;
   }
 
   destroy() {
+    this.focusToken += 1;
     if (this.observer) {
       this.observer.disconnect();
       this.observer = null;
@@ -302,6 +304,7 @@ export class VisualDocumentViewer {
   }
 
   clearFocus() {
+    this.focusToken += 1;
     if (!this.container) return;
     this.container.querySelectorAll('.pdf-focus-callout').forEach(el => el.remove());
     this.container.querySelectorAll('.pdf-span-tint, .highlighted-passage').forEach(el => {
@@ -328,10 +331,11 @@ export class VisualDocumentViewer {
     }
   }
 
-  // Encadre et colore visuellement la zone exacte (texte ou figure/schéma par coordonnées %) du PDF
+  // Défilement fluide d'abord vers la zone exacte, puis encadrement doux à l'arrivée (sans flèches)
   async focusAndFramePassage({ page = 1, extrait = '', notionTitle = '', boxPct = null, badgeText = '' }) {
     if (!this.container) return null;
     this.clearFocus();
+    const token = ++this.focusToken;
 
     const targetPage = Math.max(1, Math.min(this.totalPages, Number(page) || 1));
     const sheetEl = this.container.querySelector(`.pdf-page-sheet[data-page-card="${targetPage}"]`);
@@ -362,6 +366,12 @@ export class VisualDocumentViewer {
       const anchor = matchedPara || sheetEl.querySelector('.course-para') || sheetEl;
       anchor.classList.add('highlighted-passage');
 
+      const desiredTop = Math.max(0, sheetEl.offsetTop + (anchor !== sheetEl ? anchor.offsetTop : 0) - this.container.clientHeight * 0.26);
+      const dist = Math.abs(this.container.scrollTop - desiredTop);
+      this.container.scrollTo({ top: desiredTop, behavior: 'smooth' });
+      this.currentPage = targetPage;
+      if (this.onPageChange) this.onPageChange(targetPage, this.totalPages);
+
       if (calloutLayer && anchor !== sheetEl) {
         const box = document.createElement('div');
         box.className = 'pdf-focus-callout';
@@ -369,15 +379,16 @@ export class VisualDocumentViewer {
         box.style.left = `${Math.max(10, anchor.offsetLeft - 10)}px`;
         box.style.width = `${anchor.offsetWidth + 20}px`;
         box.style.height = `${anchor.offsetHeight + 16}px`;
-        box.innerHTML = `<span class="pdf-focus-badge">${icon('crosshair', 12)} Passage étudié • Page ${targetPage}</span>`;
+        box.innerHTML = `<span class="pdf-focus-badge">${icon('crosshair', 12)} Passage ciblé • Page ${targetPage}</span>`;
         calloutLayer.appendChild(box);
         this.activeCalloutEl = box;
+        setTimeout(() => {
+          if (this.focusToken === token && box.isConnected) {
+            box.classList.add('arrived');
+          }
+        }, dist < 40 ? 45 : 320);
       }
 
-      const desiredTop = sheetEl.offsetTop + (anchor !== sheetEl ? anchor.offsetTop : 0) - this.container.clientHeight * 0.24;
-      this.container.scrollTo({ top: Math.max(0, desiredTop), behavior: 'smooth' });
-      this.currentPage = targetPage;
-      if (this.onPageChange) this.onPageChange(targetPage, this.totalPages);
       return this.activeCalloutEl || anchor;
     }
 
@@ -451,22 +462,30 @@ export class VisualDocumentViewer {
       boxH = Math.min(sheetH - boxTop - 12, Math.max(44, maxY - minY + padY * 2));
     }
 
+    const desiredScroll = Math.max(0, sheetEl.offsetTop + boxTop - this.container.clientHeight * 0.26);
+    const dist = Math.abs(this.container.scrollTop - desiredScroll);
+    this.container.scrollTo({ top: desiredScroll, behavior: 'smooth' });
+    this.currentPage = targetPage;
+    if (this.onPageChange) this.onPageChange(targetPage, this.totalPages);
+
     const callout = document.createElement('div');
     callout.className = 'pdf-focus-callout';
     callout.style.left = `${Math.round(boxLeft)}px`;
     callout.style.top = `${Math.round(boxTop)}px`;
     callout.style.width = `${Math.round(boxW)}px`;
     callout.style.height = `${Math.round(boxH)}px`;
-    const lbl = badgeText || `Passage étudié • Page ${targetPage}`;
+    const lbl = badgeText || `Passage ciblé • Page ${targetPage}`;
     callout.innerHTML = `<span class="pdf-focus-badge">${icon('crosshair', 12)} ${escapeHtml(lbl)}</span>`;
 
-    if (calloutLayer) calloutLayer.appendChild(callout);
+    if (calloutLayer) {
+      calloutLayer.appendChild(callout);
+      setTimeout(() => {
+        if (this.focusToken === token && callout.isConnected) {
+          callout.classList.add('arrived');
+        }
+      }, dist < 40 ? 45 : 320);
+    }
     this.activeCalloutEl = callout;
-
-    const desiredScroll = sheetEl.offsetTop + boxTop - this.container.clientHeight * 0.28;
-    this.container.scrollTo({ top: Math.max(0, desiredScroll), behavior: 'smooth' });
-    this.currentPage = targetPage;
-    if (this.onPageChange) this.onPageChange(targetPage, this.totalPages);
 
     return callout;
   }

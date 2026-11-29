@@ -135,14 +135,67 @@ export function saveLearnerCalibration(cal) {
   localStorage.setItem('ap_cognitive_calibration', JSON.stringify(cal));
 }
 
-export function buildCognitiveAdaptationDirective(cal) {
+export const COGNITIVE_PHASES = [
+  {
+    index: 1,
+    id: 'accueil_intuition',
+    shortLabel: '1. Intuition',
+    title: 'Accueil & Intuition humaine',
+    desc: 'Rencontre chaleureuse avec le phénomène par une image vivante du quotidien, avant tout jargon.',
+    directive: 'Phase active : 1 (Accueil & Intuition). Ouvre par une image simple, concrète et humaine qui donne le déclic immédiat sans submerger de symboles.'
+  },
+  {
+    index: 2,
+    id: 'modele_cours',
+    shortLabel: '2. Modèle',
+    title: 'Modélisation ancrée dans le cours',
+    desc: 'Relie le déclic intuitif à la mécanique exacte de la page du document en expliquant le pourquoi.',
+    directive: 'Phase active : 2 (Modélisation ancrée). Relie clairement ton intuition à la loi du document PDF en expliquant pourquoi chaque terme compte.'
+  },
+  {
+    index: 3,
+    id: 'dialogue_diagnostic',
+    shortLabel: '3. Échange',
+    title: 'Échange diagnostique vivant',
+    desc: 'Dialogue socratique souple et bienveillant qui vérifie la compréhension réelle sans ton scolaire.',
+    directive: 'Phase active : 3 (Échange vivant). Pose une question ouverte courte, humaine et stimulante qui teste le raisonnement sans jugement, et ajuste l’angle si besoin.'
+  },
+  {
+    index: 4,
+    id: 'transfert_envol',
+    shortLabel: '4. Envol',
+    title: 'Autonomie & Transfert',
+    desc: 'Consolidation sur une situation légèrement nouvelle ou un cas limite en toute confiance.',
+    directive: 'Phase active : 4 (Autonomie & Envol). Encourage l’apprenant à tester son raisonnement sur un cas limite ou une variation neuve en autonomie.'
+  }
+];
+
+export function inferConversationPhase(messages = [], latestText = '') {
+  const txt = String(latestText || '').toLowerCase();
+  const userTurns = (Array.isArray(messages) ? messages : []).filter(m => m.role === 'eleve');
+  const turnCount = userTurns.length + (txt ? 1 : 0);
+
+  if (/\b(cas limite|exercice|probleme|applique|transfer|defi|compose|si on double|que devient)\b/i.test(txt) || turnCount >= 4) {
+    return COGNITIVE_PHASES[3];
+  }
+  if (/\b(pourquoi|comment savoir|je crois|j.ai compris|est-ce que|donc|parce que|mais alors)\b/i.test(txt) || turnCount === 3) {
+    return COGNITIVE_PHASES[2];
+  }
+  if (turnCount === 2 || /\b(formule|theoreme|loi|equation|demonstration|dans le cours)\b/i.test(txt)) {
+    return COGNITIVE_PHASES[1];
+  }
+  return COGNITIVE_PHASES[0];
+}
+
+export function buildCognitiveAdaptationDirective(cal, activePhase = null) {
   const age = AGE_BRACKETS.find(a => a.id === cal.ageId) || AGE_BRACKETS[2];
   const tier = COGNITIVE_TIERS.find(t => t.level === cal.currentTier) || COGNITIVE_TIERS[1];
   const target = COGNITIVE_TIERS.find(t => t.level === cal.targetTier) || COGNITIVE_TIERS[4];
+  const phaseLine = activePhase ? `\n- ${activePhase.directive}` : '';
   return `CALIBRAGE COGNITIF DE L'APPRENANT :
 - Tranche d'âge : ${age.label} (${age.vocab} ; maximum ${age.chunkLimit} concepts nouveaux par bloc).
 - Niveau de raisonnement actuel : ${tier.shortLabel} (${tier.directive}).
-- Objectif d'élévation cognitive : amener progressivement l'apprenant vers ${target.shortLabel} par médiation structurée (Feuerstein SCM & Sweller Fading).`;
+- Objectif d'élévation cognitive : amener progressivement l'apprenant vers ${target.shortLabel} par médiation structurée (Feuerstein SCM & Sweller Fading).${phaseLine}`;
 }
 
 // Calcul mathématique FSRS (DSR : Difficulty, Stability, Retrievability)

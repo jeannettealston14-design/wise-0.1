@@ -19,16 +19,17 @@ import {
   applyDocumentLanguage,
   buildLanguageDirective
 } from './i18n.js';
-import { sensory } from './voice-engine.js';
+import { sensory, GEMINI_VOICE_PRESETS } from './voice-engine.js';
 import { icon, stripKeyboardEmojis } from './icons.js';
 import { pdfViewer, loadPdfJsLib } from './pdf-viewer.js';
-import { mountGraphifyWorkspace } from './graphify-engine.js';
 import {
   AGE_BRACKETS,
   COGNITIVE_TIERS,
+  COGNITIVE_PHASES,
   PROVEN_RESEARCH_PROTOCOLS,
   loadLearnerCalibration,
   saveLearnerCalibration,
+  inferConversationPhase,
   buildCognitiveAdaptationDirective,
   computeFsrsMetrics,
   buildLocalDeepCognitiveDossier,
@@ -62,7 +63,7 @@ const state = {
   activeCoursData: null,
   activeNotionId: null,
   // Sous-modes Étude PDF
-  readerTab: 'cours', // 'cours' | 'graphe' | 'visuel' | 'dossier'
+  readerTab: 'cours', // 'cours' | 'visuel' | 'dossier'
   drawerOpen: false,
   // Studio Fiches & Dossiers
   fichesMode: 'visuelles', // 'visuelles' | 'dossiers' | 'fsrs'
@@ -317,10 +318,8 @@ async function ensureActiveCourseLoaded() {
   return state.activeCoursData;
 }
 
-// ================= CIBLAGE VISUEL SUR LE PDF & FLÈCHE DE PRÉCISION =================
-let activeArrowTrackRaf = null;
-
-export async function aller_a({ notionId = null, page = null, extrait = '', sourceBubbleEl = null, force = false } = {}) {
+// ================= CIBLAGE VISUEL DIRECT SUR LE PDF (DÉFILEMENT FLUIDE + ENCADREMENT) =================
+export async function aller_a({ notionId = null, page = null, extrait = '', force = false } = {}) {
   if (state.view !== 'etude') {
     state.view = 'etude';
     state.readerTab = 'cours';
@@ -342,7 +341,7 @@ export async function aller_a({ notionId = null, page = null, extrait = '', sour
       btn.classList.remove('hidden');
       btn.onclick = () => {
         btn.classList.add('hidden');
-        aller_a({ notionId, page, extrait, sourceBubbleEl, force: true });
+        aller_a({ notionId, page, extrait, force: true });
       };
     }
     return;
@@ -362,70 +361,11 @@ export async function aller_a({ notionId = null, page = null, extrait = '', sour
     });
   }
 
-  const targetEl = await pdfViewer.focusAndFramePassage({
+  await pdfViewer.focusAndFramePassage({
     page: resolvedPage || 1,
     extrait: stripKeyboardEmojis(extrait),
     notionTitle
   });
-
-  if (targetEl && sourceBubbleEl && window.innerWidth >= 980 && !window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
-    setTimeout(() => {
-      drawAnimatedBezierArrow(sourceBubbleEl, targetEl);
-    }, 340);
-  }
-}
-
-function computeArrowPath(fromEl, toEl) {
-  const r1 = fromEl.getBoundingClientRect();
-  const r2 = toEl.getBoundingClientRect();
-  const isVoiceHud = fromEl.closest?.('#voice-call-dock');
-
-  const x1 = isVoiceHud ? r1.left + r1.width * 0.35 : r1.left;
-  const y1 = isVoiceHud ? r1.top : r1.top + Math.min(34, r1.height * 0.5);
-  const x2 = r2.right + 4;
-  const y2 = r2.top + r2.height * 0.5;
-
-  const spanX = Math.max(40, Math.abs(x1 - x2));
-  const cx1 = x1 - spanX * 0.42;
-  const cy1 = isVoiceHud ? y1 - 70 : y1;
-  const cx2 = x2 + spanX * 0.42;
-  const cy2 = y2;
-
-  return `M ${x1.toFixed(1)} ${y1.toFixed(1)} C ${cx1.toFixed(1)} ${cy1.toFixed(1)}, ${cx2.toFixed(1)} ${cy2.toFixed(1)}, ${x2.toFixed(1)} ${y2.toFixed(1)}`;
-}
-
-function drawAnimatedBezierArrow(fromEl, toEl) {
-  const svg = document.getElementById('arrow-overlay');
-  const path = document.getElementById('bezier-arrow-path');
-  if (!svg || !path || !fromEl || !toEl) return;
-
-  cancelAnimationFrame(activeArrowTrackRaf);
-  path.setAttribute('d', computeArrowPath(fromEl, toEl));
-
-  const len = path.getTotalLength ? path.getTotalLength() : 480;
-  path.style.transition = 'none';
-  path.style.strokeDasharray = `${len}`;
-  path.style.strokeDashoffset = `${len}`;
-  svg.classList.add('visible');
-
-  requestAnimationFrame(() => {
-    path.style.transition = 'stroke-dashoffset 480ms cubic-bezier(0.16, 1, 0.3, 1)';
-    path.style.strokeDashoffset = '0';
-  });
-
-  const startedAt = performance.now();
-  const follow = now => {
-    if (now - startedAt > 3400 || !toEl.isConnected || !fromEl.isConnected) {
-      svg.classList.remove('visible');
-      return;
-    }
-    if (now - startedAt > 500) {
-      path.style.strokeDasharray = 'none';
-      path.setAttribute('d', computeArrowPath(fromEl, toEl));
-    }
-    activeArrowTrackRaf = requestAnimationFrame(follow);
-  };
-  activeArrowTrackRaf = requestAnimationFrame(follow);
 }
 
 // ================= ROUTAGE PRINCIPAL =================
@@ -659,7 +599,6 @@ async function renderStudyWorkspace(root = document.getElementById('view-root'))
 
           <div class="toolbar-segments" role="tablist">
             <button type="button" class="seg-item ${state.readerTab === 'cours' ? 'active' : ''}" data-stab="cours">${icon('fileText', 13)} PDF</button>
-            <button type="button" class="seg-item ${state.readerTab === 'graphe' ? 'active' : ''}" data-stab="graphe">${icon('gitBranch', 13)} Graphe</button>
             <button type="button" class="seg-item ${state.readerTab === 'visuel' ? 'active' : ''}" data-stab="visuel">${icon('layoutGrid', 13)} Fiche</button>
             <button type="button" class="seg-item ${state.readerTab === 'dossier' ? 'active' : ''}" data-stab="dossier">${icon('brain', 13)} Dossier</button>
           </div>
@@ -715,6 +654,10 @@ async function renderStudyWorkspace(root = document.getElementById('view-root'))
           </div>
         </div>
 
+        <div id="cognitive-phase-strip" class="cognitive-phase-strip" aria-label="Progression cognitive en 4 phases">
+          ${renderCognitivePhasePillsHtml(d.messages)}
+        </div>
+
         <div class="prism-bar" role="tablist" aria-label="Mécanisme d'explication">
           ${COGNITIVE_PRISMS.map(p => `
             <button type="button" class="prism-tab ${state.activePrism === p.id ? 'active' : ''}" data-prism="${p.id}" title="${cleanText(p.short)}">
@@ -732,7 +675,6 @@ async function renderStudyWorkspace(root = document.getElementById('view-root'))
           <button type="button" class="quick-btn" data-quick-ask="${escapeHtml(t('qa_step_by_step'))}">${cleanText(t('qa_step_by_step'))}</button>
           <button type="button" class="quick-btn" data-quick-ask="${escapeHtml(t('qa_analogy'))}">${cleanText(t('qa_analogy'))}</button>
           <button type="button" class="quick-btn" data-quick-exo="1">${cleanText(t('qa_practice'))} (${state.calibration.currentTier}→5)</button>
-          <button type="button" class="quick-btn" data-quick-graph="1">${cleanText(t('qa_graph'))}</button>
         </div>
 
         <form id="form-tutor-send" class="chat-input-wrap">
@@ -752,6 +694,19 @@ async function renderStudyWorkspace(root = document.getElementById('view-root'))
   await renderStudyCenterTab();
 }
 
+function renderCognitivePhasePillsHtml(messages = [], latestText = '') {
+  const active = inferConversationPhase(messages, latestText);
+  return COGNITIVE_PHASES.map(ph => {
+    const cls = ph.index === active.index ? 'active' : (ph.index < active.index ? 'done' : '');
+    return `<span class="phase-pill ${cls}" title="${escapeHtml(ph.desc)}">${escapeHtml(ph.shortLabel)}</span>`;
+  }).join('');
+}
+
+function syncCognitivePhaseStrip(messages = [], latestText = '') {
+  const el = document.getElementById('cognitive-phase-strip');
+  if (el) el.innerHTML = renderCognitivePhasePillsHtml(messages, latestText);
+}
+
 function renderBubble(m) {
   if (m.role === 'eleve') {
     return `<div class="chat-bubble eleve">${cleanText(m.texte_reponse)}</div>`;
@@ -767,8 +722,11 @@ function renderBubble(m) {
 
   return `
     <div class="chat-bubble tuteur" id="tutor-msg-${m.id}">
-      <div style="margin-bottom:6px;">
-        <span class="subtle-badge">${provMap[m.provenance] || 'Document'}</span>
+      <div class="bubble-meta-row">
+        <span class="subtle-badge green">${provMap[m.provenance] || 'Document'}</span>
+        <button type="button" class="btn-listen-inline" data-speak-msg="${m.id}" title="Écouter avec voix humaine IA">
+          ${icon('volume2', 12)} <span>Écouter</span>
+        </button>
       </div>
       <div style="white-space:pre-wrap;">${formatRichText(m.texte_reponse)}</div>
       ${m.question_verification ? `
@@ -830,12 +788,8 @@ async function renderStudyCenterTab() {
   pdfViewer.destroy();
 
   if (state.readerTab === 'graphe') {
-    mountGraphifyWorkspace({
-      container: box,
-      coursData: d,
-      onJumpToPdf: ({ page, notionId, extrait }) => aller_a({ page, notionId, extrait, force: true }),
-      onAskTutor: promptText => askNeuroCognitiveTutor(promptText, false)
-    });
+    state.readerTab = 'cours';
+    await renderStudyCenterTab();
     return;
   }
 
@@ -1046,17 +1000,17 @@ function buildInstantVisualSheetPreview(d, notion) {
 function renderVisualSheetHtml(s) {
   return `
     <div class="sheet-grid">
-      <div class="sheet-cell full">
-        <div class="section-label"><span>${icon('lightbulb', 13)} Modèle mental de la leçon</span></div>
-        <div style="font-weight:600; font-size:15px; margin-bottom:6px;">${cleanText(s.titre)}</div>
-        <p style="margin:0; font-size:13.5px;">${cleanText(s.image_mentale)}</p>
-        <div style="margin-top:10px; padding:8px 10px; border-radius:6px; background:var(--bg-muted); font-size:12.5px; color:var(--text-muted);">
+      <div class="sheet-cell full tone-blue">
+        <div class="section-label"><span class="tone-lbl-blue">${icon('lightbulb', 13)} Modèle mental de la leçon</span></div>
+        <div style="font-weight:600; font-size:15.5px; margin-bottom:6px;">${cleanText(s.titre)}</div>
+        <p style="margin:0; font-size:13.5px; line-height:1.6;">${cleanText(s.image_mentale)}</p>
+        <div class="sheet-tip-box">
           <strong>Repère intuitif :</strong> ${cleanText(s.analogie_express)}
         </div>
       </div>
 
-      <div class="sheet-cell full">
-        <div class="section-label"><span>${icon('functionSquare', 13)} Éléments clés & Relations décodées</span></div>
+      <div class="sheet-cell full tone-teal">
+        <div class="section-label"><span class="tone-lbl-teal">${icon('functionSquare', 13)} Éléments clés & Relations décodées</span></div>
         <div class="formula-grid">
           ${(s.formules_cles || []).map(f => `
             <div class="formula-item">
@@ -1067,28 +1021,28 @@ function renderVisualSheetHtml(s) {
         </div>
       </div>
 
-      <div class="sheet-cell">
-        <div class="section-label"><span style="color:var(--green);">${icon('checkCircle', 13)} Invariant à maîtriser</span></div>
-        <p style="margin:0; font-size:13px;">${cleanText(s.vrai_vs_faux?.a_retenir || '')}</p>
+      <div class="sheet-cell tone-green">
+        <div class="section-label"><span class="tone-lbl-green">${icon('checkCircle', 13)} Invariant à maîtriser</span></div>
+        <p style="margin:0; font-size:13px; line-height:1.58;">${cleanText(s.vrai_vs_faux?.a_retenir || '')}</p>
       </div>
 
-      <div class="sheet-cell">
-        <div class="section-label"><span style="color:var(--amber);">${icon('alertTriangle', 13)} Biais & erreur fréquente</span></div>
-        <p style="margin:0; font-size:13px;">${cleanText(s.vrai_vs_faux?.piege_a_eviter || '')}</p>
+      <div class="sheet-cell tone-amber">
+        <div class="section-label"><span class="tone-lbl-amber">${icon('alertTriangle', 13)} Biais & erreur fréquente</span></div>
+        <p style="margin:0; font-size:13px; line-height:1.58;">${cleanText(s.vrai_vs_faux?.piege_a_eviter || '')}</p>
       </div>
 
-      <div class="sheet-cell full">
+      <div class="sheet-cell full tone-slate">
         <div class="section-label"><span>${icon('gitBranch', 13)} Architecture visuelle du chapitre</span></div>
         <div id="vs-mermaid-box" data-mmd="${escapeHtml(s.mermaid_code || '')}" style="padding:6px; overflow-x:auto;"></div>
       </div>
 
-      <div class="sheet-cell full">
-        <div class="section-label"><span>${icon('listChecks', 13)} Protocole opératoire</span></div>
-        <ol style="margin:0; padding-left:18px; line-height:1.65; font-size:13px;">
+      <div class="sheet-cell full tone-green">
+        <div class="section-label"><span class="tone-lbl-green">${icon('listChecks', 13)} Protocole opératoire</span></div>
+        <ol class="method-step-list">
           ${(s.etapes_methode || []).map(et => `<li>${cleanText(et)}</li>`).join('')}
         </ol>
-        <div style="margin-top:10px; padding:8px 10px; border-radius:6px; background:var(--accent-soft); color:var(--accent); font-size:12.5px; font-weight:500;">
-          Rappel actif : ${cleanText(s.defi_flash || '')}
+        <div class="sheet-recall-banner">
+          <strong>Rappel actif :</strong> ${cleanText(s.defi_flash || '')}
         </div>
       </div>
     </div>
@@ -1115,21 +1069,21 @@ function renderDeepCognitiveDossierBox(box, d, inHub = false) {
     </div>
 
     <div class="sheet-grid">
-      <div class="sheet-cell full">
-        <div class="section-label"><span>${icon('brain', 13)} 1. Ancrage & Médiation Structurelle (Feuerstein MLE)</span></div>
+      <div class="sheet-cell full tone-blue">
+        <div class="section-label"><span class="tone-lbl-blue">${icon('brain', 13)} 1. Ancrage & Médiation Structurelle (Feuerstein MLE)</span></div>
         <div style="font-weight:600; font-size:15.5px; margin-bottom:6px;">${cleanText(dossier.titre)}</div>
         <p style="margin:0; font-size:13.5px; line-height:1.6;">${cleanText(dossier.ancrage_concret)}</p>
       </div>
 
-      <div class="sheet-cell full">
+      <div class="sheet-cell full tone-slate">
         <div class="section-label"><span>${icon('gitBranch', 13)} 2. Chaîne Déductive Complète (Origine & Structure de la Loi)</span></div>
-        <ol style="margin:0; padding-left:18px; line-height:1.68; font-size:13px;">
+        <ol class="method-step-list">
           ${(dossier.chaine_deductive || []).map(step => `<li>${cleanText(step)}</li>`).join('')}
         </ol>
       </div>
 
-      <div class="sheet-cell full">
-        <div class="section-label"><span>${icon('functionSquare', 13)} 3. Lois Fondamentales & Contrôle des Postulats</span></div>
+      <div class="sheet-cell full tone-teal">
+        <div class="section-label"><span class="tone-lbl-teal">${icon('functionSquare', 13)} 3. Lois Fondamentales & Contrôle des Postulats</span></div>
         <div class="formula-grid">
           ${(dossier.relations_fondamentales || []).map(r => `
             <div class="formula-item">
@@ -1140,8 +1094,8 @@ function renderDeepCognitiveDossierBox(box, d, inHub = false) {
         </div>
       </div>
 
-      <div class="sheet-cell full">
-        <div class="section-label"><span>${icon('shieldCheck', 13)} 4. Analyse des Hypothèses Concurrentes (Protocole Analytique Heuer ACH)</span></div>
+      <div class="sheet-cell full tone-amber">
+        <div class="section-label"><span class="tone-lbl-amber">${icon('shieldCheck', 13)} 4. Analyse des Hypothèses Concurrentes (Protocole Analytique Heuer ACH)</span></div>
         <div class="sheet-grid">
           ${(dossier.analyse_heuer_ach || []).map(item => `
             <div class="formula-item">
@@ -1152,8 +1106,8 @@ function renderDeepCognitiveDossierBox(box, d, inHub = false) {
         </div>
       </div>
 
-      <div class="sheet-cell full">
-        <div class="section-label"><span>${icon('layers', 13)} 5. Séquence à Estompage Progressif (Sweller & Kalyuga Worked-Example Fading)</span></div>
+      <div class="sheet-cell full tone-green">
+        <div class="section-label"><span class="tone-lbl-green">${icon('layers', 13)} 5. Séquence à Estompage Progressif (Sweller & Kalyuga Worked-Example Fading)</span></div>
         <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(210px, 1fr)); gap:8px;">
           <div class="formula-item">
             <div style="font-weight:600; font-size:12px; margin-bottom:4px;">Étape A • Guidage complet</div>
@@ -1170,8 +1124,8 @@ function renderDeepCognitiveDossierBox(box, d, inHub = false) {
         </div>
       </div>
 
-      <div class="sheet-cell full">
-        <div class="section-label"><span>${icon('graduationCap', 13)} 6. Défense Socratique Orale (Méthode Tutorial d'Oxford)</span></div>
+      <div class="sheet-cell full tone-blue">
+        <div class="section-label"><span class="tone-lbl-blue">${icon('graduationCap', 13)} 6. Défense Socratique Orale (Méthode Tutorial d'Oxford)</span></div>
         <div style="display:flex; justify-content:space-between; align-items:center; gap:12px; flex-wrap:wrap;">
           <p style="margin:0; font-size:13px; flex:1;">${cleanText(dossier.defense_oxford)}</p>
           <button type="button" class="btn-accent btn-sm" id="dc-defend-voice">${icon('waveform', 13)} Défendre à l'oral</button>
@@ -1530,6 +1484,8 @@ async function askNeuroCognitiveTutor(texte, modeVocal = false) {
 
   const activeNotion = d.notions.find(n => n.id === state.activeNotionId) || d.notions[0] || null;
   const prism = COGNITIVE_PRISMS.find(p => p.id === state.activePrism) || COGNITIVE_PRISMS[0];
+  const activePhase = inferConversationPhase(d.messages, texte);
+  syncCognitivePhaseStrip(d.messages, texte);
   const wantsVision = /sch[eé]ma|figure|image|courbe|graph|tableau|dessin/i.test(texte);
   const imageBase64 = wantsVision ? await pdfViewer.capturePageImageBase64?.(pdfViewer.currentPage).catch(() => null) : null;
 
@@ -1550,7 +1506,7 @@ async function askNeuroCognitiveTutor(texte, modeVocal = false) {
         mode_vocal: Boolean(modeVocal),
         prisme_cognitif: state.activePrism,
         prisme_prompt: prism?.prompt || '',
-        directive_calibration: buildCognitiveAdaptationDirective(state.calibration),
+        directive_calibration: buildCognitiveAdaptationDirective(state.calibration, activePhase),
         langue: state.lang,
         image_base64: imageBase64 || null
       })
@@ -1637,16 +1593,13 @@ async function askNeuroCognitiveTutor(texte, modeVocal = false) {
 
   const cit = tutorMsg.citations?.[0];
   const targetPage = cit?.page || pdfViewer.currentPage || activeNotion?.page_debut || 1;
-  const fromEl = modeVocal
-    ? document.getElementById('voice-call-dock')
-    : document.getElementById(`tutor-msg-${tutorMsg.id}`);
+  syncCognitivePhaseStrip(d.messages);
 
   setTimeout(() => {
     aller_a({
       page: targetPage,
       notionId: cit?.notion_id || tutorMsg.notion_principale || activeNotion?.id,
       extrait: cit?.extrait || activeNotion?.titre || '',
-      sourceBubbleEl: fromEl,
       force: true
     });
   }, 120);
@@ -1866,12 +1819,6 @@ function bindStudyEvents(root) {
   root.querySelectorAll('[data-quick-ask]').forEach(btn => {
     btn.addEventListener('click', () => askNeuroCognitiveTutor(btn.dataset.quickAsk, false));
   });
-  root.querySelectorAll('[data-quick-graph]').forEach(btn => {
-    btn.addEventListener('click', () => {
-      state.readerTab = 'graphe';
-      renderStudyWorkspace(root);
-    });
-  });
   root.querySelectorAll('[data-quick-exo]').forEach(btn => {
     btn.addEventListener('click', () => {
       state.view = 'exercices';
@@ -1885,14 +1832,45 @@ function bindStudyEvents(root) {
 
   const chatBox = root.querySelector('#chat-messages-box');
   if (chatBox) {
+    let speakingMsgId = null;
     chatBox.onclick = e => {
+      const speakBtn = e.target.closest('[data-speak-msg]');
+      if (speakBtn) {
+        const msgId = Number(speakBtn.dataset.speakMsg);
+        const msgObj = state.activeCoursData?.messages?.find(x => Number(x.id) === msgId);
+        if (!msgObj) return;
+        if (speakingMsgId === msgId) {
+          sensory.stopCurrentAudio();
+          speakingMsgId = null;
+          speakBtn.classList.remove('playing');
+          speakBtn.innerHTML = `${icon('volume2', 12)} <span>Écouter</span>`;
+          return;
+        }
+        chatBox.querySelectorAll('[data-speak-msg].playing').forEach(b => {
+          b.classList.remove('playing');
+          b.innerHTML = `${icon('volume2', 12)} <span>Écouter</span>`;
+        });
+        speakingMsgId = msgId;
+        speakBtn.classList.add('playing');
+        speakBtn.innerHTML = `${icon('pause', 12)} <span>Stop</span>`;
+        sensory.speakStandalone(msgObj.texte_reponse, {
+          onFinished: () => {
+            if (speakingMsgId === msgId) speakingMsgId = null;
+            if (speakBtn.isConnected) {
+              speakBtn.classList.remove('playing');
+              speakBtn.innerHTML = `${icon('volume2', 12)} <span>Écouter</span>`;
+            }
+          }
+        });
+        return;
+      }
+
       const cit = e.target.closest('[data-cit-page]');
       if (cit) {
         aller_a({
           page: Number(cit.dataset.citPage),
           notionId: cit.dataset.citNotion || null,
           extrait: cit.dataset.citExtrait || '',
-          sourceBubbleEl: document.getElementById(cit.dataset.citMsg),
           force: true
         });
       }
@@ -1920,15 +1898,15 @@ function bindStudyEvents(root) {
 function populateVoicePicker() {
   const sel = document.getElementById('voice-select-picker');
   if (!sel) return;
-  const voices = sensory.getRankedFrenchVoices();
-  if (!voices.length) {
-    sel.innerHTML = `<option value="">Voix FR</option>`;
-    return;
-  }
-  sel.innerHTML = voices
-    .slice(0, 8)
-    .map(v => `<option value="${escapeHtml(v.voiceURI)}" ${v.voiceURI === sensory.preferredVoiceURI ? 'selected' : ''}>${escapeHtml(v.name.replace(/Microsoft |Online |\(Natural\)|- French.*/gi, '').trim() || v.name)}</option>`)
-    .join('');
+  const localVoices = sensory.getRankedFrenchVoices().slice(0, 6);
+  const geminiOpts = GEMINI_VOICE_PRESETS.map(
+    v => `<option value="${escapeHtml(v.id)}" ${v.id === sensory.preferredVoiceURI ? 'selected' : ''}>${escapeHtml(v.label)}</option>`
+  ).join('');
+  const localOpts = localVoices.map(
+    v => `<option value="${escapeHtml(v.voiceURI)}" ${v.voiceURI === sensory.preferredVoiceURI ? 'selected' : ''}>${escapeHtml(v.name.replace(/Microsoft |Online |\(Natural\)|- French.*/gi, '').trim() || v.name)}</option>`
+  ).join('');
+
+  sel.innerHTML = `<optgroup label="Voix Humaines Gemini">${geminiOpts}</optgroup>${localOpts ? `<optgroup label="Voix locales (hors-ligne)">${localOpts}</optgroup>` : ''}`;
   sel.onchange = () => {
     sensory.preferredVoiceURI = sel.value;
     localStorage.setItem('ap_voice_uri', sel.value);
@@ -2592,6 +2570,18 @@ async function renderCognitiveAndSettings(root) {
       </section>
 
       <section class="card" style="margin-bottom:16px;">
+        <div class="section-label"><span>${icon('sparkles', 13)} Évolution cognitive en 4 phases fluides (interaction humaniste)</span></div>
+        <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(210px, 1fr)); gap:10px;">
+          ${COGNITIVE_PHASES.map(ph => `
+            <div class="phase-detail-card">
+              <div style="font-weight:600; font-size:13px; color:var(--accent); margin-bottom:4px;">${escapeHtml(ph.title)}</div>
+              <div style="font-size:12px; color:var(--text-muted); line-height:1.5;">${escapeHtml(ph.desc)}</div>
+            </div>
+          `).join('')}
+        </div>
+      </section>
+
+      <section class="card" style="margin-bottom:16px;">
         <div class="section-label"><span>${icon('globe', 13)} ${cleanText(t('profile_lang_title'))}</span></div>
         <div style="font-size:12.5px; color:var(--text-muted); margin-bottom:10px;">${cleanText(t('profile_lang_hint'))}</div>
         <label class="field" style="max-width:340px;">
@@ -2844,7 +2834,7 @@ async function applyUILanguage(code, persistRemote = false) {
 
   const lblSlot = document.getElementById('lbl-sound-slot');
   if (lblSlot) lblSlot.textContent = sensory.soundEnabled ? t('sound_on') : t('sound_muted');
-  applyTheme(document.documentElement.dataset.theme || 'dark');
+  applyTheme(document.documentElement.dataset.theme || 'light');
 
   if (persistRemote) {
     api('/api/utilisateur/langue', {
@@ -2889,7 +2879,14 @@ document.getElementById('btn-sound-toggle')?.addEventListener('click', () => {
   if (lblSlot) lblSlot.textContent = sensory.soundEnabled ? t('sound_on') : t('sound_muted');
 });
 
+sensory.setSpeechFetcher(({ text, voice, lang }) =>
+  api('/api/voix/synthese', {
+    method: 'POST',
+    body: JSON.stringify({ texte: text, voix: voice, langue: lang })
+  })
+);
 hydrateStaticIcons();
+populateVoicePicker();
 applyUILanguage(state.lang, false);
-applyTheme(localStorage.getItem('ap_theme') || 'dark');
+applyTheme(localStorage.getItem('ap_theme') || 'light');
 renderApp();

@@ -25,7 +25,9 @@ import {
   streamServiceIA,
   selectRelevantChunks,
   verifyCitationsInCourse,
-  tokenizeFr
+  tokenizeFr,
+  synthesizeSpeechGemini,
+  GEMINI_TTS_VOICES
 } from './ia.mjs';
 import {
   detectSubjectAutomatically,
@@ -699,6 +701,33 @@ const server = http.createServer(async (req, res) => {
       }
     }
 
+    // Synthèse vocale neuronale humaine Gemini 3.8 Flash TTS (zéro voix robotique navigateur)
+    if (pathname === '/api/voix/synthese' && req.method === 'POST') {
+      const body = await readBody(req);
+      const texte = String(body?.texte || '').trim();
+      const voix = String(body?.voix || 'Sulafat').trim();
+      const langue = String(body?.langue || user.langue || 'fr').trim();
+
+      if (!texte) {
+        return sendJson(res, 400, { ok: false, erreur: 'Le paramètre texte est requis.' });
+      }
+
+      try {
+        const tts = await synthesizeSpeechGemini({ text: texte, voice: voix, language: langue });
+        return sendJson(res, 200, {
+          ok: true,
+          mime_type: tts.mime_type,
+          audio_base64: tts.audio_base64,
+          voix: tts.voice,
+          voix_disponibles: GEMINI_TTS_VOICES,
+          modele: tts.modele,
+          cache: Boolean(tts.cache)
+        });
+      } catch (err) {
+        return sendJson(res, 502, { ok: false, erreur: `Synthèse vocale indisponible : ${err.message}` });
+      }
+    }
+
     // Enregistrement d'une réponse générée directement par Gemini depuis le navigateur + vérification stricte des citations PDF
     const matchEnreg = pathname.match(/^\/api\/conversations\/(\d+)\/enregistrer$/);
     if (matchEnreg && req.method === 'POST') {
@@ -732,7 +761,10 @@ const server = http.createServer(async (req, res) => {
       };
       store.data.messages.push(userMsg);
 
-      const verifiedCitations = verifyCitationsInCourse(reponse_structuree.citations || [], cours, notions);
+      const verifiedCitations = verifyCitationsInCourse(reponse_structuree.citations || [], cours, notions, {
+        allowExercises: /\b(exercice|exo|probleme|corrige)\b/i.test(String(texte_eleve || '')),
+        allowToc: /\b(sommaire|table des matieres)\b/i.test(String(texte_eleve || ''))
+      });
       let provenance = reponse_structuree.provenance || 'cours';
       let actionInterface = reponse_structuree.action_interface || (verifiedCitations.length > 0 ? 'aller_a_passage' : 'aucune');
 
@@ -1337,23 +1369,23 @@ const server = http.createServer(async (req, res) => {
       const relevantChunks = selectRelevantChunks(cours, morceaux, texte, 6);
       const visiblePageObj = (cours.pages || []).find(p => p.page === Number(page_visible));
       const chunkPages = new Set(relevantChunks.map(m => Number(m.page)));
-      const contextBlocks = relevantChunks.map(m => `[Page ${m.page}]\n${m.texte}`);
+      const contextBlocks = relevantChunks.map(m => `[PAGE_PDF ${m.page}]\n${m.texte}`);
       if (visiblePageObj && !chunkPages.has(visiblePageObj.page)) {
-        contextBlocks.unshift(`[Page visible actuellement : Page ${visiblePageObj.page}]\n${visiblePageObj.text.slice(0, 2600)}`);
+        contextBlocks.unshift(`[PAGE_PDF ${visiblePageObj.page} (actuellement affichée)]\n${visiblePageObj.text.slice(0, 2600)}`);
       }
       const courseContext = cours.texte_nettoye.length <= 45000
-        ? cours.texte_nettoye
+        ? (cours.pages || []).map(p => `[PAGE_PDF ${p.page}]\n${p.text}`).join('\n\n---\n\n').slice(0, 45000)
         : contextBlocks.join('\n\n---\n\n').slice(0, 26000);
 
       const recentHistory = store.data.messages
         .filter(m => m.conversation_id === conv.id)
-        .slice(-8)
+        .slice(-10)
         .map(m => `${m.role === 'eleve' ? 'Apprenant' : 'Tuteur'}: ${m.texte_reponse}`)
         .join('\n');
 
       const styleDirective = mode_vocal
-        ? 'MODE APPEL VOCAL ACTIF : réponds en 3 à 4 phrases courtes, fluides et naturelles à dire à voix haute, sans liste à puces ni mise en forme lourde.'
-        : 'Rédige clairement avec formules LaTeX ($...$ ou $$...$$) si pertinent, et ZÉRO emoji.';
+        ? 'MODE CONVERSATION VOCALE HUMAINE : exprime-toi en 3 à 4 phrases fluides, chaleureuses et naturelles comme un vrai mentor à voix haute ; prononce toute relation en mots naturels (jamais de LaTeX brut, ni de puces, ni de tirets).'
+        : 'Écris dans un français vivant, structuré et fluide, avec formules LaTeX ($...$ ou $$...$$) si utile, et ZÉRO emoji.';
       const langRule = buildBackendLanguageRule(langue);
 
       res.writeHead(200, {
@@ -1369,19 +1401,26 @@ const server = http.createServer(async (req, res) => {
       const streamRes = await streamServiceIA({
         utilisateur: user,
         fonction: mode_vocal ? 'tuteur_appel_vocal_sse' : 'tuteur_chat_sse',
-        roleSysteme: `Tu es un tuteur d'élite aligné sur LearnLM (Google DeepMind) et l'étude anti-béquille (Bastani et al.).
-Règles pédagogiques strictes :
-1. Ne récite JAMAIS le cours mot à mot : fais comprendre le "pourquoi" causal, donne une intuition ou analogie concrète, puis relie à la rigueur formelle.
-2. Évite l'effet béquille : si l'élève pose un exercice à faire, guide-le étape par étape avec une piste et demande-lui sa démarche avant de livrer toute la réponse finale (sauf s'il demande une définition directe).
-3. Distinction explicite des sources : cite un court passage exact (6 à 14 mots) de votre document sous la forme : D'après votre cours (Page X) : « extrait exact ». Si tu ajoutes un complément hors document, écris « Complément scientifique : ... ».
-4. ${styleDirective}
-5. ${langRule}
-${directive_calibration ? `Calibration élève : ${directive_calibration}` : ''}
+        roleSysteme: `Tu es WISE, un mentor intellectuel mûr, humaniste et d'une grande clarté d'esprit, aligné sur LearnLM et la médiation cognitive de Feuerstein.
+Avant de répondre, prends un vrai recul réflexif sur ce que l'apprenant cherche à saisir en profondeur et sur l'erreur subtile qu'il pourrait faire.
+
+ÉVOLUTION COGNITIVE EN 4 PHASES FLUIDES (sans jamais afficher de titres mécaniques "Phase 1/2/3/4") :
+1. Accueil & Intuition humaine : ouvre par une image simple, parlante et ancrée dans le réel avant tout formalisme.
+2. Modélisation claire & ancrée dans le cours : explique le pourquoi causal en t'appuyant sur le passage exact de la leçon (toujours utiliser le numéro de page entre crochets [PAGE_PDF X] — jamais le numéro imprimé s'il diffère, et éviter de citer le sommaire ou les exercices sauf si l'apprenant demande un exercice). Ne récite jamais mot à mot.
+3. Échange diagnostique vivant : plutôt qu'un questionnaire froid, pose une question courte, naturelle et bienveillante (ou propose une piste à compléter si c'est un exercice) pour sentir si le raisonnement tient debout, et adapte ton explication s'il hésite.
+4. Envol & autonomie : dès que la base est comprise, invite doucement à un léger cas limite ou transfert.
+
+RÈGLES STRICTES :
+- Distinction explicite des sources : insère une courte citation fidèle du document sous la forme exacte : D'après votre cours (Page X) : « extrait exact de 6 à 14 mots ». Pour tout apport extérieur, précise « Complément scientifique : ... ».
+- ${styleDirective}
+- ${langRule}
+${directive_calibration ? `Calibration & phase active : ${directive_calibration}` : ''}
 ${prisme_prompt ? `Angle cognitif : ${prisme_prompt}` : ''}
-6. Termine idéalement par une brève ligne « Vérification active : ... » avec une mini-question pour valider la compréhension réelle.`,
+${mode_vocal ? '- Ne mets PAS de bloc « Vérification active : » figé en vocal : glisse ton questionnement naturellement dans la dernière phrase.' : '- En mode texte, tu peux conclure par une brève ligne douce « Vérification active : ... » avec une question précise et humaine.'}`,
         contexte: courseContext,
         tache: `Notion active : ${activeNotion ? `${activeNotion.titre} (p.${activeNotion.page_debut})` : 'Aucune'} | Page visible : ${page_visible}\nHistorique récent :\n${recentHistory}\n\nDemande de l'apprenant : ${texte}`,
         imageBase64: image_base64 || null,
+        temperature: 0.42,
         onDelta: chunkText => {
           sendSse('delta', { text: chunkText });
         },
@@ -1401,26 +1440,32 @@ ${prisme_prompt ? `Angle cognitif : ${prisme_prompt}` : ''}
 
       const fullReply = String(streamRes.text || '').trim();
       const candidateCitations = [];
-      const quoteMatches = [...fullReply.matchAll(/(?:Page|p\.)\s*(\d{1,3})[^«\n]{0,30}«([^»]{6,140})»/gi)];
+      const quoteMatches = [...fullReply.matchAll(/(?:PAGE_PDF|Page|p\.)\s*(\d{1,3})[^«\n]{0,30}«([^»]{6,140})»/gi)];
       for (const m of quoteMatches) {
         candidateCitations.push({ page: Number(m[1]), extrait: m[2].trim() });
       }
       if (candidateCitations.length === 0) {
         const plainQuotes = [...fullReply.matchAll(/«([^»]{8,140})»/g)];
         for (const m of plainQuotes) {
-          candidateCitations.push({ page: Number(page_visible) || 1, extrait: m[1].trim() });
+          candidateCitations.push({ page: Number(relevantChunks[0]?.page || page_visible) || 1, extrait: m[1].trim() });
         }
       }
 
-      let verifiedCitations = verifyCitationsInCourse(candidateCitations, cours, notions);
+      const citOpts = {
+        preferredPages: relevantChunks.map(c => Number(c.page)),
+        allowExercises: /\b(exercice|exo|probleme|corrige|entrainement|td|tp)\b/i.test(texte),
+        allowToc: /\b(sommaire|table des matieres|plan du livre)\b/i.test(texte)
+      };
+
+      let verifiedCitations = verifyCitationsInCourse(candidateCitations, cours, notions, citOpts);
       if (verifiedCitations.length === 0 && (relevantChunks[0] || visiblePageObj)) {
         const refChunk = relevantChunks[0] || { page: visiblePageObj.page, texte: visiblePageObj.text, notion_id: activeNotion?.id };
         const bestLine = String(refChunk.texte || '')
           .split(/\n+/)
           .map(l => l.trim())
-          .find(l => l.length >= 16 && l.length <= 120 && !/^\[\s*Page/i.test(l));
+          .find(l => l.length >= 16 && l.length <= 120 && !/^\[\s*(?:PAGE_PDF|Page)/i.test(l));
         if (bestLine) {
-          verifiedCitations = verifyCitationsInCourse([{ page: refChunk.page || 1, extrait: bestLine, notion_id: refChunk.notion_id }], cours, notions);
+          verifiedCitations = verifyCitationsInCourse([{ page: refChunk.page || 1, extrait: bestLine, notion_id: refChunk.notion_id }], cours, notions, citOpts);
         }
       }
 
@@ -1499,8 +1544,8 @@ ${prisme_prompt ? `Angle cognitif : ${prisme_prompt}` : ''}
       // Section 2.5 : < 60 000 caractères -> tout le cours ; sinon top 6 morceaux les plus proches
       const relevantChunks = selectRelevantChunks(cours, morceaux, texte, 6);
       const courseContext = cours.texte_nettoye.length <= 60000
-        ? cours.texte_nettoye
-        : relevantChunks.map(m => `[Page ${m.page}]\n${m.texte}`).join('\n\n---\n\n');
+        ? (cours.pages || []).map(p => `[PAGE_PDF ${p.page}]\n${p.text}`).join('\n\n---\n\n')
+        : relevantChunks.map(m => `[PAGE_PDF ${m.page}]\n${m.texte}`).join('\n\n---\n\n');
 
       const recentHistory = store.data.messages
         .filter(m => m.conversation_id === conv.id)
@@ -1548,7 +1593,11 @@ ${prisme_prompt ? `Angle cognitif : ${prisme_prompt}` : ''}
       });
 
       const structured = iaRes.data || {};
-      const verifiedCitations = verifyCitationsInCourse(structured.citations || [], cours, notions);
+      const verifiedCitations = verifyCitationsInCourse(structured.citations || [], cours, notions, {
+        preferredPages: relevantChunks.map(c => Number(c.page)),
+        allowExercises: /\b(exercice|exo|probleme|corrige|entrainement|td|tp)\b/i.test(texte),
+        allowToc: /\b(sommaire|table des matieres|plan du livre)\b/i.test(texte)
+      });
       let provenance = structured.provenance || 'cours';
       let actionInterface = structured.action_interface || 'aucune';
 

@@ -1,74 +1,84 @@
 /* ============================================================================
-   AGENT PÉDAGOGUE v3.0 — APPLE macOS HIG × SHADCN/UI × UNSLOP × FLUID
-   Zéro dégradé violet • Zéro bouton pilule • Zéro emoji • Chrome silencieux
+   AGENT PÉDAGOGUE / WISE v3.5 — DESIGN 2026 APAISANT (BLANC CASSÉ & TEINTES DILUÉES)
+   Zéro dégradé violet • Zéro flou GPU coûteux • Zéro flèche • Translucidité douce
    ============================================================================ */
 
 :root,
 [data-theme="light"] {
-  --bg-app: #f5f5f7;
-  --bg-panel: #ffffff;
-  --bg-card: #ffffff;
-  --bg-muted: #f2f2f5;
-  --bg-recessed: #e8e8ed;
-  --bg-pdf-well: #e5e5ea;
-  --bg-input: #ffffff;
-  --sidebar-bg: rgba(244, 244, 246, 0.88);
-  --border: #e4e4e7;
-  --border-strong: #d4d4d8;
-  --text-main: #1d1d1f;
-  --text-muted: #6e6e73;
-  --text-subtle: #86868b;
-  --primary: #18181b;
-  --primary-fg: #ffffff;
-  --primary-hover: #27272a;
-  --accent: #0071e3;
-  --accent-soft: rgba(0, 113, 227, 0.09);
-  --accent-border: rgba(0, 113, 227, 0.36);
-  --green: #1e8e3e;
-  --green-soft: rgba(30, 142, 62, 0.1);
-  --amber: #b45309;
-  --amber-soft: rgba(180, 83, 9, 0.1);
-  --red: #d93025;
-  --red-soft: rgba(217, 48, 37, 0.09);
-  --shadow-xs: 0 1px 2px rgba(0, 0, 0, 0.04);
-  --shadow-md: 0 8px 24px rgba(0, 0, 0, 0.08);
-  --shadow-sheet: 0 4px 18px rgba(0, 0, 0, 0.1), 0 1px 3px rgba(0, 0, 0, 0.06);
-  --radius-sm: 6px;
-  --radius-md: 8px;
-  --radius-lg: 10px;
+  --bg-app: #f6f4ef;
+  --bg-panel: rgba(252, 251, 248, 0.94);
+  --bg-card: rgba(254, 253, 250, 0.95);
+  --bg-muted: rgba(226, 236, 242, 0.44);
+  --bg-recessed: rgba(215, 229, 237, 0.56);
+  --bg-pdf-well: #ece8df;
+  --bg-input: rgba(255, 254, 251, 0.96);
+  --sidebar-bg: rgba(241, 245, 242, 0.92);
+  --border: rgba(45, 68, 89, 0.11);
+  --border-strong: rgba(45, 68, 89, 0.21);
+  --text-main: #22303c;
+  --text-muted: #586977;
+  --text-subtle: #7c8b98;
+  --primary: #3b719f;
+  --primary-fg: #fbfaf7;
+  --primary-hover: #306089;
+  --accent: #4481b5;
+  --accent-soft: rgba(68, 129, 181, 0.11);
+  --accent-border: rgba(68, 129, 181, 0.30);
+  --green: #3a8b68;
+  --green-soft: rgba(58, 139, 104, 0.11);
+  --green-border: rgba(58, 139, 104, 0.30);
+  --teal: #348794;
+  --teal-soft: rgba(52, 135, 148, 0.10);
+  --teal-border: rgba(52, 135, 148, 0.28);
+  --amber: #b8792e;
+  --amber-soft: rgba(184, 121, 46, 0.11);
+  --amber-border: rgba(184, 121, 46, 0.30);
+  --red: #c45750;
+  --red-soft: rgba(196, 87, 80, 0.10);
+  --shadow-xs: 0 1px 3px rgba(34, 48, 60, 0.05);
+  --shadow-md: 0 10px 28px rgba(34, 48, 60, 0.08);
+  --shadow-sheet: 0 6px 20px rgba(34, 48, 60, 0.09), 0 1px 3px rgba(34, 48, 60, 0.05);
+  --radius-sm: 8px;
+  --radius-md: 12px;
+  --radius-lg: 15px;
   --ease-fluid: cubic-bezier(0.16, 1, 0.3, 1);
 }
 
 [data-theme="slate"],
 [data-theme="dark"] {
-  --bg-app: #0c0c0e;
-  --bg-panel: #161618;
-  --bg-card: #161618;
-  --bg-muted: #1f1f23;
-  --bg-recessed: #242429;
-  --bg-pdf-well: #111114;
-  --bg-input: #1b1b1f;
-  --sidebar-bg: rgba(20, 20, 23, 0.9);
-  --border: #27272a;
-  --border-strong: #3f3f46;
-  --text-main: #f5f5f7;
-  --text-muted: #a1a1aa;
-  --text-subtle: #71717a;
-  --primary: #f4f4f5;
-  --primary-fg: #09090b;
-  --primary-hover: #e4e4e7;
-  --accent: #0a84ff;
-  --accent-soft: rgba(10, 132, 255, 0.14);
-  --accent-border: rgba(10, 132, 255, 0.45);
-  --green: #30d158;
-  --green-soft: rgba(48, 209, 88, 0.14);
-  --amber: #f59e0b;
-  --amber-soft: rgba(245, 158, 11, 0.14);
-  --red: #ff453a;
-  --red-soft: rgba(255, 69, 58, 0.14);
-  --shadow-xs: 0 1px 2px rgba(0, 0, 0, 0.3);
-  --shadow-md: 0 12px 32px rgba(0, 0, 0, 0.48);
-  --shadow-sheet: 0 8px 28px rgba(0, 0, 0, 0.45);
+  --bg-app: #131922;
+  --bg-panel: rgba(23, 31, 42, 0.94);
+  --bg-card: rgba(27, 36, 49, 0.94);
+  --bg-muted: rgba(41, 56, 74, 0.52);
+  --bg-recessed: rgba(52, 70, 92, 0.58);
+  --bg-pdf-well: #10151d;
+  --bg-input: rgba(31, 42, 57, 0.96);
+  --sidebar-bg: rgba(20, 28, 38, 0.96);
+  --border: rgba(164, 192, 218, 0.13);
+  --border-strong: rgba(164, 192, 218, 0.25);
+  --text-main: #edf2f7;
+  --text-muted: #9eb0c2;
+  --text-subtle: #76889b;
+  --primary: #639ccf;
+  --primary-fg: #0d141c;
+  --primary-hover: #79addb;
+  --accent: #6aa4d4;
+  --accent-soft: rgba(106, 164, 212, 0.15);
+  --accent-border: rgba(106, 164, 212, 0.36);
+  --green: #5eb892;
+  --green-soft: rgba(94, 184, 146, 0.15);
+  --green-border: rgba(94, 184, 146, 0.36);
+  --teal: #5eb2bd;
+  --teal-soft: rgba(94, 178, 189, 0.15);
+  --teal-border: rgba(94, 178, 189, 0.34);
+  --amber: #d9a05b;
+  --amber-soft: rgba(217, 160, 91, 0.15);
+  --amber-border: rgba(217, 160, 91, 0.34);
+  --red: #e07a73;
+  --red-soft: rgba(224, 122, 115, 0.15);
+  --shadow-xs: 0 1px 3px rgba(0, 0, 0, 0.28);
+  --shadow-md: 0 12px 32px rgba(0, 0, 0, 0.42);
+  --shadow-sheet: 0 8px 28px rgba(0, 0, 0, 0.38);
 }
 
 * {
@@ -84,10 +94,20 @@ html, body {
   font-size: 14px;
   line-height: 1.5;
   letter-spacing: -0.011em;
-  background: var(--bg-app);
+  background-color: var(--bg-app);
+  background-image:
+    radial-gradient(640px 420px at 14% 8%, rgba(68, 129, 181, 0.065), transparent 70%),
+    radial-gradient(580px 380px at 88% 90%, rgba(58, 139, 104, 0.06), transparent 70%);
   color: var(--text-main);
   -webkit-font-smoothing: antialiased;
   text-rendering: optimizeLegibility;
+}
+
+[data-theme="dark"] body,
+[data-theme="slate"] body {
+  background-image:
+    radial-gradient(640px 420px at 14% 8%, rgba(106, 164, 212, 0.07), transparent 70%),
+    radial-gradient(580px 380px at 88% 90%, rgba(94, 184, 146, 0.06), transparent 70%);
 }
 
 button, input, select, textarea {
@@ -120,22 +140,7 @@ button:disabled {
   display: none !important;
 }
 
-/* Couche Flèche Vectorielle Apple Bleu Système */
-#arrow-overlay {
-  position: fixed;
-  inset: 0;
-  width: 100vw;
-  height: 100vh;
-  pointer-events: none;
-  z-index: 1200;
-  opacity: 0;
-  transition: opacity 220ms var(--ease-fluid);
-}
-#arrow-overlay.visible {
-  opacity: 1;
-}
-
-/* Squelette macOS */
+/* Squelette macOS 2026 */
 .app-shell {
   display: grid;
   grid-template-columns: 212px minmax(0, 1fr);
@@ -206,9 +211,10 @@ button:disabled {
 }
 
 .nav-item.active {
-  background: var(--bg-recessed);
-  color: var(--text-main);
+  background: var(--accent-soft);
+  color: var(--accent);
   font-weight: 600;
+  box-shadow: inset 0 0 0 1px var(--accent-border);
 }
 
 .nav-item.active .nav-ico {
@@ -469,17 +475,17 @@ button:disabled {
 }
 
 .pdf-focus-callout {
-  transition: top 360ms var(--ease-fluid), left 360ms var(--ease-fluid), width 360ms var(--ease-fluid), height 360ms var(--ease-fluid);
+  transition: opacity 280ms var(--ease-fluid), transform 280ms var(--ease-fluid), top 360ms var(--ease-fluid), left 360ms var(--ease-fluid), width 360ms var(--ease-fluid), height 360ms var(--ease-fluid);
 }
 
 .pdf-focus-callout::after {
   content: '';
   position: absolute;
   inset: -4px;
-  border-radius: 8px;
-  border: 1px solid var(--accent);
-  opacity: 0.45;
-  animation: calloutPulse 2.1s ease-in-out infinite;
+  border-radius: 10px;
+  border: 1.5px solid var(--accent-border);
+  opacity: 0.5;
+  animation: calloutPulse 2.2s ease-in-out infinite;
   pointer-events: none;
 }
 
@@ -503,7 +509,7 @@ button:disabled {
 .btn-primary {
   background: var(--primary);
   color: var(--primary-fg);
-  border: 1px solid var(--primary);
+  border: 1px solid rgba(59, 113, 159, 0.35);
   border-radius: var(--radius-sm);
   padding: 7px 14px;
   font-size: 13px;
@@ -511,30 +517,31 @@ button:disabled {
   display: inline-flex;
   align-items: center;
   gap: 6px;
+  box-shadow: var(--shadow-xs);
 }
 .btn-primary:hover {
   background: var(--primary-hover);
 }
 
 .btn-accent {
-  background: var(--accent);
-  color: #ffffff;
-  border: 1px solid var(--accent);
+  background: var(--green-soft);
+  color: var(--green);
+  border: 1px solid var(--green-border);
   border-radius: var(--radius-sm);
   padding: 6px 12px;
   font-size: 12.5px;
-  font-weight: 500;
+  font-weight: 600;
   display: inline-flex;
   align-items: center;
   gap: 6px;
 }
 .btn-accent:hover {
-  opacity: 0.92;
+  background: rgba(58, 139, 104, 0.18);
 }
 
 .btn-outline,
 .btn-ghost {
-  background: var(--bg-panel);
+  background: rgba(255, 254, 251, 0.72);
   color: var(--text-main);
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
@@ -544,6 +551,12 @@ button:disabled {
   display: inline-flex;
   align-items: center;
   gap: 6px;
+}
+[data-theme="dark"] .btn-outline,
+[data-theme="dark"] .btn-ghost,
+[data-theme="slate"] .btn-outline,
+[data-theme="slate"] .btn-ghost {
+  background: rgba(255, 255, 255, 0.04);
 }
 .btn-outline:hover,
 .btn-ghost:hover {
@@ -814,35 +827,36 @@ button:disabled {
   z-index: 6;
 }
 
-/* Encadrement visuel direct sur le document PDF lorsqu'on discute d'une notion */
+/* Encadrement visuel doux à l'arrivée sur la zone exacte du PDF (sans flèches) */
 .pdf-focus-callout {
   position: absolute;
-  border: 2px solid var(--accent);
-  background: rgba(0, 113, 227, 0.08);
-  border-radius: var(--radius-sm);
-  box-shadow: 0 0 0 4px rgba(0, 113, 227, 0.12);
-  animation: focusReveal 240ms var(--ease-fluid);
+  border: 2px solid rgba(68, 129, 181, 0.72);
+  background: rgba(68, 129, 181, 0.10);
+  border-radius: 10px;
+  box-shadow: 0 0 0 5px rgba(68, 129, 181, 0.11);
+  opacity: 0;
+  transform: scale(0.985);
 }
-
-@keyframes focusReveal {
-  from { opacity: 0; transform: scale(0.985); }
-  to { opacity: 1; transform: scale(1); }
+.pdf-focus-callout.arrived {
+  opacity: 1;
+  transform: scale(1);
 }
 
 .pdf-focus-badge {
   position: absolute;
-  top: -23px;
+  top: -24px;
   left: -2px;
-  background: var(--accent);
-  color: #ffffff;
+  background: rgba(59, 113, 159, 0.94);
+  color: #fbfaf7;
   font-size: 10.5px;
   font-weight: 600;
-  padding: 2px 7px;
-  border-radius: 4px;
+  padding: 2px 8px;
+  border-radius: 6px;
   display: inline-flex;
   align-items: center;
   gap: 4px;
   white-space: nowrap;
+  box-shadow: var(--shadow-xs);
 }
 
 .pdf-page-badge {
@@ -889,7 +903,7 @@ button:disabled {
   background: rgba(250, 204, 21, 0.25);
 }
 
-/* Barre flottante de contrôle PDF (Zoom & Pages — angles 8px, style Aperçu macOS) */
+/* Barre flottante de contrôle PDF (Slate doux 2026) */
 .pdf-floating-bar {
   position: absolute;
   bottom: 12px;
@@ -899,10 +913,10 @@ button:disabled {
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  padding: 4px 8px;
+  padding: 4px 10px;
   border-radius: var(--radius-md);
-  background: rgba(24, 24, 27, 0.96);
-  color: #f5f5f7;
+  background: rgba(29, 43, 58, 0.94);
+  color: #f6f4ef;
   font-size: 12px;
   font-variant-numeric: tabular-nums;
   box-shadow: var(--shadow-md);
@@ -1114,7 +1128,46 @@ button:disabled {
   font-variant-numeric: tabular-nums;
 }
 
-/* ================= PANNEAU CONVERSATION & PRISMES ================= */
+/* ================= PANNEAU CONVERSATION, 4 PHASES & PRISMES ================= */
+.cognitive-phase-strip {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 5px;
+  padding: 7px 10px;
+  border-bottom: 1px solid var(--border);
+  background: var(--bg-panel);
+}
+.phase-pill {
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--text-subtle);
+  background: var(--bg-muted);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  padding: 3px 6px;
+  text-align: center;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.phase-pill.done {
+  background: var(--green-soft);
+  border-color: var(--green-border);
+  color: var(--green);
+}
+.phase-pill.active {
+  background: var(--accent-soft);
+  border-color: var(--accent-border);
+  color: var(--accent);
+  font-weight: 600;
+}
+.phase-detail-card {
+  background: var(--bg-muted);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  padding: 11px 13px;
+}
+
 .prism-bar {
   display: flex;
   gap: 4px;
@@ -1160,21 +1213,51 @@ button:disabled {
 
 .chat-bubble {
   max-width: 92%;
-  padding: 10px 13px;
+  padding: 11px 14px;
   border-radius: var(--radius-md);
-  line-height: 1.55;
+  line-height: 1.58;
   font-size: 13.5px;
 }
 .chat-bubble.eleve {
   align-self: flex-end;
-  background: var(--primary);
-  color: var(--primary-fg);
+  background: var(--accent-soft);
+  border: 1px solid var(--accent-border);
+  color: var(--text-main);
 }
 .chat-bubble.tuteur {
   align-self: flex-start;
-  background: var(--bg-muted);
+  background: var(--bg-card);
   border: 1px solid var(--border);
+  border-left: 3px solid var(--green-border);
   color: var(--text-main);
+  box-shadow: var(--shadow-xs);
+}
+.bubble-meta-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+.btn-listen-inline {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--accent-border);
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 11px;
+  font-weight: 500;
+}
+.btn-listen-inline:hover {
+  background: rgba(68, 129, 181, 0.2);
+}
+.btn-listen-inline.playing {
+  background: var(--green-soft);
+  border-color: var(--green-border);
+  color: var(--green);
 }
 
 .metacog-box {
@@ -1305,7 +1388,7 @@ button:disabled {
   transform: translateX(13px);
 }
 
-/* ================= FICHES DE SYNTHÈSE BENTO SOBRES ================= */
+/* ================= FICHES DE RÉVISION COLORÉES & STRUCTURÉES (TEINTES DILUÉES 2026) ================= */
 .sheet-grid {
   display: grid;
   grid-template-columns: repeat(2, 1fr);
@@ -1315,33 +1398,101 @@ button:disabled {
   background: var(--bg-card);
   border: 1px solid var(--border);
   border-radius: var(--radius-md);
-  padding: 14px 16px;
+  padding: 15px 17px;
+  box-shadow: var(--shadow-xs);
 }
 .sheet-cell.full {
   grid-column: 1 / -1;
 }
+.sheet-cell.tone-blue {
+  background: rgba(68, 129, 181, 0.075);
+  border-color: var(--accent-border);
+  border-left: 3.5px solid var(--accent);
+}
+.sheet-cell.tone-teal {
+  background: rgba(52, 135, 148, 0.075);
+  border-color: var(--teal-border);
+  border-left: 3.5px solid var(--teal);
+}
+.sheet-cell.tone-green {
+  background: rgba(58, 139, 104, 0.08);
+  border-color: var(--green-border);
+  border-left: 3.5px solid var(--green);
+}
+.sheet-cell.tone-amber {
+  background: rgba(184, 121, 46, 0.085);
+  border-color: var(--amber-border);
+  border-left: 3.5px solid var(--amber);
+}
+.sheet-cell.tone-slate {
+  background: rgba(215, 229, 237, 0.34);
+  border-color: var(--border-strong);
+  border-left: 3.5px solid var(--primary);
+}
+[data-theme="dark"] .sheet-cell.tone-blue,
+[data-theme="slate"] .sheet-cell.tone-blue { background: rgba(106, 164, 212, 0.11); }
+[data-theme="dark"] .sheet-cell.tone-teal,
+[data-theme="slate"] .sheet-cell.tone-teal { background: rgba(94, 178, 189, 0.11); }
+[data-theme="dark"] .sheet-cell.tone-green,
+[data-theme="slate"] .sheet-cell.tone-green { background: rgba(94, 184, 146, 0.11); }
+[data-theme="dark"] .sheet-cell.tone-amber,
+[data-theme="slate"] .sheet-cell.tone-amber { background: rgba(217, 160, 91, 0.11); }
+[data-theme="dark"] .sheet-cell.tone-slate,
+[data-theme="slate"] .sheet-cell.tone-slate { background: rgba(52, 70, 92, 0.38); }
+
+.tone-lbl-blue { color: var(--accent); }
+.tone-lbl-teal { color: var(--teal); }
+.tone-lbl-green { color: var(--green); }
+.tone-lbl-amber { color: var(--amber); }
+
+.sheet-tip-box {
+  margin-top: 10px;
+  padding: 9px 12px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-card);
+  border: 1px solid var(--accent-border);
+  font-size: 12.5px;
+  color: var(--text-muted);
+}
+.method-step-list {
+  margin: 0;
+  padding-left: 20px;
+  line-height: 1.68;
+  font-size: 13px;
+}
+.sheet-recall-banner {
+  margin-top: 10px;
+  padding: 9px 12px;
+  border-radius: var(--radius-sm);
+  background: var(--accent-soft);
+  border: 1px solid var(--accent-border);
+  color: var(--accent);
+  font-size: 12.5px;
+  font-weight: 500;
+}
+
 .formula-grid {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
   gap: 8px;
 }
 .formula-item {
-  background: var(--bg-muted);
+  background: var(--bg-card);
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
-  padding: 9px 11px;
+  padding: 10px 12px;
   font-size: 12.5px;
 }
 
-/* ================= HUD VOCAL macOS (angles 10px, zéro pilule) ================= */
+/* ================= HUD VOCAL NEURONAL (Slate doux 2026) ================= */
 .voice-hud {
   position: fixed;
   bottom: 18px;
   left: 52%;
   transform: translateX(-50%);
   width: min(460px, calc(100vw - 24px));
-  background: rgba(24, 24, 27, 0.97);
-  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: rgba(29, 43, 58, 0.95);
+  border: 1px solid rgba(164, 192, 218, 0.22);
   border-radius: var(--radius-lg);
   padding: 8px 12px;
   display: flex;
@@ -1349,7 +1500,7 @@ button:disabled {
   gap: 12px;
   z-index: 1250;
   box-shadow: var(--shadow-md);
-  color: #f5f5f7;
+  color: #f6f4ef;
 }
 .voice-orb-holder {
   width: 52px;

@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="fr" data-theme="dark">
+<html lang="fr" data-theme="light">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
@@ -8,16 +8,6 @@
   <link rel="stylesheet" href="/styles.css" />
 </head>
 <body>
-  <!-- Flèche vectorielle monochrome Bleu Système Apple (zéro dégradé violet) -->
-  <svg id="arrow-overlay" aria-hidden="true">
-    <defs>
-      <marker id="arrowhead" markerWidth="10" markerHeight="8" refX="8.5" refY="4" orient="auto">
-        <path d="M0,0.5 L9.5,4 L0,7.5 L2,4 Z" fill="#0071e3" />
-      </marker>
-    </defs>
-    <path id="bezier-arrow-path" d="" fill="none" stroke="#0071e3" stroke-width="2.2" stroke-linecap="round" marker-end="url(#arrowhead)" />
-  </svg>
-
   <!-- Barre contextuelle sobre au surlignage d'un passage sur le PDF -->
   <div id="selection-toolbar" class="selection-toolbar hidden" role="toolbar" aria-label="Actions sur la sélection">
     <button type="button" data-sel-action="expliquer" class="sel-btn">Expliquer</button>
