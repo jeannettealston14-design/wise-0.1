@@ -6,6 +6,7 @@ import { icon } from './icons.js';
 import { sanitizeLatexText } from './diagram-engine.js';
 import { buildProgressiveExerciseLadder, saveLearnerCalibration } from './cognitive-engine.js';
 import { setWiseMascotState } from './wise-mascot.js';
+import { triggerWiseReaction } from './ui-polish.js';
 
 const MATH_SYMBOLS_BAR = ['×10^', '²', '√', 'Δ', 'π', '°', '→', 'm/s', 'm/s²', 'Ω'];
 
@@ -202,8 +203,23 @@ async function renderExoStageModule(stageEl, d, ctx) {
           showToast(`Progression cognitive : Palier ${state.calibration.currentTier} débloqué.`);
         }
         sensory.playEarcon(r.valide ? 'success' : 'tap');
-        if (r.valide) setWiseMascotState('bravo', 'Bravo', 3500);
-        else setWiseMascotState('hint', 'Indice', 2800);
+        if (r.valide) {
+          setWiseMascotState('bravo', 'Bravo', 3500);
+          triggerWiseReaction({
+            type: ex.echelon === 3 ? 'milestone' : 'success',
+            title: ex.echelon === 3 ? 'Palier franchi !' : 'Bien joué !',
+            subtitle: r.diagnostic || 'Raisonnement validé.',
+            anchorEl: stageEl
+          });
+        } else {
+          setWiseMascotState('hint', 'Indice', 2800);
+          triggerWiseReaction({
+            type: 'hint',
+            title: 'On corrige ensemble',
+            subtitle: r.prochaine_etape || 'Vérifie la piste ou le signe.',
+            anchorEl: stageEl
+          });
+        }
         refreshCoreData().catch(() => {});
       } catch (err) {
         state.exoFeedback[k] = { ok: false, text: err.message };
@@ -415,7 +431,23 @@ function renderMultiFormatQuizModule(box, d, ctx) {
       body: JSON.stringify({ quiz_id: state.currentQuiz.id, reponses: state.quizAnswers, duree_s })
     });
     sensory.playEarcon('success');
-    if ((state.quizSubmitted?.score_pct || 0) >= 60) setWiseMascotState('bravo', 'Bravo', 3500);
+    const scorePct = Number(state.quizSubmitted?.score_pct || 0);
+    if (scorePct >= 60) {
+      setWiseMascotState('bravo', 'Bravo', 3500);
+      triggerWiseReaction({
+        type: scorePct >= 85 ? 'milestone' : 'success',
+        title: `Quiz validé — ${scorePct} %`,
+        subtitle: 'Progression synchronisée dans FSRS-6.'
+      });
+    } else {
+      setWiseMascotState('hint', 'Indice', 3200);
+      triggerWiseReaction({
+        type: 'hint',
+        title: `Score ${scorePct} % — On consolide`,
+        subtitle: 'Erreurs enregistrées dans le carnet ciblé.',
+        anchorEl: box
+      });
+    }
     await refreshCoreData();
     renderMultiFormatQuizModule(box, d, ctx);
   });

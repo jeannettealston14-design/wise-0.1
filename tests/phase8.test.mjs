@@ -163,10 +163,24 @@ test('Phase 8.4 : Schémas 2026, Compagnon articulé 8 états, Crop PDF authenti
   }
   assert.ok(renderWiseOwlSvg('idle', 34).includes('owl-eyelid-left'));
 
-  // 4. CSS : animations organiques + zéro backdrop-filter
+  // 4. CSS : animations organiques + Quiet Sci-Fi minimaliste + zéro backdrop-filter
   const css = fs.readFileSync(path.join(ROOT, 'frontend/styles.css'), 'utf8');
   assert.ok(!/backdrop-filter/i.test(css));
   assert.ok(css.includes('wiseOwlGlideFlight') && css.includes('wiseOwlBlink') && css.includes('.pdf-extracted-fig'));
+  assert.ok(css.includes('--bg-app: #f6f4ef') && css.includes('#090a0f') && css.includes('#38bdf8') && css.includes('#10b981'));
+  assert.ok(css.includes('--font-mono') && css.includes('.ai-status-shimmer') && css.includes('.nav-slide-indicator'));
+
+  const iconsJs = fs.readFileSync(path.join(ROOT, 'frontend/icons.js'), 'utf8');
+  const polishJs = fs.readFileSync(path.join(ROOT, 'frontend/ui-polish.js'), 'utf8');
+  const exStudio = fs.readFileSync(path.join(ROOT, 'frontend/exercises-studio.js'), 'utf8');
+  const shStudio = fs.readFileSync(path.join(ROOT, 'frontend/sheets-studio.js'), 'utf8');
+  const coStudio = fs.readFileSync(path.join(ROOT, 'frontend/composition-studio.js'), 'utf8');
+  assert.ok(iconsJs.includes('stroke-width="1.5"'));
+  assert.ok(polishJs.includes('initUiPolish') && polishJs.includes('syncSlidingNavIndicator') && polishJs.includes('playBootLogoSequence'));
+  assert.ok(polishJs.includes('triggerWiseReaction') && polishJs.includes('wise-boot-orb-a') && polishJs.includes('wise-boot-blue-wash') && polishJs.includes('wise-boot-skip') && polishJs.includes('8000'));
+  assert.ok(css.includes('wiseBootArcDraw') && css.includes('.wise-boot-blue-wash') && css.includes('3800ms') && css.includes('.wise-boot-skip') && css.includes('.wise-reaction-banner') && css.includes('.wise-confetti-piece') && css.includes('.wise-shake'));
+  assert.ok(exStudio.includes('triggerWiseReaction') && shStudio.includes('triggerWiseReaction') && coStudio.includes('triggerWiseReaction'));
+  assert.ok(appJs.includes('initUiPolish'));
 
   // 5. Extraction directe figure PDF + Aperçu vocal partout
   const pdfJs = fs.readFileSync(path.join(ROOT, 'frontend/pdf-viewer.js'), 'utf8');

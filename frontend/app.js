@@ -42,6 +42,7 @@ import { renderScientificDiagramSvg, sanitizeLatexText } from './diagram-engine.
 import { renderHumanCorrectionBoard, hydrateCorrectionBoard } from './correction-board.js';
 import { openOnboardingWizard, loadUserOnboardingPrefs } from './onboarding.js';
 import { renderWiseOwlSvg, setWiseMascotState } from './wise-mascot.js';
+import { initUiPolish, syncSlidingNavIndicator } from './ui-polish.js';
 import { liveWhiteboard, GeminiLiveSession } from './live-whiteboard.js';
 import { loadAndRenderComposition } from './composition-studio.js';
 import { renderEditablePlanning, renderBibliotheque, renderCognitiveAndSettings } from './workspace-studios.js';
@@ -524,6 +525,7 @@ async function renderApp() {
   document.querySelectorAll('.nav-item').forEach(btn => {
     btn.classList.toggle('active', btn.dataset.nav === state.view);
   });
+  syncSlidingNavIndicator();
 
   const root = document.getElementById('view-root');
   if (!state.accueil) await refreshCoreData();
@@ -1120,8 +1122,8 @@ async function askNeuroCognitiveTutor(texte, modeVocal = false) {
     liveWrapper.id = 'typing-ind';
     liveWrapper.className = 'chat-bubble tuteur';
     const badge = document.createElement('div');
-    badge.style.marginBottom = '6px';
-    badge.innerHTML = '<span class="subtle-badge">Analyse en direct…</span>';
+    badge.className = 'ai-status-row';
+    badge.innerHTML = '<span class="ai-orbital-dot" aria-hidden="true"></span><span class="ai-status-shimmer">Analyse du support et synthèse en cours…</span>';
     liveTextEl = document.createElement('div');
     liveTextEl.style.whiteSpace = 'pre-wrap';
     liveTextEl.style.color = 'var(--text-muted)';
@@ -1932,6 +1934,7 @@ hydrateStaticIcons();
 populateVoicePicker();
 applyUILanguage(state.lang, false);
 applyTheme(localStorage.getItem('ap_theme') || 'light');
+initUiPolish();
 renderApp().then(() => {
   openOnboardingWizard(getOnboardingCtx(), { force: false });
 });

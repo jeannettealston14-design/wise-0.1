@@ -225,7 +225,7 @@ const SVG_PATHS = {
 export function icon(name, size = 16, extraClass = '') {
   const paths = SVG_PATHS[name] || SVG_PATHS.sparkles;
   const cls = extraClass ? `svg-ico ${extraClass}` : 'svg-ico';
-  return `<svg class="${cls}" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${paths}</svg>`;
+  return `<svg class="${cls}" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${paths}</svg>`;
 }
 
 export function badgeIcon(name, tone = 'blue', size = 15) {

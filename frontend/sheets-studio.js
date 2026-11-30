@@ -2,6 +2,7 @@
 import { icon, stripKeyboardEmojis } from './icons.js';
 import { computeFsrsMetrics, buildLocalDeepCognitiveDossier } from './cognitive-engine.js';
 import { renderScientificDiagramSvg, sanitizeLatexText, stripOuterMathDelimiters } from './diagram-engine.js';
+import { triggerWiseReaction } from './ui-polish.js';
 
 function isTocLineClean(txt) {
   const s = String(txt || '').trim();
@@ -932,6 +933,22 @@ async function renderFlashcardsCenterModule(box, d, ctx) {
       state.fcFlipped = false;
       state.fcConfidence = null;
       if (ctx.sensory) ctx.sensory.playEarcon('success');
+      if (rate === 'a_revoir') {
+        triggerWiseReaction({
+          type: 'hint',
+          title: hadIllusion ? 'Illusion repérée !' : 'On la revoit bientôt',
+          subtitle: 'Carte replacée dans ta file active.',
+          anchorEl: box
+        });
+      } else {
+        const curStreak = state.fsrsSessionStats.correct;
+        triggerWiseReaction({
+          type: curStreak >= 3 && curStreak % 3 === 0 ? 'milestone' : 'success',
+          title: rate === 'facile' ? 'Maîtrise solide !' : 'Bien retenu !',
+          subtitle: `Session FSRS : ${curStreak}/${state.fsrsSessionStats.reviewed}`,
+          streak: curStreak
+        });
+      }
       if (hadIllusion) showToast('Illusion de maîtrise détectée : carte reprogrammée pour aujourd’hui.');
       refreshCoreData().catch(() => {});
       renderFlashcardsCenterModule(box, d, ctx);

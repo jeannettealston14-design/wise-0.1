@@ -1,4 +1,5 @@
 // Studio Composition Chronométrée (1h-4h), Annales APC & Corrigé Tableau Humain
+import { triggerWiseReaction } from './ui-polish.js';
 const _compCtx = {};
 
 // ================= 5. COMPOSITION CHRONOMÉTRÉE (1H À 4H) + ANNALES EN LIGNE + TABLEAU HUMAIN =================
@@ -200,6 +201,12 @@ export function renderCompositionStudio(root, ctx = _compCtx) {
         state.activeBoardExamId = graded.composition.epreuve_id;
       }
       sensory.playEarcon('success');
+      const noteSur20 = Number(graded.composition?.correction?.note_sur_20 ?? 0);
+      triggerWiseReaction({
+        type: noteSur20 >= 14 ? 'milestone' : noteSur20 >= 10 ? 'success' : 'hint',
+        title: `Copie corrigée : ${noteSur20}/20`,
+        subtitle: noteSur20 >= 10 ? 'Excellente progression — consulte le corrigé Tableau Humain.' : 'Reprise ciblée prête dans le Tableau Humain.'
+      });
       await refreshCoreData();
       await loadAndRenderComposition(root);
     });
