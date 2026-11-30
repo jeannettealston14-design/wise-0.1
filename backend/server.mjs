@@ -18,12 +18,16 @@ import {
   updateFlashcardFSRS,
   recordDailyActivity,
   buildDailyPlan,
-  reindexCourseChunksFTS5
+  reindexCourseChunksFTS5,
+  deleteCourseChunkEmbeddings
 } from './db.mjs';
 import {
   appelerServiceIA,
   streamServiceIA,
   selectRelevantChunks,
+  selectRelevantChunksHybrid,
+  indexCourseEmbeddingsAsync,
+  transcribeAndStructureAudioCourse,
   verifyCitationsInCourse,
   tokenizeFr,
   evaluateCompositionLocally,
@@ -58,6 +62,7 @@ import {
 import {
   validateMultiFormatQuestions,
   evaluateSingleAssessmentItem,
+  evaluateQrcSemanticallyIfAmbiguous,
   evaluateProgressiveExercise,
   resolveErrorEntry
 } from './modules/exercises-engine.mjs';
@@ -688,6 +693,7 @@ const server = http.createServer(async (req, res) => {
           voix: tts.voice,
           voix_disponibles: GEMINI_TTS_VOICES,
           modele: tts.modele,
+          provider_tier: tts.provider_tier || 'neural_gemini',
           cache: Boolean(tts.cache)
         });
       } catch (err) {
@@ -1226,6 +1232,8 @@ const server = http.createServer(async (req, res) => {
           newCours.etape = 'pret';
           newCours.progression_import = 100;
           store.save();
+          // Indexation vectorielle sémantique asynchrone (gemini-embedding-2) sans bloquer la réponse 202
+          indexCourseEmbeddingsAsync(newCours, indexedRows).catch(() => {});
         } catch (err) {
           newCours.statut = 'erreur';
           newCours.etape = 'erreur';
@@ -1245,22 +1253,36 @@ const server = http.createServer(async (req, res) => {
       });
     }
 
-    // Import direct d'une photo/image de cahier, tableau ou page scannée via Gemini Vision OCR
+    // Import direct d'une ou plusieurs photos / scans de cahier, tableau ou pages via Gemini Vision OCR
     if (pathname === '/api/cours/ocr-image' && req.method === 'POST') {
-      const { titre = 'Note photographiée', dossier_id = 'auto', image_base64 = '', langue = user.langue || 'fr' } = await readBody(req);
-      if (!image_base64) {
+      const { titre = 'Note photographiée', dossier_id = 'auto', image_base64 = '', pages_images = null, langue = user.langue || 'fr' } = await readBody(req);
+      const imageBatch = Array.isArray(pages_images) && pages_images.length
+        ? pages_images.slice(0, 5).filter(x => x && x.image_base64)
+        : (image_base64 ? [{ page: 1, image_base64 }] : []);
+
+      if (!imageBatch.length) {
         return sendJson(res, 400, { erreur: 'Image ou photo requise pour l’analyse Vision OCR.' });
       }
-      const ocr = await analyzeDocumentImageWithVision({
-        user,
-        imageBase64: image_base64,
-        pageNumber: 1,
-        titleHint: titre,
-        langue
-      });
-      const pages = [{ page: 1, text: ocr.text || `Document photographié : ${titre}` }];
-      const cleanedPages = cleanExtractedPages(pages);
-      const fullCleanedText = `[Page 1]\n${cleanedPages[0]?.text || ocr.text}`;
+
+      const rawPages = [];
+      let lastModeIa = 'local';
+      for (let idx = 0; idx < imageBatch.length; idx += 1) {
+        const item = imageBatch[idx];
+        const pNum = Number(item.page) || (idx + 1);
+        const ocr = await analyzeDocumentImageWithVision({
+          user,
+          imageBase64: item.image_base64,
+          pageNumber: pNum,
+          titleHint: titre,
+          langue
+        });
+        lastModeIa = ocr.mode_ia || lastModeIa;
+        rawPages.push({ page: pNum, text: ocr.text || `Document photographié : ${titre} (Page ${pNum})` });
+      }
+
+      const cleanedPages = cleanExtractedPages(rawPages);
+      const finalPages = cleanedPages.length ? cleanedPages : rawPages;
+      const fullCleanedText = finalPages.map(p => `[Page ${p.page}]\n${p.text}`).join('\n\n').slice(0, 500000);
       const autoSubject = dossier_id && dossier_id !== 'auto'
         ? store.data.dossiers.find(d => d.id === Number(dossier_id) && d.utilisateur_id === user.id)?.nom
         : detectSubjectAutomatically(titre, fullCleanedText);
@@ -1291,43 +1313,57 @@ const server = http.createServer(async (req, res) => {
         statut: 'pret',
         etape: 'pret',
         progression_import: 100,
-        nb_pages: 1,
+        nb_pages: finalPages.length,
         empreinte: crypto.createHash('sha256').update(fullCleanedText + Date.now()).digest('hex'),
         chemin_fichier: null,
-        pages: cleanedPages.length ? cleanedPages : pages,
+        pages: finalPages,
         texte_nettoye: fullCleanedText,
         cree_le: new Date().toISOString()
       };
       store.data.cours.push(newCours);
 
-      const nObj = {
-        id: store.nextId('notion'),
-        cours_id: coursId,
-        titre: String(titre || 'Synthèse photo').trim().slice(0, 110),
-        resume: fullCleanedText.replace(/\[Page 1\]\s*/i, '').slice(0, 240),
-        page_debut: 1,
-        page_fin: 1,
-        debut_char: 0,
-        fin_char: fullCleanedText.length,
-        niveau: 1,
-        parent_id: null
-      };
-      store.data.notions.push(nObj);
-      store.data.progression_notions.push({
-        id: store.nextId('notion'),
-        utilisateur_id: user.id,
-        notion_id: nObj.id,
-        maitrise: 0,
-        nb_observations: 0,
-        nb_succes_consecutifs: 0,
-        nb_erreurs: 0,
-        derniere_revision: null,
-        prochaine_revision: todayISO()
-      });
+      const extracted = extractDeepCourseHierarchy(finalPages, newCours.titre);
+      const createdNotions = [];
+      for (const item of (extracted.length ? extracted : [{ titre: String(titre || 'Synthèse photo').slice(0, 110), resume: fullCleanedText.slice(0, 240), page_debut: 1, page_fin: finalPages.length }])) {
+        const nObj = {
+          id: store.nextId('notion'),
+          cours_id: coursId,
+          titre: String(item.titre || titre).trim().slice(0, 110),
+          resume: String(item.resume || fullCleanedText.replace(/\[Page \d+\]\s*/i, '').slice(0, 240)),
+          page_debut: Number(item.page_debut) || 1,
+          page_fin: Number(item.page_fin) || finalPages.length,
+          debut_char: 0,
+          fin_char: fullCleanedText.length,
+          niveau: 1,
+          parent_id: null,
+          lecons: item.lecons || [],
+          formules: item.formules || [],
+          figures: item.figures || [],
+          definitions: item.definitions || []
+        };
+        store.data.notions.push(nObj);
+        store.data.progression_notions.push({
+          id: store.nextId('notion'),
+          utilisateur_id: user.id,
+          notion_id: nObj.id,
+          maitrise: 0,
+          nb_observations: 0,
+          nb_succes_consecutifs: 0,
+          nb_erreurs: 0,
+          derniere_revision: null,
+          prochaine_revision: todayISO()
+        });
+        createdNotions.push(nObj);
+      }
 
-      const mRow = { id: store.nextId('morceau'), cours_id: coursId, notion_id: nObj.id, rang: 1, page: 1, texte: fullCleanedText, embedding: null };
-      store.data.morceaux.push(mRow);
-      reindexCourseChunksFTS5(coursId, [mRow]);
+      const chunks = buildChunks3000(finalPages, createdNotions);
+      const indexedRows = [];
+      for (const ch of chunks) {
+        const mRow = { id: store.nextId('morceau'), cours_id: coursId, notion_id: ch.notion_id, rang: ch.rang, page: ch.page, texte: ch.texte, embedding: null };
+        store.data.morceaux.push(mRow);
+        indexedRows.push(mRow);
+      }
+      reindexCourseChunksFTS5(coursId, indexedRows);
 
       const convId = store.nextId('conversation');
       store.data.conversations.push({ id: convId, utilisateur_id: user.id, cours_id: coursId, resume: '', cree_le: new Date().toISOString() });
@@ -1335,10 +1371,10 @@ const server = http.createServer(async (req, res) => {
         id: store.nextId('message'),
         conversation_id: convId,
         role: 'tuteur',
-        texte_reponse: `J'ai analysé ton image « ${newCours.titre} » par Vision OCR. Tu peux me poser des questions, créer une fiche visuelle ou lancer un quiz directement dessus.`,
+        texte_reponse: `J'ai analysé ${finalPages.length} image(s) de « ${newCours.titre} » par Vision OCR. Tu peux me poser des questions, créer une fiche visuelle ou lancer un quiz directement dessus.`,
         provenance: 'cours',
-        citations: [{ extrait: nObj.resume.slice(0, 90), page: 1, notion_id: nObj.id }],
-        notion_principale: nObj.id,
+        citations: createdNotions[0] ? [{ extrait: String(createdNotions[0].resume || createdNotions[0].titre).slice(0, 90), page: createdNotions[0].page_debut || 1, notion_id: createdNotions[0].id }] : [],
+        notion_principale: createdNotions[0]?.id || null,
         action_interface: 'aucune',
         suggestions: ['Explique ce passage simplement', 'Crée un quiz QCM/QRC'],
         question_verification: '',
@@ -1347,7 +1383,161 @@ const server = http.createServer(async (req, res) => {
       });
 
       store.save();
-      return sendJson(res, 201, { cours_id: coursId, dossier_id: targetDossier.id, matiere_detectee: targetDossier.nom, mode_ia: ocr.mode_ia });
+      indexCourseEmbeddingsAsync(newCours, indexedRows).catch(() => {});
+      return sendJson(res, 201, { cours_id: coursId, dossier_id: targetDossier.id, matiere_detectee: targetDossier.nom, nb_pages: finalPages.length, mode_ia: lastModeIa });
+    }
+
+    // Import & transcription structurée d'un cours audio (.mp3, .wav, .m4a, .ogg, .webm) façon FastScribe
+    if (pathname === '/api/cours/importer-audio' && req.method === 'POST') {
+      const { titre = 'Enregistrement de cours', dossier_id = 'auto', audio_base64 = '', mime_type = 'audio/mp3', langue = user.langue || 'fr' } = await readBody(req);
+      const rawB64 = String(audio_base64 || '').replace(/^data:audio\/[^;]+;base64,/, '').trim();
+      if (!rawB64) {
+        return sendJson(res, 400, { erreur: 'Fichier audio base64 requis pour la transcription.' });
+      }
+      const allowedAudioMimes = new Set(['audio/mp3', 'audio/mpeg', 'audio/wav', 'audio/x-wav', 'audio/mp4', 'audio/m4a', 'audio/x-m4a', 'audio/ogg', 'audio/webm', 'audio/aac']);
+      const safeMime = String(mime_type || 'audio/mp3').toLowerCase().split(';')[0].trim();
+      if (!allowedAudioMimes.has(safeMime)) {
+        return sendJson(res, 400, { erreur: `Format audio non supporté (${safeMime}). Utilise MP3, WAV, M4A, OGG ou WebM.` });
+      }
+      const decodedBytes = Buffer.from(rawB64, 'base64');
+      if (decodedBytes.length > 18 * 1024 * 1024) {
+        return sendJson(res, 413, { erreur: 'Fichier audio trop volumineux (max 18 Mo).' });
+      }
+
+      const trans = await transcribeAndStructureAudioCourse({
+        user,
+        audioBase64: rawB64,
+        mimeType: safeMime,
+        titleHint: titre,
+        langue
+      });
+
+      const fullTranscript = String(trans.text || '').trim();
+      const pages = [];
+      for (let i = 0; i < fullTranscript.length; i += 1800) {
+        pages.push({ page: pages.length + 1, text: fullTranscript.slice(i, i + 1800).trim() });
+      }
+      if (!pages.length) pages.push({ page: 1, text: `Cours audio : ${titre}` });
+
+      const fullCleanedText = pages.map(p => `[Page ${p.page}]\n${p.text}`).join('\n\n').slice(0, 500000);
+      const autoSubject = dossier_id && dossier_id !== 'auto'
+        ? store.data.dossiers.find(d => d.id === Number(dossier_id) && d.utilisateur_id === user.id)?.nom
+        : detectSubjectAutomatically(titre, fullCleanedText);
+
+      let targetDossier = store.data.dossiers.find(
+        d => d.utilisateur_id === user.id && d.nom.toLowerCase() === String(autoSubject || '').toLowerCase()
+      );
+      if (!targetDossier) {
+        targetDossier = { id: store.nextId('dossier'), utilisateur_id: user.id, parent_id: null, nom: autoSubject || 'Cours & Notes', type: 'dossier' };
+        store.data.dossiers.push(targetDossier);
+      }
+      let targetCahier = store.data.cahiers.find(c => c.dossier_id === targetDossier.id && c.utilisateur_id === user.id);
+      if (!targetCahier) {
+        targetCahier = { id: store.nextId('cahier'), utilisateur_id: user.id, dossier_id: targetDossier.id, nom: 'Cahier principal' };
+        store.data.cahiers.push(targetCahier);
+      }
+
+      const coursId = store.nextId('cours');
+      const newCours = {
+        id: coursId,
+        utilisateur_id: user.id,
+        dossier_id: targetDossier.id,
+        cahier_id: targetCahier.id,
+        matiere_detectee: targetDossier.nom,
+        langue_detectee: detectDocumentLanguage(fullCleanedText),
+        titre: String(titre || 'Cours audio transcrit').trim(),
+        type_fichier: 'audio',
+        statut: 'pret',
+        etape: 'pret',
+        progression_import: 100,
+        nb_pages: pages.length,
+        empreinte: crypto.createHash('sha256').update(rawB64.slice(0, 8192) + fullCleanedText).digest('hex'),
+        chemin_fichier: null,
+        pages,
+        texte_nettoye: fullCleanedText,
+        cree_le: new Date().toISOString()
+      };
+      store.data.cours.push(newCours);
+
+      const extracted = extractDeepCourseHierarchy(pages, newCours.titre);
+      const createdNotions = [];
+      for (const item of (extracted.length ? extracted : [{ titre: newCours.titre.slice(0, 110), resume: fullCleanedText.slice(0, 240), page_debut: 1, page_fin: pages.length }])) {
+        const nObj = {
+          id: store.nextId('notion'),
+          cours_id: coursId,
+          titre: String(item.titre || newCours.titre).trim().slice(0, 110),
+          resume: String(item.resume || fullCleanedText.slice(0, 240)),
+          page_debut: Number(item.page_debut) || 1,
+          page_fin: Number(item.page_fin) || pages.length,
+          debut_char: 0,
+          fin_char: fullCleanedText.length,
+          niveau: 1,
+          parent_id: null,
+          lecons: item.lecons || [],
+          formules: item.formules || [],
+          figures: item.figures || [],
+          definitions: item.definitions || []
+        };
+        store.data.notions.push(nObj);
+        store.data.progression_notions.push({
+          id: store.nextId('notion'),
+          utilisateur_id: user.id,
+          notion_id: nObj.id,
+          maitrise: 0,
+          nb_observations: 0,
+          nb_succes_consecutifs: 0,
+          nb_erreurs: 0,
+          derniere_revision: null,
+          prochaine_revision: todayISO()
+        });
+        createdNotions.push(nObj);
+      }
+
+      const chunks = buildChunks3000(pages, createdNotions);
+      const indexedRows = [];
+      for (const ch of chunks) {
+        const mRow = { id: store.nextId('morceau'), cours_id: coursId, notion_id: ch.notion_id, rang: ch.rang, page: ch.page, texte: ch.texte, embedding: null };
+        store.data.morceaux.push(mRow);
+        indexedRows.push(mRow);
+      }
+      reindexCourseChunksFTS5(coursId, indexedRows);
+
+      const initCards = localGenerateFlashcards(newCours, createdNotions);
+      for (const c of initCards) {
+        store.data.cartes.push({
+          id: store.nextId('carte'),
+          utilisateur_id: user.id,
+          cours_id: coursId,
+          notion_id: c.notion_id,
+          recto: c.recto,
+          verso: c.verso,
+          page_source: c.page_source,
+          facilite: 2.5,
+          intervalle_jours: 0,
+          prochaine_revision: todayISO()
+        });
+      }
+
+      const convId = store.nextId('conversation');
+      store.data.conversations.push({ id: convId, utilisateur_id: user.id, cours_id: coursId, resume: '', cree_le: new Date().toISOString() });
+      store.data.messages.push({
+        id: store.nextId('message'),
+        conversation_id: convId,
+        role: 'tuteur',
+        texte_reponse: `J'ai transcrit et structuré ton cours audio « ${newCours.titre} » (${createdNotions.length} notions, ${pages.length} sections). Tu peux maintenant générer sa fiche de révision, t'entraîner ou poser des questions.`,
+        provenance: 'cours',
+        citations: createdNotions[0] ? [{ extrait: String(createdNotions[0].resume || createdNotions[0].titre).slice(0, 90), page: 1, notion_id: createdNotions[0].id }] : [],
+        notion_principale: createdNotions[0]?.id || null,
+        action_interface: 'aucune',
+        suggestions: ['Génère la fiche de révision', 'Explique le point principal'],
+        question_verification: '',
+        sources_web: [],
+        cree_le: new Date().toISOString()
+      });
+
+      store.save();
+      indexCourseEmbeddingsAsync(newCours, indexedRows).catch(() => {});
+      return sendJson(res, 201, { cours_id: coursId, dossier_id: targetDossier.id, matiere_detectee: targetDossier.nom, nb_pages: pages.length, mode_ia: trans.mode_ia });
     }
 
     // OCR Vision ciblé sur une page PDF scannée ou contenant un schéma complexe
@@ -1412,8 +1602,20 @@ const server = http.createServer(async (req, res) => {
       store.data.morceaux = store.data.morceaux.filter(m => m.cours_id !== coursId);
       store.data.cartes = store.data.cartes.filter(ca => ca.cours_id !== coursId);
       reindexCourseChunksFTS5(coursId, []);
+      deleteCourseChunkEmbeddings(coursId);
       store.save();
       return sendJson(res, 200, { ok: true, cours_id: coursId });
+    }
+
+    // Indexation vectorielle explicite d'un document pour la recherche hybride (BM25 + cosinus embeddings)
+    const matchVecIdx = pathname.match(/^\/api\/cours\/(\d+)\/indexer-vecteurs$/);
+    if (matchVecIdx && req.method === 'POST') {
+      const coursId = Number(matchVecIdx[1]);
+      const c = store.data.cours.find(x => x.id === coursId && x.utilisateur_id === user.id);
+      if (!c) return sendJson(res, 404, { erreur: 'Cours introuvable.' });
+      const morceaux = store.data.morceaux.filter(m => m.cours_id === coursId);
+      const vecRes = await indexCourseEmbeddingsAsync(c, morceaux);
+      return sendJson(res, 200, { ok: true, cours_id: coursId, ...vecRes });
     }
 
     // Suivi d'import GET /api/cours/:id/etat
@@ -1510,7 +1712,7 @@ const server = http.createServer(async (req, res) => {
       };
       store.data.messages.push(userMsg);
 
-      const relevantChunks = selectRelevantChunks(cours, morceaux, texte, 6);
+      const relevantChunks = await selectRelevantChunksHybrid(cours, morceaux, texte, 6);
       const visiblePageObj = (cours.pages || []).find(p => p.page === Number(page_visible));
       const chunkPages = new Set(relevantChunks.map(m => Number(m.page)));
       const contextBlocks = relevantChunks.map(m => `[PAGE_PDF ${m.page}]\n${m.texte}`);
@@ -1643,7 +1845,7 @@ ${prisme_prompt ? `Focus demandé : ${prisme_prompt}` : ''}`,
       };
       store.data.messages.push(tutorMsg);
       recordDailyActivity(user.id, { addMessages: 1 });
-      const chatSignal = inferChatMasterySignal(texte);
+      const chatSignal = inferChatMasterySignal(texte, cleanBody);
       if (chatSignal !== null) {
         recordLearningEvent(user.id, {
           type: 'chat',
@@ -1699,7 +1901,7 @@ ${prisme_prompt ? `Focus demandé : ${prisme_prompt}` : ''}`,
       store.data.messages.push(userMsg);
 
       // Section 2.5 : < 60 000 caractères -> tout le cours ; sinon top 6 morceaux les plus proches
-      const relevantChunks = selectRelevantChunks(cours, morceaux, texte, 6);
+      const relevantChunks = await selectRelevantChunksHybrid(cours, morceaux, texte, 6);
       const courseContext = cours.texte_nettoye.length <= 60000
         ? (cours.pages || []).map(p => `[PAGE_PDF ${p.page}]\n${p.text}`).join('\n\n---\n\n')
         : relevantChunks.map(m => `[PAGE_PDF ${m.page}]\n${m.texte}`).join('\n\n---\n\n');
@@ -1783,7 +1985,7 @@ ${prisme_prompt ? `Focus demandé : ${prisme_prompt}` : ''}`,
       };
       store.data.messages.push(tutorMsg);
       recordDailyActivity(user.id, { addMessages: 1 });
-      const msgSig = inferChatMasterySignal(texte);
+      const msgSig = inferChatMasterySignal(texte, tutorMsg.texte_reponse);
       if (msgSig !== null) {
         recordLearningEvent(user.id, {
           type: 'chat',
@@ -2168,9 +2370,16 @@ ${prisme_prompt ? `Focus demandé : ${prisme_prompt}` : ''}`,
       let sumScore = 0;
       let bonnes = 0;
       const parNotion = new Map();
-      const details = quiz.questions.map(q => {
+      const details = [];
+      let semanticArbitrations = 0;
+
+      for (const q of quiz.questions) {
         const rep = String(reponses[q.id] || '');
-        const evalRes = evaluateSingleAssessmentItem(q, rep);
+        let evalRes = evaluateSingleAssessmentItem(q, rep);
+        if (q.type === 'qrc' && semanticArbitrations < 3 && evalRes.score_01 > 0.2 && evalRes.score_01 < 0.78 && rep.trim().length >= 12) {
+          semanticArbitrations += 1;
+          evalRes = await evaluateQrcSemanticallyIfAmbiguous({ user, q, rawAnswer: rep, localEval: evalRes, langue: user.langue || 'fr' });
+        }
         if (evalRes.correct) bonnes += 1;
         sumScore += evalRes.score_01;
 
@@ -2194,8 +2403,8 @@ ${prisme_prompt ? `Focus demandé : ${prisme_prompt}` : ''}`,
             skip_mastery: true
           });
         }
-        return { ...q, reponse_eleve: rep, correct: evalRes.correct, score_01: evalRes.score_01, feedback: evalRes.feedback };
-      });
+        details.push({ ...q, reponse_eleve: rep, correct: evalRes.correct, score_01: evalRes.score_01, feedback: evalRes.feedback });
+      }
 
       const ratio = quiz.questions.length ? sumScore / quiz.questions.length : 0;
       const noteSur20 = Number((ratio * 20).toFixed(1));

@@ -1686,12 +1686,50 @@ button:disabled {
   z-index: 1200;
   background: var(--primary);
   color: var(--primary-fg);
-  font-weight: 500;
-  font-size: 12.5px;
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
-  padding: 8px 14px;
+  padding: 4px 6px 4px 10px;
   box-shadow: var(--shadow-md);
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.deferred-jump-confirm {
+  border: none;
+  background: transparent;
+  color: inherit;
+  font-weight: 500;
+  font-size: 12.5px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 4px;
+}
+.deferred-jump-close {
+  border: none;
+  background: rgba(255, 255, 255, 0.14);
+  color: inherit;
+  border-radius: 5px;
+  width: 24px;
+  height: 24px;
+  display: grid;
+  place-items: center;
+}
+.deferred-jump-close:hover {
+  background: rgba(255, 255, 255, 0.24);
+}
+.pdf-scan-banner {
+  margin: 0 12px 6px;
+  padding: 6px 10px;
+  border-radius: var(--radius-sm);
+  background: var(--amber-soft);
+  border: 1px solid var(--amber-border);
+  font-size: 12px;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
 }
 
 /* Cartes mémoire & Quiz */
@@ -1796,12 +1834,33 @@ button:disabled {
 @media (max-width: 980px) {
   .app-shell { grid-template-columns: 1fr; }
   .sidebar {
-    position: fixed; bottom: 0; left: 0; right: 0; height: 54px;
-    flex-direction: row; padding: 4px 8px; border-right: none; border-top: 1px solid var(--border);
+    position: fixed; bottom: 0; left: 0; right: 0; height: 58px;
+    flex-direction: row; padding: 4px 6px; border-right: none; border-top: 1px solid var(--border);
+    background: var(--bg-app);
+    overflow: hidden;
   }
+  .window-toolbar { height: auto; min-height: 44px; flex-wrap: wrap; gap: 6px; padding: 6px 10px; }
+  #subject-pills-container { max-width: 100%; overflow-x: auto; scrollbar-width: none; }
+  .section-label { flex-wrap: wrap; gap: 6px; }
+  .section-label button { flex-shrink: 0; }
   .brand, .sidebar-bottom { display: none; }
-  .nav-links { flex-direction: row; justify-content: space-around; width: 100%; }
-  .nav-item { flex-direction: column; gap: 2px; padding: 4px; font-size: 10.5px; justify-content: center; }
+  .nav-links {
+    flex-direction: row; justify-content: flex-start; align-items: center; width: 100%;
+    overflow-x: auto; scrollbar-width: none; gap: 4px; -webkit-overflow-scrolling: touch;
+  }
+  .nav-links::-webkit-scrollbar { display: none; }
+  .nav-item {
+    flex: 0 0 auto; width: auto; min-width: 72px; white-space: nowrap;
+    flex-direction: column; gap: 2px; padding: 5px 8px; font-size: 10px; justify-content: center; text-align: center;
+  }
+  .nav-item.active::after {
+    left: 20%; right: 20%; top: 0; bottom: auto; width: auto; height: 2.5px; border-radius: 0 0 3px 3px;
+  }
+  .page-wrap { padding-bottom: 84px; }
+  .toolbar-segments { max-width: 100%; overflow-x: auto; scrollbar-width: none; }
+  .toolbar-segments::-webkit-scrollbar { display: none; }
+  .toolbar-segments .seg-item { flex-shrink: 0; white-space: nowrap; }
+  .deferred-jump-btn { bottom: 68px; max-width: calc(100vw - 24px); }
   .bento-grid-2, .sheet-grid, .form-row-2, .graphify-layout { grid-template-columns: 1fr; }
   .study-split-workspace { grid-template-columns: 1fr; grid-template-rows: 50% 50%; }
   .outline-drawer { display: none; }
@@ -2469,6 +2528,90 @@ button:disabled {
   outline: none;
   font-size: 12px;
   color: var(--text-main);
+}
+
+/* ================= PHASE 7 : INTUITION, PRIORITÉ EXAMENS, FSRS TÉLÉMÉTRIE & SYMBOLES ================= */
+.sheet-intuition-box {
+  margin-top: 8px;
+  padding: 9px 12px;
+  border-radius: var(--radius-sm);
+  background: var(--accent-soft);
+  border: 1px solid var(--accent-border);
+  font-size: 13px;
+  line-height: 1.58;
+  color: var(--text-main);
+}
+.sheet-exam-priority-card {
+  border-color: var(--green-border);
+}
+.sheet-compare-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12.5px;
+  background: var(--bg-panel);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  overflow: hidden;
+}
+.sheet-compare-table th,
+.sheet-compare-table td {
+  padding: 8px 11px;
+  text-align: left;
+  border-bottom: 1px solid var(--border);
+  vertical-align: top;
+}
+.sheet-compare-table th {
+  background: var(--bg-muted);
+  font-weight: 600;
+  color: var(--text-main);
+}
+.fsrs-session-telemetry {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 10px;
+}
+.fsrs-stat-pill {
+  font-size: 12px;
+  padding: 4px 10px;
+  border-radius: 7px;
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  color: var(--text-muted);
+}
+.fsrs-stat-pill.warn {
+  background: var(--amber-soft);
+  border-color: var(--amber-border);
+  color: var(--amber);
+}
+.math-symbol-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-bottom: 6px;
+}
+.math-sym-btn {
+  padding: 3px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-muted);
+  color: var(--text-main);
+  font-size: 12px;
+  font-weight: 600;
+}
+.math-sym-btn:hover {
+  background: var(--accent-soft);
+  border-color: var(--accent-border);
+  color: var(--accent);
+}
+.voice-fallback-badge {
+  display: inline-block;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: rgba(217, 160, 91, 0.22);
+  color: #f3c485;
+  font-size: 10.5px;
+  font-weight: 600;
 }
 
 @media (prefers-reduced-motion: reduce) {

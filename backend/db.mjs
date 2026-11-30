@@ -7,11 +7,21 @@ import {
   saveStoreToSqlite,
   reindexCourseChunksFTS5,
   searchChunksFTS5,
+  saveCourseChunkEmbeddings,
+  getCourseChunkEmbeddings,
+  deleteCourseChunkEmbeddings,
   getSqliteStats
 } from './sqlite-store.mjs';
 import { reviewCardFSRS6 } from './fsrs.mjs';
 
-export { reindexCourseChunksFTS5, searchChunksFTS5, getSqliteStats };
+export {
+  reindexCourseChunksFTS5,
+  searchChunksFTS5,
+  saveCourseChunkEmbeddings,
+  getCourseChunkEmbeddings,
+  deleteCourseChunkEmbeddings,
+  getSqliteStats
+};
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 export const ROOT_DIR = path.resolve(__dirname, '..');

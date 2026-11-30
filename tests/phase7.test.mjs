@@ -1,0 +1,156 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+import {
+  store,
+  saveCourseChunkEmbeddings,
+  getCourseChunkEmbeddings,
+  deleteCourseChunkEmbeddings,
+  getSqliteStats
+} from '../backend/db.mjs';
+import {
+  updateNotionMasteryUnified,
+  inferChatMasterySignal,
+  getBrainDashboardSnapshot
+} from '../backend/brain-engine.mjs';
+import {
+  parsePhysicalQuantity,
+  arePhysicallyEquivalent,
+  evaluateSingleAssessmentItem
+} from '../backend/modules/exercises-engine.mjs';
+import {
+  cleanTextForNaturalSpeech,
+  selectRelevantChunksHybrid
+} from '../backend/ia.mjs';
+import { renderScientificDiagramSvg } from '../frontend/diagram-engine.js';
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const BASE_URL = 'http://localhost:3000';
+
+test('Phase 7.1 : FSRS-6 unifié sur notions + inferChatMasterySignal sans faux positif', () => {
+  const testNotionId = 998877;
+  const beforeLen = store.data.progression_notions.length;
+  try {
+    const p = updateNotionMasteryUnified(1, testNotionId, 0.9, 'quiz');
+    assert.equal(p.fsrs_version, 'FSRS-6');
+    assert.ok(p.stability > 0 && p.retrievability > 0 && p.difficulty >= 1);
+    assert.ok(p.prochaine_revision >= new Date().toISOString().slice(0, 10));
+
+    const snap = getBrainDashboardSnapshot(1);
+    assert.ok(snap.fsrs_summary && typeof snap.fsrs_summary.avg_retrievability_pct === 'number');
+  } finally {
+    store.data.progression_notions = store.data.progression_notions.filter(x => x.notion_id !== testNotionId);
+    if (store.data.progression_notions.length !== beforeLen) store.save();
+  }
+
+  assert.equal(inferChatMasterySignal('Explique-moi le théorème ?'), null);
+  const wrongWithConnector = inferChatMasterySignal(
+    'Je pense que la vitesse vaut 10 m/s parce que m = 2 kg et g = 5.',
+    'Attention, c’est inexact : tu confonds accélération et vitesse, vérifions le signe.'
+  );
+  assert.ok(wrongWithConnector !== null && wrongWithConnector < 0.5, 'Ne doit jamais donner 0.78 sur une erreur corrigée');
+
+  const goodAnswer = inferChatMasterySignal(
+    'D’après le PFD, somme des forces égale masse fois accélération donc a = F/m.',
+    'Très bien ! Ton raisonnement est exact et bien justifié.'
+  );
+  assert.ok(goodAnswer >= 0.75);
+});
+
+test('Phase 7.2 : Équivalence mathématique/SI QRC (0,5 == 1/2, 500 g == 0.5 kg, km/h -> m/s) + erreur de signe', () => {
+  const q1 = parsePhysicalQuantity('36 km/h');
+  assert.ok(q1 && q1.baseUnit === 'm/s' && Math.abs(q1.siValue - 10) < 0.01);
+
+  assert.equal(arePhysicallyEquivalent('0,5', '1/2').matched, true);
+  assert.equal(arePhysicallyEquivalent('500 g', '0.5 kg').matched, true);
+  assert.equal(arePhysicallyEquivalent('36 km/h', '10 m/s').matched, true);
+
+  const signCheck = arePhysicallyEquivalent('-4.9 m/s²', '4.9 m/s²');
+  assert.equal(signCheck.matched, false);
+  assert.equal(signCheck.signError, true);
+
+  const evalSign = evaluateSingleAssessmentItem({ type: 'qrc', enonce: 'Calculer a', bonne_reponse: '4.9 m/s²' }, '-4,9 m/s²');
+  assert.equal(evalSign.correct, false);
+  assert.ok(/signe/i.test(evalSign.feedback));
+
+  const evalOk = evaluateSingleAssessmentItem({ type: 'qrc', enonce: 'Calculer m', bonne_reponse: '0.5 kg' }, '500 g');
+  assert.equal(evalOk.correct, true);
+  assert.equal(evalOk.score_01, 1);
+});
+
+test('Phase 7.3 : Infographies SVG Niveau Napkin (9 types + variables CSS Dark Mode) & Phonétique vocale', () => {
+  const specs = [
+    { type: 'comparison_matrix', titre: 'Comparatif' },
+    { type: 'timeline_cycle', titre: 'Cycle', config: { cycle: true } },
+    { type: 'formula_triangle', titre: 'Triangle', config: { top: 'U', left: 'R', right: 'I' } }
+  ];
+  for (const sp of specs) {
+    const svg = renderScientificDiagramSvg(sp);
+    assert.ok(svg.includes('<svg') && svg.includes('var(--'), `${sp.type} doit utiliser des variables CSS theme-aware`);
+    assert.ok(!/#6366f1|#8b5cf6|#7c3aed/i.test(svg));
+  }
+
+  const spoken = cleanTextForNaturalSpeech('On calcule $\\frac{F}{m} = 4,9\\,m/s²$ avec $\\Delta t$ et $q = 1,6 \\times 10^{-19}$.');
+  assert.ok(spoken.includes('F sur m'));
+  assert.ok(spoken.includes('mètres par seconde carré'));
+  assert.ok(spoken.includes('dix puissance moins 19'));
+  assert.ok(spoken.includes('delta'));
+});
+
+test('Phase 7.4 : Table SQLite chunk_embeddings + Routes Phase 7 (Fiche priorités, Vecteurs, Audio) & UI fixes', { timeout: 90000 }, async () => {
+  const testCid = 987654;
+  saveCourseChunkEmbeddings(testCid, [{ chunk_idx: 0, page: 1, content_hash: 'h1', vector: [0.1, 0.2, 0.3] }]);
+  const rows = getCourseChunkEmbeddings(testCid);
+  assert.equal(rows.length, 1);
+  assert.ok(getSqliteStats().embedded_chunks >= 1);
+  deleteCourseChunkEmbeddings(testCid);
+
+  const demoCours = store.data.cours.find(c => c.utilisateur_id === 1 && c.statut === 'pret') || store.data.cours[0];
+  const morceaux = store.data.morceaux.filter(m => m.cours_id === demoCours.id);
+  const hybridHits = await selectRelevantChunksHybrid(demoCours, morceaux, 'deuxième loi de Newton PFD', 4);
+  assert.ok(Array.isArray(hybridHits) && hybridHits.length >= 1);
+
+  const rAudioBad = await fetch(`${BASE_URL}/api/cours/importer-audio`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ titre: 'Test vide', audio_base64: '' })
+  });
+  assert.equal(rAudioBad.status, 400);
+
+  const rAudioMime = await fetch(`${BASE_URL}/api/cours/importer-audio`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ titre: 'Bad mime', audio_base64: 'AAA=', mime_type: 'application/exe' })
+  });
+  assert.equal(rAudioMime.status, 400);
+
+  const rVec = await fetch(`${BASE_URL}/api/cours/${demoCours.id}/indexer-vecteurs`, { method: 'POST' });
+  assert.equal(rVec.status, 200);
+  const vData = await rVec.json();
+  assert.equal(vData.ok, true);
+
+  const rFiche = await fetch(`${BASE_URL}/api/fiches-studio/generer-fiche`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ cours_id: demoCours.id, mode: 'fiche_revision', longueur: 'detaille', langue: 'fr' })
+  });
+  assert.equal(rFiche.status, 201);
+  const fData = await rFiche.json();
+  assert.ok(fData.fiche?.analogie_intuition);
+  assert.ok(Array.isArray(fData.fiche?.priorites_examen) && fData.fiche.priorites_examen.length >= 1);
+  assert.ok(Array.isArray(fData.fiche?.tableau_comparatif) && fData.fiche.tableau_comparatif.length >= 1);
+
+  const appJs = fs.readFileSync(path.join(ROOT, 'frontend/app.js'), 'utf8');
+  const voiceJs = fs.readFileSync(path.join(ROOT, 'frontend/voice-engine.js'), 'utf8');
+  const exStudio = fs.readFileSync(path.join(ROOT, 'frontend/exercises-studio.js'), 'utf8');
+  const css = fs.readFileSync(path.join(ROOT, 'frontend/styles.css'), 'utf8');
+
+  assert.ok(appJs.includes('onlyIfOutOfView: !force') || fs.readFileSync(path.join(ROOT, 'frontend/pdf-viewer.js'), 'utf8').includes('onlyIfOutOfView'));
+  assert.ok(!appJs.includes('extrait: cit?.extrait || activeNotion?.titre || \'\',\n      force: true'));
+  assert.ok(voiceJs.includes('pendingPromise') && voiceJs.includes('lastEngineMode'));
+  assert.ok(exStudio.includes('math-symbol-bar') && exStudio.includes('renderMathInElementSafe?.(stageEl)'));
+  assert.ok(css.includes('overflow-x: auto') && css.includes('.fsrs-session-telemetry'));
+});

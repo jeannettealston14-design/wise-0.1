@@ -13,11 +13,15 @@ function isStrictTocText(text) {
   const norm = normForMatch(raw);
   if (/(?:\.\s*){4,}\d{1,3}\b/.test(raw)) return true;
   if (/^(?:[ivx]+\s+)?(?:table des matieres|sommaire|table of contents)\b/.test(norm.slice(0, 260))) return true;
+  if (/\b(?:avant[- ]propos|depot legal|isbn|schemas d.illustration|nouveaux programmes)\b/.test(norm.slice(0, 420))) return true;
   return false;
 }
 
 function parseDiagramBlock(rawType, rawTitle, rawLegend, rawConfigJson) {
-  const allowed = new Set(['vectors_forces', 'circuit', 'graph_curve', 'geometry', 'process_flow', 'concept_map']);
+  const allowed = new Set([
+    'vectors_forces', 'circuit', 'graph_curve', 'geometry', 'process_flow', 'concept_map',
+    'comparison_matrix', 'timeline_cycle', 'formula_triangle'
+  ]);
   const type = allowed.has(String(rawType || '').trim()) ? String(rawType).trim() : null;
   if (!type) return null;
   let config = {};
@@ -182,6 +186,43 @@ function buildLocalMasterStudySummary({ cours, notion, mode, longueur, selectedP
     definitions_essentielles: definitionsEssentielles,
     formulaire_decode: formulaireDecode,
     schema_diagram: schemaDiagram,
+    duree_lecture_min: longueur === 'court' ? 2 : 5,
+    analogie_intuition: extractedDefs[0]
+      ? `Image mentale clé (p.${firstPage}) : relie « ${extractedDefs[0].slice(0, 110)} » à une situation concrète mesurable avant de mémoriser l’équation brute.`
+      : `Ancre « ${titleTarget} » sur les grandeurs mesurables de la page ${firstPage} avant d'apprendre la formule par cœur.`,
+    tableau_comparatif: [
+      {
+        critere: 'Ce qui tombe le plus souvent aux épreuves',
+        cas_a: formulaLines[0]?.text?.slice(0, 75) || `Loi directrice de « ${titleTarget} » (p.${firstPage})`,
+        cas_b: 'Application directe chiffrée + vérification des unités SI'
+      },
+      {
+        critere: 'Point secondaire (hors surcharge)',
+        cas_a: 'Cas limites ou démonstrations longues non exigées sans guidage',
+        cas_b: 'À maîtriser uniquement en niveau avancé / concours'
+      }
+    ],
+    priorites_examen: [
+      {
+        point: formulaLines[0]?.text?.slice(0, 95) || `Maîtrise de la relation centrale de « ${titleTarget} » (Page ${firstPage})`,
+        niveau_priorite: 'Incontournable',
+        frequence_annales: 'Très fréquent en épreuve officielle',
+        type_question_officielle: 'Restitution guidée puis application numérique en SI'
+      },
+      {
+        point: definitionsEssentielles[0]?.definition_claire?.slice(0, 95) || `Conditions de validité et repère (Page ${firstPage})`,
+        niveau_priorite: 'Incontournable',
+        frequence_annales: 'Récurrent dans les questions de justification',
+        type_question_officielle: 'Vrai/Faux justifié ou définition de grandeur'
+      },
+      {
+        point: 'Variantes hors programme strict ou détails historiques secondaires',
+        niveau_priorite: 'Secondaire',
+        frequence_annales: 'Rare aux épreuves nationales standards',
+        type_question_officielle: 'Culture disciplinaire / approfondissement'
+      }
+    ],
+    sources_annales: [],
     exemple_resolu_pas_a_pas: {
       enonce: `Application directe tirée de « ${titleTarget} » (Page ${firstPage}).`,
       donnees_si: cleanLines[0]?.text?.slice(0, 140) || 'Identifier les grandeurs données dans l’énoncé en unités SI.',
@@ -190,7 +231,7 @@ function buildLocalMasterStudySummary({ cours, notion, mode, longueur, selectedP
         '\\text{2. Écrire la loi directrice puis isoler l’inconnue littéralement}',
         '\\text{3. Calculer numériquement et conclure avec l’unité}'
       ],
-      conclusion: 'Mode hors-ligne actif : clique sur « Générer (IA) » pour une fiche et un exemple résolu complets au chiffre près.'
+      conclusion: 'Mode hors-ligne actif : clique sur « Générer (IA) » pour une fiche enrichie par les annales officielles et un exemple chiffré complet.'
     },
     pieges_examen: [
       'Confondre les grandeurs scalaires et vectorielles ou inverser un signe algébrique.',
@@ -200,6 +241,11 @@ function buildLocalMasterStudySummary({ cours, notion, mode, longueur, selectedP
       {
         question: `Quelle est l’idée maîtresse ou la loi centrale établie dans « ${titleTarget} » à la page ${firstPage} ?`,
         reponse_cachee: definitionsEssentielles[0]?.definition_claire || firstKeyIdea,
+        page_source: firstPage
+      },
+      {
+        question: `Quelle formule et quelles unités SI sont associées à « ${titleTarget} » ?`,
+        reponse_cachee: formulaireDecode[0] ? `${formulaireDecode[0].equation_latex} (${formulaireDecode[0].variables_unites})` : 'Toujours convertir les grandeurs en unités SI de base.',
         page_source: firstPage
       },
       {
@@ -218,7 +264,71 @@ function buildLocalMasterStudySummary({ cours, notion, mode, longueur, selectedP
   };
 }
 
-/** Génère une Fiche de Révision haute densité OU un Résumé/Fiche de Lecture complet A->Z (avec cache SHA-256 + zéro sommaire). */
+/** Recherche d'abord sur Internet les annales officielles du pays/niveau pour hiérarchiser ce qui tombe vraiment à l'examen vs ce qui est secondaire. */
+export async function fetchExamPrioritiesFromWeb({ user, cours, notion = null, langue = 'fr' }) {
+  ensureBrainCollections();
+  const pays = user?.pays || 'Cameroun';
+  const niveau = user?.niveau || 'Terminale';
+  const matiere = cours?.matiere_detectee || 'Sciences';
+  const cible = notion?.titre || cours?.titre || matiere;
+
+  const prioKey = buildSemanticCacheKey('exam_priorities_v1', [pays, niveau, matiere, notion?.id || cours?.id, langue]);
+  const cached = getSemanticCacheEntry(prioKey, 14 * 86400 * 1000);
+  if (cached) return cached;
+
+  try {
+    const res = await appelerServiceIA({
+      utilisateur: user,
+      fonction: 'audit_priorites_examen_web',
+      useWebSearch: true,
+      temperature: 0.18,
+      roleSysteme: `Tu es inspecteur d'examen officiel (${pays}, niveau ${niveau}).
+Utilise Google Search pour consulter de vraies épreuves et annales passées (sujetexa.com, grandprof.org, camerecole.org, cameroongcerevision.com, sujets OBC/MINESEC/Bac/LMD) sur la matière et le thème demandés.
+Ton but : aider l'élève à distinguer CE QUI EST PRIORITAIRE à l'examen de CE QUI EST SECONDAIRE avant même d'étudier sa fiche. Zéro emoji. Langue : ${langue}.`,
+      contexte: '',
+      tache: `Recherche les épreuves réelles des années précédentes en ${matiere} (${niveau}, ${pays}) portant sur : « ${cible} ».
+Identifie :
+1. Les 3 à 4 points incontournables qui reviennent dans les sujets d'examen et leur format de question.
+2. Les 1 à 2 détails secondaires rares à ne pas sur-réviser.
+3. Les pièges récurrents sanctionnés au barème.`,
+      jsonSchema: {
+        type: 'OBJECT',
+        properties: {
+          priorites_examen: {
+            type: 'ARRAY',
+            items: {
+              type: 'OBJECT',
+              properties: {
+                point: { type: 'STRING' },
+                niveau_priorite: { type: 'STRING', enum: ['Incontournable', 'Utile', 'Secondaire'] },
+                frequence_annales: { type: 'STRING' },
+                type_question_officielle: { type: 'STRING' }
+              },
+              required: ['point', 'niveau_priorite', 'frequence_annales', 'type_question_officielle']
+            }
+          },
+          focus_barème_resume: { type: 'STRING' }
+        },
+        required: ['priorites_examen']
+      },
+      fallbackFn: () => ({ priorites_examen: [], focus_barème_resume: '' })
+    });
+
+    const out = {
+      priorites_examen: Array.isArray(res.data?.priorites_examen) ? res.data.priorites_examen : [],
+      focus_barème_resume: String(res.data?.focus_barème_resume || ''),
+      sources_annales: Array.isArray(res.sourcesWeb) ? res.sourcesWeb.slice(0, 4) : []
+    };
+    if (res.mode === 'gemini' && out.priorites_examen.length) {
+      setSemanticCacheEntry(prioKey, out, 900);
+    }
+    return out;
+  } catch {
+    return { priorites_examen: [], focus_barème_resume: '', sources_annales: [] };
+  }
+}
+
+/** Génère une Fiche de Révision haute densité OU un Résumé/Fiche de Lecture complet A->Z (avec audit annales web + cache SHA-256 + zéro sommaire). */
 export async function generateMasterStudySummary({
   user,
   cours,
@@ -231,7 +341,7 @@ export async function generateMasterStudySummary({
   ensureBrainCollections();
   const { selectedPages, excludedTocPages } = selectCleanChapterPages(cours, notion, 8);
   const scopeKey = notion?.id ? `n${notion.id}` : 'all';
-  const cacheKey = buildSemanticCacheKey('study_master_v6', [
+  const cacheKey = buildSemanticCacheKey('study_master_v7', [
     cours.empreinte || cours.id,
     scopeKey,
     mode,
@@ -246,16 +356,39 @@ export async function generateMasterStudySummary({
     }
   }
 
-  const contextText = selectedPages
+  // Étape 0 : Ancrage sur les vraies épreuves d'examen en ligne pour les fiches de révision
+  const webPriorities = mode === 'fiche_revision'
+    ? await fetchExamPrioritiesFromWeb({ user, cours, notion, langue })
+    : { priorites_examen: [], sources_annales: [] };
+  const webExamContext = webPriorities.priorites_examen.length
+    ? `\n\n[PRIORITÉS DES ÉPREUVES OFFICIELLES EN LIGNE (${user?.pays || 'Programme officiel'} / ${user?.niveau || ''})]\n${webPriorities.priorites_examen.map(p => `- [${p.niveau_priorite}] ${p.point} (${p.frequence_annales} -> ${p.type_question_officielle})`).join('\n')}`
+    : '';
+
+  const contextText = (selectedPages
     .map(p => `[Page PDF ${p.page}]\n${String(p.text || '').trim()}`)
-    .join('\n\n---\n\n')
-    .slice(0, 32000);
+    .join('\n\n---\n\n') + webExamContext)
+    .slice(0, 34000);
 
   const summarySchema = {
     type: 'OBJECT',
     properties: {
       titre: { type: 'STRING' },
+      duree_lecture_min: { type: 'INTEGER' },
       resume_executif: { type: 'STRING' },
+      analogie_intuition: { type: 'STRING' },
+      priorites_examen: {
+        type: 'ARRAY',
+        items: {
+          type: 'OBJECT',
+          properties: {
+            point: { type: 'STRING' },
+            niveau_priorite: { type: 'STRING', enum: ['Incontournable', 'Utile', 'Secondaire'] },
+            frequence_annales: { type: 'STRING' },
+            type_question_officielle: { type: 'STRING' }
+          },
+          required: ['point', 'niveau_priorite', 'frequence_annales', 'type_question_officielle']
+        }
+      },
       objectifs_maitrise: { type: 'ARRAY', items: { type: 'STRING' } },
       plan_structure: {
         type: 'ARRAY',
@@ -298,6 +431,18 @@ export async function generateMasterStudySummary({
           required: ['titre_loi', 'equation_latex', 'variables_unites', 'quand_utiliser']
         }
       },
+      tableau_comparatif: {
+        type: 'ARRAY',
+        items: {
+          type: 'OBJECT',
+          properties: {
+            critere: { type: 'STRING' },
+            cas_a: { type: 'STRING' },
+            cas_b: { type: 'STRING' }
+          },
+          required: ['critere', 'cas_a', 'cas_b']
+        }
+      },
       schema_type: { type: 'STRING' },
       schema_titre: { type: 'STRING' },
       schema_legende: { type: 'STRING' },
@@ -323,6 +468,7 @@ export async function generateMasterStudySummary({
     required: [
       'titre',
       'resume_executif',
+      'analogie_intuition',
       'objectifs_maitrise',
       'plan_structure',
       'definitions_essentielles',
@@ -337,22 +483,22 @@ export async function generateMasterStudySummary({
     ? (longueur === 'court'
         ? `Tu produis un RÉSUMÉ EXÉCUTIF ultra-clair et percutant de ${targetName}, lisible en 2 minutes, couvrant toutes les notions critiques sans blabla ni jargon académique creux.`
         : `Tu produis un RÉSUMÉ DE COURS & FICHE DE LECTURE COMPLÈTE (A→Z) de ${targetName} : architecture logique complète section par section, sens réel des phénomènes/concepts, chaque définition clé expliquée clairement, toutes les formules avec mode d'emploi et exemple résolu sans saut d'étape.`)
-    : `Tu produis une FICHE DE RÉVISION D'ÉLITE « prête pour l'examen » sur ${targetName} : haute densité visuelle, zéro phrase vague, zéro jargon psychologique (ne jamais écrire "Feuerstein", "Heuer ACH" ou "Kalyuga"), uniquement de la substance disciplinaire pure, du LaTeX propre, des pièges d'examen et un mini auto-test actif.`;
+    : `Tu produis une FICHE DE RÉVISION D'ÉLITE « prête pour l'examen » sur ${targetName} : haute densité visuelle, zéro phrase vague, uniquement de la substance disciplinaire pure, hiérarchisée selon les vraies épreuves officielles (${user?.pays || ''} / ${user?.niveau || ''}) fournies ci-dessous, avec du LaTeX propre, des pièges d'examen et un mini auto-test actif.`;
 
   const iaRes = await appelerServiceIA({
     utilisateur: user,
-    fonction: mode === 'resume_cours' ? 'generation_resume_cours_v6' : 'generation_fiche_revision_v6',
+    fonction: mode === 'resume_cours' ? 'generation_resume_cours_v7' : 'generation_fiche_revision_v7',
     temperature: 0.22,
     roleSysteme: `${modePrompt}
 RÈGLES STRICTES DE QUALITÉ :
-1. Base-toi d'abord fidèlement sur les pages du PDF fournies en indiquant le vrai \`page_source\`, et complète si nécessaire pour rendre les explications cristallines (n'invente jamais une page).
+1. Base-toi d'abord fidèlement sur les pages du PDF fournies en indiquant le vrai \`page_source\`, et appuie-toi sur les [PRIORITÉS DES ÉPREUVES OFFICIELLES EN LIGNE] pour classer chaque point en « Incontournable », « Utile » ou « Secondaire » dans \`priorites_examen\`. N'invente jamais une page.
 2. FORMATAGE LATEX PROPRE :
    - Dans \`equation_latex\` et \`exemple_etapes_latex\`, écris du LaTeX pur SANS entourer par \`$\` (ex: \`\\vec{F} = q\\,\\vec{v} \\times \\vec{B}\`).
    - Dans les autres champs textuels, entoure les petites formules de \`$...$\`.
-3. INFOGRAPHIE SVG : choisis le \`schema_type\` le plus parlant parmi [concept_map, process_flow, vectors_forces, circuit, graph_curve, geometry] et remplis \`schema_config_json\` en JSON compact valide (ex: \`{"center":"Force de Lorentz","nodes":[{"label":"Expression","detail":"F = q v x B"},{"label":"Direction","detail":"Ortho à v et B"},{"label":"Travail","detail":"W = 0 (v cte)"},{"label":"Trajectoire","detail":"R = mv/(|q|B)"}]}\`).
-4. Zéro emoji. Langue impérative : ${langue}.`,
+3. INFOGRAPHIE SVG ANCRÉE : choisis le \`schema_type\` le plus pertinent parmi [concept_map, process_flow, vectors_forces, circuit, graph_curve, geometry, comparison_matrix, timeline_cycle, formula_triangle] et remplis \`schema_config_json\` en JSON compact valide avec les grandeurs/lois RÉELLES du chapitre.
+4. Remplis toujours \`analogie_intuition\` (image mentale forte et réaliste) et \`tableau_comparatif\` (2 à 4 distinctions critiques ou cas d'application) + \`duree_lecture_min\`. Zéro emoji. Langue impérative : ${langue}.`,
     contexte: contextText || String(cours.texte_nettoye || '').slice(0, 26000),
-    tache: `Construis la ${mode === 'resume_cours' ? `fiche de lecture / résumé (${longueur})` : 'fiche de révision 1-page complète'} pour : ${targetName}.`,
+    tache: `Construis la ${mode === 'resume_cours' ? `fiche de lecture / résumé (${longueur})` : 'fiche de révision hiérarchisée pour les examens'} pour : ${targetName}.`,
     jsonSchema: summarySchema,
     fallbackFn: () => buildLocalMasterStudySummary({ cours, notion, mode, longueur, selectedPages })
   });
@@ -376,15 +522,24 @@ RÈGLES STRICTES DE QUALITÉ :
       }
     : fallbackData.exemple_resolu_pas_a_pas);
 
+  const prioritesExamen = Array.isArray(raw.priorites_examen) && raw.priorites_examen.length
+    ? raw.priorites_examen
+    : (webPriorities.priorites_examen.length ? webPriorities.priorites_examen : fallbackData.priorites_examen);
+
   const normalized = {
     mode,
     longueur,
     titre: String(raw.titre || fallbackData.titre),
+    duree_lecture_min: Number(raw.duree_lecture_min) || fallbackData.duree_lecture_min,
     resume_executif: String(raw.resume_executif || fallbackData.resume_executif),
+    analogie_intuition: String(raw.analogie_intuition || fallbackData.analogie_intuition),
+    priorites_examen: prioritesExamen,
+    sources_annales: webPriorities.sources_annales || [],
     objectifs_maitrise: Array.isArray(raw.objectifs_maitrise) && raw.objectifs_maitrise.length ? raw.objectifs_maitrise : fallbackData.objectifs_maitrise,
     plan_structure: plan,
     definitions_essentielles: defs,
     formulaire_decode: forms,
+    tableau_comparatif: Array.isArray(raw.tableau_comparatif) && raw.tableau_comparatif.length ? raw.tableau_comparatif : fallbackData.tableau_comparatif,
     schema_diagram: parsedDiagram,
     exemple_resolu_pas_a_pas: exObj,
     pieges_examen: Array.isArray(raw.pieges_examen) && raw.pieges_examen.length ? raw.pieges_examen : fallbackData.pieges_examen,
@@ -401,7 +556,7 @@ RÈGLES STRICTES DE QUALITÉ :
   };
 
   if (iaRes.mode === 'gemini') {
-    setSemanticCacheEntry(cacheKey, normalized, 2200);
+    setSemanticCacheEntry(cacheKey, normalized, 2400);
   }
 
   return {

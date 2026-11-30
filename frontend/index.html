@@ -18,7 +18,7 @@
     <button type="button" data-sel-action="exercice" class="sel-btn">Exercice</button>
   </div>
 
-  <button id="deferred-jump-btn" class="deferred-jump-btn hidden" type="button"></button>
+  <div id="deferred-jump-btn" class="deferred-jump-btn hidden" role="status" aria-live="polite"></div>
 
   <div class="app-shell">
     <!-- Barre latérale macOS centrée à 100% sur l'apprentissage (icônes vectorielles pures, zéro titre superflu) -->
@@ -122,11 +122,11 @@
       </div>
       <form id="form-upload-cours">
         <label class="dropzone" id="pdf-dropzone">
-          <input id="input-pdf-file" type="file" accept=".pdf,.txt,.md,.png,.jpg,.jpeg,.webp,application/pdf,text/plain,image/*" />
+          <input id="input-pdf-file" type="file" accept=".pdf,.txt,.md,.png,.jpg,.jpeg,.webp,.mp3,.wav,.m4a,.ogg,.webm,application/pdf,text/plain,image/*,audio/*" />
           <div class="dropzone-body">
             <div class="dropzone-ico" data-icon="uploadCloud"></div>
-            <div id="dropzone-filename" class="dropzone-title" data-i18n="import_drop">Déposer un PDF, photo de cours ou fichier texte</div>
-            <div class="dropzone-sub">Jusqu'à 50 Mo • PDF natif ou scanné (OCR Vision), photo de tableau/cahier, fiches et exercices</div>
+            <div id="dropzone-filename" class="dropzone-title" data-i18n="import_drop">Déposer un PDF, audio de cours, photo ou texte</div>
+            <div class="dropzone-sub">PDF natif ou scanné OCR multi-pages, photo de cahier/tableau, ou audio de cours (.mp3, .wav, .m4a)</div>
           </div>
         </label>
 

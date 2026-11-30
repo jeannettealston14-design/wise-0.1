@@ -240,6 +240,15 @@ async function fileToBase64NoHeader(file) {
 
 async function extractFilePages(file, onProgress) {
   const ext = file.name.split('.').pop().toLowerCase();
+  if (['mp3', 'wav', 'm4a', 'ogg', 'webm', 'aac'].includes(ext) || file.type?.startsWith('audio/')) {
+    if (file.size > 18 * 1024 * 1024) {
+      throw new Error('Fichier audio trop volumineux (limite 18 Mo).');
+    }
+    if (onProgress) onProgress(35, 'Préparation de la bande audio…');
+    const { b64 } = await fileToBase64NoHeader(file);
+    const mimeMap = { mp3: 'audio/mp3', wav: 'audio/wav', m4a: 'audio/mp4', ogg: 'audio/ogg', webm: 'audio/webm', aac: 'audio/aac' };
+    return { pages: [], audioBase64: b64, mimeType: file.type || mimeMap[ext] || 'audio/mp3', pdfBase64: null, type: 'audio' };
+  }
   if (['png', 'jpg', 'jpeg', 'webp'].includes(ext)) {
     const { b64 } = await fileToBase64NoHeader(file);
     return { pages: [], imageBase64: b64, pdfBase64: null, type: 'image' };
@@ -274,22 +283,32 @@ async function extractFilePages(file, onProgress) {
       pages.push({ page: p, text: pageText.trim() });
     }
 
-    // Si PDF scanné sans couche texte (ex. photos collées dans un PDF), capture la page 1 pour OCR Vision automatique
+    // Si PDF scanné sans couche texte, capture jusqu'à 5 pages pour OCR Vision automatique
     const totalChars = pages.reduce((s, x) => s + x.text.replace(/\s+/g, '').length, 0);
-    let scannedPage1Image = null;
+    const scannedImages = [];
     if (totalChars < 35 && pdf.numPages >= 1) {
-      if (onProgress) onProgress(58, 'PDF scanné détecté : préparation Vision OCR…');
-      const p1 = await pdf.getPage(1);
-      const vp = p1.getViewport({ scale: 1.45 });
-      const canvas = document.createElement('canvas');
-      canvas.width = Math.round(vp.width);
-      canvas.height = Math.round(vp.height);
-      const ctx = canvas.getContext('2d');
-      await p1.render({ canvasContext: ctx, viewport: vp }).promise;
-      scannedPage1Image = canvas.toDataURL('image/jpeg', 0.82).split(',')[1] || null;
+      const scanCap = Math.min(5, pdf.numPages);
+      for (let sp = 1; sp <= scanCap; sp += 1) {
+        if (onProgress) onProgress(52 + Math.round((sp / scanCap) * 14), `PDF scanné : capture OCR page ${sp}/${scanCap}…`);
+        const pObj = await pdf.getPage(sp);
+        const vp = pObj.getViewport({ scale: 1.4 });
+        const canvas = document.createElement('canvas');
+        canvas.width = Math.round(vp.width);
+        canvas.height = Math.round(vp.height);
+        const ctx = canvas.getContext('2d');
+        await pObj.render({ canvasContext: ctx, viewport: vp }).promise;
+        const imgB64 = canvas.toDataURL('image/jpeg', 0.8).split(',')[1] || null;
+        if (imgB64) scannedImages.push({ page: sp, image_base64: imgB64 });
+      }
     }
 
-    return { pages, pdfBase64, imageBase64: scannedPage1Image, type: 'pdf' };
+    return {
+      pages,
+      pdfBase64,
+      imageBase64: scannedImages[0]?.image_base64 || null,
+      scannedImages,
+      type: 'pdf'
+    };
   }
   throw new Error('Module PDF indisponible, réessaie dans un instant.');
 }
@@ -386,13 +405,15 @@ async function ensureActiveCourseLoaded() {
   return state.activeCoursData;
 }
 
-// ================= CIBLAGE VISUEL DIRECT SUR LE PDF (DÉFILEMENT FLUIDE + ENCADREMENT) =================
+// ================= CIBLAGE VISUEL DIRECT SUR LE PDF (DÉFILEMENT RESPECTUEUX SANS SAUT ERRATIQUE) =================
 export async function aller_a({ notionId = null, page = null, extrait = '', force = false } = {}) {
   if (state.view !== 'etude') {
+    if (!force) return;
     state.view = 'etude';
     state.readerTab = 'cours';
     await renderApp();
   } else if (state.readerTab !== 'cours') {
+    if (!force) return;
     state.readerTab = 'cours';
     await renderStudyCenterTab();
   }
@@ -401,38 +422,56 @@ export async function aller_a({ notionId = null, page = null, extrait = '', forc
     await state.pdfMountPromise;
   }
 
-  const scrolledRecently = Date.now() - state.lastUserScrollAt < 4500;
-  if (scrolledRecently && !force) {
-    const btn = document.getElementById('deferred-jump-btn');
-    if (btn) {
-      btn.innerHTML = `${icon('arrowDownRight', 14)} Afficher le passage cité (Page ${page || 1})`;
-      btn.classList.remove('hidden');
-      btn.onclick = () => {
-        btn.classList.add('hidden');
-        aller_a({ notionId, page, extrait, force: true });
-      };
+  let notionTitle = '';
+  let resolvedPage = page;
+  if (notionId && state.activeCoursData) {
+    const n = state.activeCoursData.notions.find(x => x.id === Number(notionId));
+    if (n) {
+      notionTitle = n.titre;
+      if (!resolvedPage) resolvedPage = n.page_debut;
+      if (force) {
+        state.activeNotionId = Number(notionId);
+        document.querySelectorAll('.tree-btn').forEach(el => {
+          el.classList.toggle('active', Number(el.dataset.notionId) === state.activeNotionId);
+        });
+      }
+    }
+  }
+
+  const jumpBox = document.getElementById('deferred-jump-btn');
+  const targetP = resolvedPage ? Number(resolvedPage) : Number(pdfViewer.currentPage || 1);
+  const scrolledRecently = Date.now() - state.lastUserScrollAt < 12000;
+  const isDifferentPage = resolvedPage && Number(resolvedPage) !== Number(pdfViewer.currentPage || 1);
+
+  if (!force && (scrolledRecently || isDifferentPage)) {
+    if (jumpBox) {
+      jumpBox.innerHTML = `
+        <button type="button" class="deferred-jump-confirm" data-jump-confirm="1">
+          ${icon('arrowDownRight', 14)} <span>Voir le passage cité (Page ${targetP})</span>
+        </button>
+        <button type="button" class="deferred-jump-close" data-dismiss-jump="1" aria-label="Ignorer">${icon('x', 13)}</button>
+      `;
+      jumpBox.classList.remove('hidden');
+      jumpBox.querySelector('[data-jump-confirm]')?.addEventListener('click', () => {
+        jumpBox.classList.add('hidden');
+        aller_a({ notionId, page: targetP, extrait, force: true });
+      });
+      jumpBox.querySelector('[data-dismiss-jump]')?.addEventListener('click', () => {
+        jumpBox.classList.add('hidden');
+      });
     }
     return;
   }
 
-  let notionTitle = '';
-  let resolvedPage = page;
-  if (notionId && state.activeCoursData) {
-    state.activeNotionId = Number(notionId);
-    const n = state.activeCoursData.notions.find(x => x.id === state.activeNotionId);
-    if (n) {
-      notionTitle = n.titre;
-      if (!resolvedPage) resolvedPage = n.page_debut;
-    }
-    document.querySelectorAll('.tree-btn').forEach(el => {
-      el.classList.toggle('active', Number(el.dataset.notionId) === state.activeNotionId);
-    });
+  if (force && jumpBox) {
+    jumpBox.classList.add('hidden');
   }
 
   await pdfViewer.focusAndFramePassage({
-    page: resolvedPage || 1,
+    page: targetP,
     extrait: stripKeyboardEmojis(extrait),
-    notionTitle
+    notionTitle,
+    onlyIfOutOfView: !force
   });
 }
 
@@ -500,6 +539,7 @@ async function renderApp() {
 
   if (state.view !== 'etude') {
     pdfViewer.destroy();
+    document.getElementById('deferred-jump-btn')?.classList.add('hidden');
   }
 
   if (state.view === 'accueil') renderAccueil(root);
@@ -574,7 +614,6 @@ function renderAccueil(root) {
         </div>
         <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
           ${br?.open_errors_count ? `<button type="button" class="btn-outline btn-sm" id="home-goto-errors">${icon('alertTriangle', 13)} ${br.open_errors_count} erreur(s) à corriger</button>` : ''}
-          <button type="button" class="btn-outline btn-sm" id="home-goto-fiches">${icon('layoutGrid', 13)} Fiches & Dossiers</button>
           <button type="button" class="btn-primary btn-sm" id="home-goto-study">${icon('bookOpen', 13)} Étudier le PDF</button>
         </div>
       </section>
@@ -611,10 +650,11 @@ function renderAccueil(root) {
                 `;
               }).join('')}
             </div>
-            <div style="display:flex; gap:6px; margin-top:14px; flex-wrap:wrap;">
-              <button type="button" class="btn-outline btn-xs" id="home-goto-exos">${icon('listChecks', 12)} Exercices progressifs</button>
-              <button type="button" class="btn-outline btn-xs" id="home-goto-plan">${icon('calendar', 12)} Mon planning</button>
+            <div style="display:flex; gap:6px; margin-top:14px; flex-wrap:wrap; align-items:center;">
+              <button type="button" class="btn-outline btn-xs" id="home-goto-exos">${icon('listChecks', 12)} Exercices</button>
+              <button type="button" class="btn-outline btn-xs" id="home-goto-plan">${icon('calendar', 12)} Planning</button>
               ${br ? `<span class="subtle-badge">${br.due_flashcards_count} carte(s) FSRS due(s)</span>` : ''}
+              ${br?.fsrs_summary?.tracked_notions_count ? `<span class="subtle-badge blue">Rappel FSRS : ${br.fsrs_summary.avg_retrievability_pct}% • Stabilité moy. ${br.fsrs_summary.avg_stability_days}j</span>` : ''}
             </div>
           </section>
 
@@ -781,6 +821,10 @@ async function renderStudyWorkspace(root = document.getElementById('view-root'))
         </div>
 
         ${state.readerTab === 'cours' ? `
+          <div id="pdf-scan-banner" class="pdf-scan-banner hidden">
+            <span>Page scannée ou image détectée — peu de texte sélectionnable sur cette vue.</span>
+            <button type="button" class="btn-outline btn-xs" id="btn-banner-ocr">${icon('camera', 12)} Lancer Vision OCR</button>
+          </div>
           <div class="pdf-floating-bar" id="pdf-floating-hud">
             <button type="button" class="pdf-bar-btn" id="pdf-prev-page" title="Page précédente">${icon('chevronLeft', 14)}</button>
             <span id="pdf-hud-page-label" style="padding:0 5px;">Page 1 / ${d.cours.nb_pages}</span>
@@ -967,12 +1011,14 @@ async function renderStudyCenterTab() {
       onPageChange: (cur, tot) => {
         const lbl = document.getElementById('pdf-hud-page-label');
         if (lbl) lbl.textContent = `Page ${cur} / ${tot}`;
+        updatePdfScanBannerNotice();
       }
     });
     await state.pdfMountPromise;
     state.pdfMountPromise = null;
     const lbl = document.getElementById('pdf-hud-page-label');
     if (lbl) lbl.textContent = `Page ${pdfViewer.currentPage} / ${pdfViewer.totalPages}`;
+    updatePdfScanBannerNotice();
     return;
   }
 
@@ -1138,18 +1184,19 @@ async function askNeuroCognitiveTutor(texte, modeVocal = false) {
     scrollChatBottom();
   }
 
-  const cit = tutorMsg.citations?.[0];
-  const targetPage = cit?.page || pdfViewer.currentPage || activeNotion?.page_debut || 1;
+  const cit = Array.isArray(tutorMsg.citations) && tutorMsg.citations.length ? tutorMsg.citations[0] : null;
   syncCognitivePhaseStrip(d.messages);
 
-  setTimeout(() => {
-    aller_a({
-      page: targetPage,
-      notionId: cit?.notion_id || tutorMsg.notion_principale || activeNotion?.id,
-      extrait: cit?.extrait || activeNotion?.titre || '',
-      force: true
-    });
-  }, 120);
+  if (cit?.page) {
+    setTimeout(() => {
+      aller_a({
+        page: cit.page,
+        notionId: cit.notion_id || tutorMsg.notion_principale || activeNotion?.id,
+        extrait: cit.extrait || activeNotion?.titre || '',
+        force: false
+      });
+    }, 120);
+  }
 
   return tutorMsg;
 }
@@ -1159,9 +1206,24 @@ function scrollChatBottom() {
   if (b) b.scrollTop = b.scrollHeight;
 }
 
+function updatePdfScanBannerNotice() {
+  const banner = document.getElementById('pdf-scan-banner');
+  if (!banner) return;
+  const shouldShow = state.readerTab === 'cours' && state.activeCoursData?.has_original_pdf && pdfViewer.isPageLowText?.(pdfViewer.currentPage);
+  banner.classList.toggle('hidden', !shouldShow);
+}
+
 function bindStudyEvents(root) {
   const reader = root.querySelector('#reader-scroll-container');
-  reader?.addEventListener('wheel', () => { state.lastUserScrollAt = Date.now(); }, { passive: true });
+  const markUserScroll = () => { state.lastUserScrollAt = Date.now(); };
+  reader?.addEventListener('wheel', markUserScroll, { passive: true });
+  reader?.addEventListener('touchstart', markUserScroll, { passive: true });
+  reader?.addEventListener('pointerdown', markUserScroll, { passive: true });
+  reader?.addEventListener('keydown', e => {
+    if (['PageDown', 'PageUp', 'ArrowDown', 'ArrowUp', 'Home', 'End', ' '].includes(e.key)) {
+      markUserScroll();
+    }
+  });
 
   root.querySelector('#btn-toggle-notions')?.addEventListener('click', () => {
     state.drawerOpen = !state.drawerOpen;
@@ -1227,6 +1289,10 @@ function bindStudyEvents(root) {
     } catch (err) {
       showToast(err.message);
     }
+  });
+
+  root.querySelector('#btn-banner-ocr')?.addEventListener('click', () => {
+    root.querySelector('#btn-pdf-ocr-page')?.click();
   });
 
   root.querySelector('#btn-pdf-ocr-page')?.addEventListener('click', async e => {
@@ -2783,13 +2849,19 @@ document.getElementById('form-upload-cours')?.addEventListener('submit', async e
   btn.disabled = true;
   try {
     setP(15, 'Lecture du document…');
-    const { pages, pdfBase64, imageBase64, type } = await extractFilePages(stagedPdf, setP);
+    const { pages, pdfBase64, imageBase64, scannedImages, audioBase64, mimeType, type } = await extractFilePages(stagedPdf, setP);
     const titre = document.getElementById('input-cours-titre').value.trim();
     const rawDossierVal = document.getElementById('select-cours-dossier').value;
     const dossier_id = rawDossierVal === 'auto' ? 'auto' : Number(rawDossierVal);
 
     let res;
-    if (type === 'image' && imageBase64) {
+    if (type === 'audio' && audioBase64) {
+      setP(60, 'Transcription et structuration IA du cours audio…');
+      res = await api('/api/cours/importer-audio', {
+        method: 'POST',
+        body: JSON.stringify({ titre, dossier_id, audio_base64: audioBase64, mime_type: mimeType, langue: state.lang })
+      });
+    } else if (type === 'image' && imageBase64) {
       setP(55, 'Transcription Vision OCR de la photo de cours…');
       res = await api('/api/cours/ocr-image', {
         method: 'POST',
@@ -2798,20 +2870,28 @@ document.getElementById('form-upload-cours')?.addEventListener('submit', async e
     } else {
       let workingPages = pages;
       const totalChars = (workingPages || []).reduce((s, p) => s + String(p.text || '').replace(/\s+/g, '').length, 0);
-      if (totalChars < 25 && imageBase64) {
-        setP(55, 'PDF scanné sans texte : transcription Vision OCR page 1…');
-        workingPages = [{ page: 1, text: `Document scanné : ${titre}. (Page 1 analysable via Vision OCR)` }];
+      const scanList = Array.isArray(scannedImages) && scannedImages.length ? scannedImages : (imageBase64 ? [{ page: 1, image_base64: imageBase64 }] : []);
+      if (totalChars < 25 && scanList.length) {
+        setP(58, `PDF scanné sans texte : préparation OCR sur ${scanList.length} page(s)…`);
+        workingPages = workingPages.map(p => ({
+          page: p.page,
+          text: p.text || `Document scanné : ${titre} (Page ${p.page} — analyse Vision OCR en cours)`
+        }));
       }
       setP(68, 'Analyse de la matière et des chapitres…');
       res = await api('/api/cours', {
         method: 'POST',
         body: JSON.stringify({ titre, dossier_id, type_fichier: type, pages_extraites: workingPages, pdf_base64: pdfBase64 })
       });
-      if (totalChars < 25 && imageBase64 && res?.cours_id) {
-        await api(`/api/cours/${res.cours_id}/ocr-page`, {
-          method: 'POST',
-          body: JSON.stringify({ page: 1, image_base64: imageBase64, langue: state.lang })
-        }).catch(() => {});
+      if (totalChars < 25 && scanList.length && res?.cours_id) {
+        for (let k = 0; k < scanList.length; k += 1) {
+          const item = scanList[k];
+          setP(72 + Math.round(((k + 1) / scanList.length) * 20), `Transcription Vision OCR page ${item.page}/${scanList.length}…`);
+          await api(`/api/cours/${res.cours_id}/ocr-page`, {
+            method: 'POST',
+            body: JSON.stringify({ page: item.page, image_base64: item.image_base64, langue: state.lang })
+          }).catch(() => {});
+        }
       }
     }
 
@@ -2819,7 +2899,7 @@ document.getElementById('form-upload-cours')?.addEventListener('submit', async e
       showToast(`Matière détectée automatiquement : ${res.matiere_detectee}`);
     }
     if (res.dossier_id) state.activeDossierId = res.dossier_id;
-    if (!res.doublon && type !== 'image') {
+    if (!res.doublon && type !== 'image' && type !== 'audio') {
       for (let i = 0; i < 25; i++) {
         await new Promise(r => setTimeout(r, 700));
         const et = await api(`/api/cours/${res.cours_id}/etat`);

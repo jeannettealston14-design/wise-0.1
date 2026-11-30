@@ -271,14 +271,39 @@ export function buildLocalDeepCognitiveDossier(coursData, notion, calibration) {
   };
 }
 
-// Génère une échelle progressive de 3 exercices calibrés (Palier accessible -> Intermédiaire -> Haute abstraction)
+// Génère une échelle progressive de 3 exercices calibrés en excluant sommaire, crédits et pages de garde
 export function buildProgressiveExerciseLadder(coursData, notion, calibration) {
   const startP = notion?.page_debut || 1;
-  const pageObj = (coursData.cours.pages || []).find(p => p.page === startP) || coursData.cours.pages?.[0] || { page: 1, text: '' };
+  const endP = Math.max(startP + 8, Number(notion?.page_fin) || startP + 8);
+  const frontMatterRe = /table des mati[eè]res|\bsommaire\b|avant[- ]propos|pr[eé]face|remerciement|d[eé]p[oô]t l[eé]gal|imprim[eé]|isbn|sch[eé]mas d.illustration|nouveaux programmes|emmanuel simo|maurice noumbissi|(?:\.\s*){4,}\d+/i;
+
+  const scoreLessonPage = p => {
+    const raw = String(p?.text || '');
+    const cleanLen = raw.replace(/\s+/g, '').length;
+    if (cleanLen < 120) return -100;
+    if (frontMatterRe.test(raw.slice(0, 600))) return -80;
+    let sc = Math.min(30, cleanLen / 40);
+    if (/[=∑Δ²∧]|\\frac|cos|sin|→/.test(raw)) sc += 35;
+    if (/\b(?:loi|th[eé]or[eè]me|principe|d[eé]finition|vecteur|champ|force|vitesse|[eé]nergie|relation)\b/i.test(raw)) sc += 25;
+    if (p.page >= startP && p.page <= endP) sc += 15;
+    if (p.page <= 12 && !/[=∑Δ²]/.test(raw)) sc -= 30;
+    return sc;
+  };
+
+  const allPages = (coursData?.cours?.pages || []).slice();
+  const rankedPages = allPages
+    .map(p => ({ p, score: scoreLessonPage(p) }))
+    .sort((a, b) => b.score - a.score);
+
+  const pageObj = (rankedPages[0] && rankedPages[0].score > 0 ? rankedPages[0].p : null)
+    || allPages.find(p => p.page >= startP && !frontMatterRe.test(String(p.text || '').slice(0, 400)))
+    || allPages[0]
+    || { page: 1, text: '' };
+
   const lines = String(pageObj.text || '')
     .split(/\n+/)
     .map(l => l.trim().replace(/^Ñ\s*/, ''))
-    .filter(l => l.length > 18);
+    .filter(l => l.length > 26 && !frontMatterRe.test(l) && !/^(?:terminales?|premi[èe]re|seconde|edition|collection|chapitre\s+\d+|page\s+\d+)/i.test(l));
 
   const excerpt = lines[0] || notion?.titre || coursData.cours.titre;
   const formula = lines.find(l => /[=∑Δ²∧]|cos|sin/.test(l)) || lines[1] || excerpt;

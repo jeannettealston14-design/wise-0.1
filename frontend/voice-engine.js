@@ -28,6 +28,7 @@ class SensoryEngine {
     this.currentAudio = null;
     this.speechSessionId = 0;
     this.speechFetcher = null;
+    this.lastEngineMode = 'neural';
   }
 
   setSpeechFetcher(fn) {
@@ -110,12 +111,12 @@ class SensoryEngine {
       const score = v => {
         let s = 0;
         const n = v.name.toLowerCase();
-        if (n.includes('natural') || n.includes('neural')) s += 100;
-        if (n.includes('online')) s += 60;
-        if (n.includes('denise') || n.includes('henri') || n.includes('eloise') || n.includes('vivienne') || n.includes('remy') || n.includes('jenny') || n.includes('aria') || n.includes('guy')) s += 50;
-        if (n.includes('google')) s += 45;
-        if (!v.localService) s += 25;
-        if (n.includes('desktop')) s -= 60;
+        if (n.includes('natural') || n.includes('neural')) s += 120;
+        if (n.includes('online')) s += 70;
+        if (n.includes('denise') || n.includes('henri') || n.includes('eloise') || n.includes('vivienne') || n.includes('remy') || n.includes('jenny') || n.includes('aria') || n.includes('guy')) s += 55;
+        if (n.includes('google')) s += 50;
+        if (!v.localService) s += 30;
+        if (n.includes('desktop') || n.includes('hortense') || n.includes('paul') || n.includes('julie') || n.includes('sapi')) s -= 120;
         return s;
       };
       return score(b) - score(a);
@@ -342,14 +343,30 @@ class SensoryEngine {
 
   cleanSpeechText(rawText) {
     return String(rawText || '')
+      .replace(/```wise-diagram[\s\S]*?```/gi, ' ')
       .replace(/```[\s\S]*?```/g, ' ')
       .replace(/\[(?:PAGE_PDF|Page)\s*\d+\]/gi, ' ')
       .replace(/\*\*([^*]+)\*\*/g, '$1')
-      .replace(/[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}\u{FE0F}*#_`~>]/gu, ' ')
       .replace(/\$\$([^$]+)\$\$/g, ' $1 ')
       .replace(/\$([^$]+)\$/g, ' $1 ')
+      .replace(/\\d?frac\s*\{([^{}]+)\}\s*\{([^{}]+)\}/g, ' $1 sur $2 ')
+      .replace(/\\(?:overrightarrow|vec)\s*\{([^{}]+)\}/g, ' vecteur $1 ')
+      .replace(/\\sqrt\s*\{([^{}]+)\}/g, ' racine carrée de $1 ')
+      .replace(/10\s*\^\s*\{?(-?\d+)\}?/g, (_, exp) => ` dix puissance ${exp.startsWith('-') ? `moins ${exp.slice(1)}` : exp} `)
+      .replace(/\bm\s*\/\s*s(?:\s*\^\s*2|²)/gi, ' mètres par seconde carré ')
+      .replace(/\bm\s*\/\s*s\b/gi, ' mètres par seconde ')
+      .replace(/\bkm\s*\/\s*h\b/gi, ' kilomètres par heure ')
+      .replace(/(\d+(?:[.,]\d+)?)\s*°/g, '$1 degrés ')
+      .replace(/\\Delta|Δ/g, ' delta ')
+      .replace(/\\sum|∑/g, ' somme de ')
+      .replace(/\\approx|≈/g, ' environ égal à ')
+      .replace(/\\neq|≠/g, ' différent de ')
+      .replace(/\\leq|≤/g, ' inférieur ou égal à ')
+      .replace(/\\geq|≥/g, ' supérieur ou égal à ')
       .replace(/\\wedge|∧/g, ' vectoriel ')
-      .replace(/×/g, ' fois ')
+      .replace(/\\cdot|·|\\times|×/g, ' fois ')
+      .replace(/->|→|⇒/g, ' donne ')
+      .replace(/[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}\u{FE0F}*#_`~>\\]/gu, ' ')
       .replace(/\s+/g, ' ')
       .trim();
   }
@@ -431,27 +448,45 @@ class SensoryEngine {
 
     this.stopCurrentAudio();
     const mySession = this.speechSessionId;
-    // Un seul bloc cohérent jusqu'à 780 car. pour garantir une voix fluide homogène sans cassure ni double quota
-    const chunks = this.groupNaturalChunks(cleanText, 780);
+    // Découpage en blocs de 520 car. avec préchargement du bloc N+1 pendant la lecture du bloc N
+    const chunks = this.groupNaturalChunks(cleanText, 520);
     const pref = this.preferredVoiceURI || 'gemini:Sulafat';
     const isGeminiVoice = pref.startsWith('gemini:') || pref === '';
     const geminiVoiceName = pref.startsWith('gemini:') ? pref.slice(7) : 'Sulafat';
     const langShort = String(this.languageBcp47 || 'fr-FR').split(/[-_]/)[0].toLowerCase();
     let spokenChunksCount = 0;
 
+    const fetchWithRetry = async part => {
+      try {
+        return await this.speechFetcher({ text: part, voice: geminiVoiceName, lang: langShort });
+      } catch {
+        await new Promise(r => setTimeout(r, 400));
+        if (mySession !== this.speechSessionId) return null;
+        return await this.speechFetcher({ text: part, voice: geminiVoiceName, lang: langShort });
+      }
+    };
+
     if (isGeminiVoice && this.speechFetcher) {
       try {
+        this.lastEngineMode = 'neural';
         this.setState('speaking', 'Voix neuronale humaine…', chunks[0]?.slice(0, 92) || '');
+
+        let pendingPromise = fetchWithRetry(chunks[0]);
 
         for (let i = 0; i < chunks.length; i++) {
           if (mySession !== this.speechSessionId || (!standalone && (!this.activeCall || this.paused))) return;
           const part = chunks[i];
-          const ttsRes = await this.speechFetcher({ text: part, voice: geminiVoiceName, lang: langShort });
+          const ttsRes = await pendingPromise;
           if (mySession !== this.speechSessionId || (!standalone && (!this.activeCall || this.paused))) return;
 
           if (!ttsRes?.audio_base64) {
             throw new Error('NO_GEMINI_AUDIO');
           }
+
+          // Lance le préchargement du morceau suivant en parallèle de l'écoute courante
+          pendingPromise = (i + 1 < chunks.length)
+            ? fetchWithRetry(chunks[i + 1]).catch(() => null)
+            : null;
 
           this.setState('speaking', chunks.length > 1 ? `Voix WISE (${i + 1}/${chunks.length})` : 'Voix WISE', part.slice(0, 96));
           if (opts.onSentenceStart) {
@@ -463,7 +498,7 @@ class SensoryEngine {
 
         if (opts.onFinished) opts.onFinished();
         if (!standalone && this.activeCall && !this.paused && mySession === this.speechSessionId) {
-          setTimeout(() => this.listenNextTurn(), 220);
+          setTimeout(() => this.listenNextTurn(), 200);
         }
         return;
       } catch {
@@ -479,12 +514,18 @@ class SensoryEngine {
     }
 
     const voice = this.pickBestVoice();
+    const isNaturalLocal = /natural|neural|online|google/i.test(voice?.name || '');
+    this.lastEngineMode = isNaturalLocal ? 'local_natural' : 'local_basic';
     const sentences = (remainingText.match(/[^.!?]+[.!?]+|[^.!?]+$/g) || [remainingText])
       .map(s => s.trim())
       .filter(Boolean);
     let idx = 0;
 
-    this.setState('speaking', 'Mode secours local…', sentences[0]?.slice(0, 90) || '');
+    this.setState(
+      'speaking',
+      isNaturalLocal ? 'Voix secours hors-ligne (locale)' : 'Voix secours basique (Gemini TTS saturé)',
+      sentences[0]?.slice(0, 90) || ''
+    );
 
     const speakNextSentence = () => {
       if (mySession !== this.speechSessionId || (!standalone && (!this.activeCall || this.paused)) || idx >= sentences.length) {
@@ -497,7 +538,11 @@ class SensoryEngine {
 
       const currentIdx = idx;
       const part = sentences[idx++];
-      this.setState('speaking', `Explication (${currentIdx + 1}/${sentences.length})`, part.slice(0, 96));
+      this.setState(
+        'speaking',
+        `${isNaturalLocal ? 'Voix locale' : 'Secours basique'} (${currentIdx + 1}/${sentences.length})`,
+        part.slice(0, 96)
+      );
       if (opts.onSentenceStart) {
         try { opts.onSentenceStart(currentIdx, sentences.length, part); } catch {}
       }
@@ -505,7 +550,7 @@ class SensoryEngine {
       const utter = new SpeechSynthesisUtterance(part);
       utter.lang = voice?.lang || this.languageBcp47 || 'fr-FR';
       if (voice) utter.voice = voice;
-      utter.rate = voice?.name?.toLowerCase().includes('natural') ? 1.0 : 1.02;
+      utter.rate = isNaturalLocal ? 1.0 : 0.94;
       utter.pitch = 1.0;
 
       utter.onend = () => speakNextSentence();

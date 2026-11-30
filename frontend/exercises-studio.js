@@ -3,7 +3,36 @@ import { callGeminiFromBrowser } from './gemini-client.js';
 import { buildLanguageDirective } from './i18n.js';
 import { sensory } from './voice-engine.js';
 import { icon } from './icons.js';
+import { sanitizeLatexText } from './diagram-engine.js';
 import { buildProgressiveExerciseLadder, saveLearnerCalibration } from './cognitive-engine.js';
+
+const MATH_SYMBOLS_BAR = ['×10^', '²', '√', 'Δ', 'π', '°', '→', 'm/s', 'm/s²', 'Ω'];
+
+function renderMathToolbarHtml(targetKey) {
+  return `
+    <div class="math-symbol-bar" role="group" aria-label="Symboles scientifiques rapides">
+      ${MATH_SYMBOLS_BAR.map(sym => `<button type="button" class="math-sym-btn" data-insert-sym="${sym}" data-sym-target="${targetKey}">${sym}</button>`).join('')}
+    </div>
+  `;
+}
+
+function bindMathSymbolButtons(container, onModified) {
+  container.querySelectorAll('[data-insert-sym]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const targetKey = btn.dataset.symTarget;
+      const input = container.querySelector(`[data-exo-key="${targetKey}"], [data-qtext="${targetKey}"]`);
+      if (!input) return;
+      const sym = btn.dataset.insertSym || '';
+      const start = input.selectionStart ?? input.value.length;
+      const end = input.selectionEnd ?? input.value.length;
+      input.value = input.value.slice(0, start) + sym + input.value.slice(end);
+      const nextPos = start + sym.length;
+      input.focus();
+      try { input.setSelectionRange(nextPos, nextPos); } catch {}
+      onModified?.(targetKey, input.value);
+    });
+  });
+}
 
 export async function renderExercisesAndQuizHubModule(root, ctx) {
   const { state, cleanText, openUploadModal } = ctx;
@@ -81,7 +110,7 @@ async function renderExoStageModule(stageEl, d, ctx) {
   stageEl.innerHTML = `
     <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:12px; flex-wrap:wrap; gap:8px;">
       <div style="font-size:12.5px; color:var(--text-muted);">
-        Échelle Feuerstein & DARPA 4-Sigma : chaque réponse est vérifiée strictement, archivée en base et met à jour votre maîtrise réelle.
+        Entraînement progressif par paliers : chaque réponse est vérifiée strictement, archivée en base et ajuste votre maîtrise réelle.
       </div>
       <button type="button" class="btn-outline btn-sm" id="btn-gen-custom-ladder">${icon('sparkles', 13)} Générer 3 échelons via Gemini</button>
     </div>
@@ -96,17 +125,18 @@ async function renderExoStageModule(stageEl, d, ctx) {
               <span>Échelon ${ex.echelon} / 3 • ${cleanText(ex.type)} (Palier ${ex.palier_cible})</span>
               <button type="button" class="btn-outline btn-xs" data-exo-pdf="${ex.page_source}">${icon('crosshair', 12)} Page ${ex.page_source}</button>
             </div>
-            <p style="font-weight:500; font-size:13.5px; margin:0 0 10px;">${cleanText(ex.enonce)}</p>
+            <p style="font-weight:500; font-size:13.5px; margin:0 0 10px;">${cleanText(sanitizeLatexText(ex.enonce))}</p>
             <div style="padding:7px 10px; border-radius:6px; background:var(--bg-muted); font-size:12px; color:var(--text-muted); margin-bottom:10px;">
-              <strong>Médiation cognitive :</strong> ${cleanText(ex.indice_mediation)}
+              <strong>Médiation cognitive :</strong> ${cleanText(sanitizeLatexText(ex.indice_mediation))}
             </div>
+            ${renderMathToolbarHtml(key)}
             <textarea class="exo-ans-input exam-answer-pad" style="min-height:92px; margin-bottom:8px;" data-exo-key="${key}" rows="3" placeholder="Rédige ton raisonnement étape par étape…">${escapeHtml(state.exoDrafts[key] || '')}</textarea>
             <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
               <button type="button" class="btn-primary btn-sm" data-eval-echelon="${ex.echelon}" data-exo-key="${key}">${icon('checkCircle', 13)} Évaluer strictement</button>
               <button type="button" class="btn-outline btn-sm" data-show-sol="${key}">Voir le corrigé structuré</button>
             </div>
             ${fb ? `
-              <div style="margin-top:10px; padding:10px 12px; border-radius:6px; background:${fb.ok ? 'var(--green-soft)' : 'var(--amber-soft)'}; border:1px solid var(--border); font-size:12.5px; white-space:pre-wrap;">${cleanText(fb.text)}</div>
+              <div style="margin-top:10px; padding:10px 12px; border-radius:6px; background:${fb.ok ? 'var(--green-soft)' : 'var(--amber-soft)'}; border:1px solid var(--border); font-size:12.5px; white-space:pre-wrap;">${cleanText(sanitizeLatexText(fb.text))}</div>
             ` : ''}
           </section>
         `;
@@ -121,6 +151,7 @@ async function renderExoStageModule(stageEl, d, ctx) {
   stageEl.querySelectorAll('.exo-ans-input').forEach(ta => {
     ta.addEventListener('input', () => { state.exoDrafts[ta.dataset.exoKey] = ta.value; });
   });
+  bindMathSymbolButtons(stageEl, (k, val) => { state.exoDrafts[k] = val; });
 
   stageEl.querySelectorAll('[data-show-sol]').forEach((btn, idx) => {
     btn.addEventListener('click', () => {
@@ -223,6 +254,8 @@ async function renderExoStageModule(stageEl, d, ctx) {
       btn.innerHTML = `${icon('sparkles', 13)} Générer 3 échelons via Gemini`;
     }
   });
+
+  ctx.renderMathInElementSafe?.(stageEl);
 }
 
 function renderMultiFormatQuizModule(box, d, ctx) {
@@ -288,10 +321,10 @@ function renderMultiFormatQuizModule(box, d, ctx) {
                   <button type="button" class="btn-outline btn-xs" data-qz-jump="${q.page_source}">${icon('crosshair', 12)} Page ${q.page_source}</button>
                 </div>
               </div>
-              <p style="font-weight:500; margin:0 0 10px; white-space:pre-wrap;">${cleanText(q.enonce)}</p>
+              <p style="font-weight:500; margin:0 0 10px; white-space:pre-wrap;">${cleanText(sanitizeLatexText(q.enonce))}</p>
 
-              ${hintLevel >= 1 && q.indice_1 ? `<div style="font-size:12px; padding:6px 10px; border-radius:6px; background:var(--bg-muted); margin-bottom:6px;"><strong>Indice 1 :</strong> ${cleanText(q.indice_1)}</div>` : ''}
-              ${hintLevel >= 2 && q.indice_2 ? `<div style="font-size:12px; padding:6px 10px; border-radius:6px; background:var(--bg-muted); margin-bottom:8px;"><strong>Indice 2 :</strong> ${cleanText(q.indice_2)}</div>` : ''}
+              ${hintLevel >= 1 && q.indice_1 ? `<div style="font-size:12px; padding:6px 10px; border-radius:6px; background:var(--bg-muted); margin-bottom:6px;"><strong>Indice 1 :</strong> ${cleanText(sanitizeLatexText(q.indice_1))}</div>` : ''}
+              ${hintLevel >= 2 && q.indice_2 ? `<div style="font-size:12px; padding:6px 10px; border-radius:6px; background:var(--bg-muted); margin-bottom:8px;"><strong>Indice 2 :</strong> ${cleanText(sanitizeLatexText(q.indice_2))}</div>` : ''}
 
               ${qType === 'qcm' ? `
                 ${(q.choix || []).map(ch => {
@@ -300,18 +333,20 @@ function renderMultiFormatQuizModule(box, d, ctx) {
                     if (ch === q.bonne_reponse) cls = 'correct';
                     else if (chosen === ch) cls = 'wrong';
                   }
-                  return `<button type="button" class="quiz-choice ${cls}" data-qid="${q.id}" data-ch="${escapeHtml(ch)}" ${sub ? 'disabled' : ''}>${cleanText(ch)}</button>`;
+                  return `<button type="button" class="quiz-choice ${cls}" data-qid="${q.id}" data-ch="${escapeHtml(ch)}" ${sub ? 'disabled' : ''}>${cleanText(sanitizeLatexText(ch))}</button>`;
                 }).join('')}
               ` : qType === 'cloze' ? `
+                ${!sub ? renderMathToolbarHtml(String(q.id)) : ''}
                 <input type="text" class="qz-text-input" data-qtext="${q.id}" value="${escapeHtml(chosen)}" placeholder="Saisis le mot ou terme exact manquant…" ${sub ? 'disabled' : ''} style="width:100%; padding:9px 12px; border-radius:8px; background:var(--bg-input); border:1px solid var(--border-strong);" />
               ` : `
+                ${!sub ? renderMathToolbarHtml(String(q.id)) : ''}
                 <textarea class="qz-text-input exam-answer-pad" style="min-height:86px;" data-qtext="${q.id}" rows="3" placeholder="Rédige ta réponse courte en précisant la loi, les grandeurs et l'unité attendue…" ${sub ? 'disabled' : ''}>${escapeHtml(chosen)}</textarea>
               `}
 
               ${sub && detailRow ? `
                 <div style="margin-top:8px; padding:8px 10px; border-radius:8px; background:${detailRow.correct ? 'var(--green-soft)' : 'var(--amber-soft)'}; font-size:12px;">
-                  <strong>${detailRow.correct ? 'Validé' : 'À consolider'} :</strong> ${cleanText(detailRow.feedback)}<br/>
-                  <span style="color:var(--text-muted);">${cleanText(q.explication)}</span>
+                  <strong>${detailRow.correct ? 'Validé' : 'À consolider'} :</strong> ${cleanText(sanitizeLatexText(detailRow.feedback))}<br/>
+                  <span style="color:var(--text-muted);">${cleanText(sanitizeLatexText(q.explication))}</span>
                 </div>
               ` : ''}
             </div>
@@ -357,6 +392,7 @@ function renderMultiFormatQuizModule(box, d, ctx) {
       state.quizAnswers[inp.dataset.qtext] = inp.value;
     });
   });
+  bindMathSymbolButtons(box, (qid, val) => { state.quizAnswers[qid] = val; });
 
   box.querySelectorAll('[data-qz-hint]').forEach(b => {
     b.addEventListener('click', () => {
@@ -434,4 +470,5 @@ async function renderErrorNotebookModule(box, _d, ctx) {
       await renderErrorNotebookModule(box, _d, ctx);
     });
   });
+  ctx.renderMathInElementSafe?.(box);
 }

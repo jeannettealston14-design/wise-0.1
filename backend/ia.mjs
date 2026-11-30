@@ -1,4 +1,11 @@
-import { loadEnv, store, searchChunksFTS5 } from './db.mjs';
+import crypto from 'node:crypto';
+import {
+  loadEnv,
+  store,
+  searchChunksFTS5,
+  saveCourseChunkEmbeddings,
+  getCourseChunkEmbeddings
+} from './db.mjs';
 
 const PROMPT_VERSION = 'v3.0-phase3-tts-cognition';
 const GUARDRAIL_INSTRUCTION =
@@ -15,6 +22,7 @@ export const GEMINI_TTS_VOICES = [
 
 const ttsCache = new Map();
 let tts38ExhaustedUntil = 0;
+const modelCooldownUntil = new Map();
 
 function buildTtsStyleForLanguage(language = 'fr') {
   const code = String(language || 'fr').toLowerCase().trim();
@@ -58,12 +66,26 @@ export function cleanTextForNaturalSpeech(rawText) {
     .replace(/\[(?:PAGE_PDF|Page)\s*\d+\]/gi, ' ')
     .replace(/D'après votre cours\s*\(Page\s*(\d+)\)\s*:/gi, 'D’après la page $1 de votre cours :')
     .replace(/\*\*([^*]+)\*\*/g, '$1')
-    .replace(/[*#_`~>]/g, ' ')
     .replace(/\$\$([^$]+)\$\$/g, ' $1 ')
     .replace(/\$([^$]+)\$/g, ' $1 ')
+    .replace(/\\d?frac\s*\{([^{}]+)\}\s*\{([^{}]+)\}/g, ' $1 sur $2 ')
+    .replace(/\\(?:overrightarrow|vec)\s*\{([^{}]+)\}/g, ' vecteur $1 ')
+    .replace(/\\sqrt\s*\{([^{}]+)\}/g, ' racine carrée de $1 ')
+    .replace(/10\s*\^\s*\{?(-?\d+)\}?/g, (_, exp) => ` dix puissance ${exp.startsWith('-') ? `moins ${exp.slice(1)}` : exp} `)
+    .replace(/\bm\s*\/\s*s(?:\s*\^\s*2|²)/gi, ' mètres par seconde carré ')
+    .replace(/\bm\s*\/\s*s\b/gi, ' mètres par seconde ')
+    .replace(/\bkm\s*\/\s*h\b/gi, ' kilomètres par heure ')
+    .replace(/(\d+(?:[.,]\d+)?)\s*°/g, '$1 degrés ')
+    .replace(/\\Delta|Δ/g, ' delta ')
+    .replace(/\\sum|∑/g, ' somme de ')
+    .replace(/\\approx|≈/g, ' environ égal à ')
+    .replace(/\\neq|≠/g, ' différent de ')
+    .replace(/\\leq|≤/g, ' inférieur ou égal à ')
+    .replace(/\\geq|≥/g, ' supérieur ou égal à ')
     .replace(/\\wedge|∧/g, ' vectoriel ')
-    .replace(/×/g, ' fois ')
+    .replace(/\\cdot|·|\\times|×/g, ' fois ')
     .replace(/->|→|⇒/g, ' donne ')
+    .replace(/[*#_`~>\\]/g, ' ')
     .replace(/\s+/g, ' ')
     .trim()
     .slice(0, 900);
@@ -96,77 +118,91 @@ export async function synthesizeSpeechGemini({ text, voice = 'Sulafat', language
 
   let lastErr = null;
   for (const model of candidateModels) {
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 24000);
     const supportsAnnotations = model.includes('3.8');
     const contentItem = supportsAnnotations
       ? { type: 'text', text: cleanText, annotations: [{ type: 'speech_metadata', style }] }
       : { type: 'text', text: cleanText };
 
-    try {
-      const res = await fetch('https://generativelanguage.googleapis.com/v1beta/interactions', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'x-goog-api-key': apiKey,
-          'Api-Revision': '2026-05-20'
-        },
-        body: JSON.stringify({
-          model,
-          store: false,
-          input: [{ type: 'user_input', content: [contentItem] }],
-          response_format: { type: 'audio' },
-          generation_config: { speech_config: [{ voice: safeVoice }] }
-        }),
-        signal: controller.signal
-      });
-      clearTimeout(timeout);
+    for (let retry = 0; retry < 2; retry += 1) {
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), 24000);
+      try {
+        const res = await fetch('https://generativelanguage.googleapis.com/v1beta/interactions', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-goog-api-key': apiKey,
+            'Api-Revision': '2026-05-20'
+          },
+          body: JSON.stringify({
+            model,
+            store: false,
+            input: [{ type: 'user_input', content: [contentItem] }],
+            response_format: { type: 'audio' },
+            generation_config: { speech_config: [{ voice: safeVoice }] }
+          }),
+          signal: controller.signal
+        });
+        clearTimeout(timeout);
 
-      if (!res.ok) {
-        const errTxt = await res.text().catch(() => '');
-        if (model === 'gemini-3.8-flash-tts' && (res.status === 429 || res.status === 404)) {
-          tts38ExhaustedUntil = Date.now() + 2 * 3600 * 1000;
+        if (!res.ok) {
+          const errTxt = await res.text().catch(() => '');
+          if (model === 'gemini-3.8-flash-tts' && (res.status === 429 || res.status === 404)) {
+            tts38ExhaustedUntil = Date.now() + 2 * 3600 * 1000;
+            lastErr = new Error(`TTS HTTP ${res.status} (${model}): ${errTxt.slice(0, 180)}`);
+            break;
+          }
+          lastErr = new Error(`TTS HTTP ${res.status} (${model}): ${errTxt.slice(0, 180)}`);
+          if (retry === 0 && (res.status >= 500)) {
+            await new Promise(r => setTimeout(r, 400));
+            continue;
+          }
+          break;
         }
-        lastErr = new Error(`TTS HTTP ${res.status} (${model}): ${errTxt.slice(0, 180)}`);
-        continue;
+
+        const data = await res.json();
+        const audioBlock = (data.steps || [])
+          .flatMap(st => st.content || [])
+          .find(c => c.type === 'audio' && c.data)
+          || (data.output_audio?.data ? { mime_type: data.output_audio.mime_type || 'audio/wav', data: data.output_audio.data } : null);
+
+        if (!audioBlock?.data) {
+          lastErr = new Error(`TTS_AUDIO_VIDE (${model})`);
+          break;
+        }
+
+        const rawMime = String(audioBlock.mime_type || 'audio/wav');
+        let finalMime = rawMime;
+        let finalB64 = audioBlock.data;
+        if (/l16|pcm/i.test(rawMime)) {
+          const rateMatch = rawMime.match(/rate=(\d+)/i);
+          finalB64 = wrapPcm16AsWavBase64(audioBlock.data, rateMatch ? Number(rateMatch[1]) : 24000, 1);
+          finalMime = 'audio/wav';
+        }
+
+        const result = {
+          mime_type: finalMime,
+          audio_base64: finalB64,
+          voice: safeVoice,
+          modele: model,
+          provider_tier: 'neural_gemini'
+        };
+
+        if (ttsCache.size >= 40) {
+          const oldest = ttsCache.keys().next().value;
+          if (oldest) ttsCache.delete(oldest);
+        }
+        ttsCache.set(cacheKey, result);
+        return { ...result, cache: false };
+      } catch (err) {
+        clearTimeout(timeout);
+        lastErr = err;
+        if (retry === 0 && err?.name === 'AbortError') {
+          await new Promise(r => setTimeout(r, 400));
+          continue;
+        }
+        break;
       }
-
-      const data = await res.json();
-      const audioBlock = (data.steps || [])
-        .flatMap(st => st.content || [])
-        .find(c => c.type === 'audio' && c.data)
-        || (data.output_audio?.data ? { mime_type: data.output_audio.mime_type || 'audio/wav', data: data.output_audio.data } : null);
-
-      if (!audioBlock?.data) {
-        lastErr = new Error(`TTS_AUDIO_VIDE (${model})`);
-        continue;
-      }
-
-      const rawMime = String(audioBlock.mime_type || 'audio/wav');
-      let finalMime = rawMime;
-      let finalB64 = audioBlock.data;
-      if (/l16|pcm/i.test(rawMime)) {
-        const rateMatch = rawMime.match(/rate=(\d+)/i);
-        finalB64 = wrapPcm16AsWavBase64(audioBlock.data, rateMatch ? Number(rateMatch[1]) : 24000, 1);
-        finalMime = 'audio/wav';
-      }
-
-      const result = {
-        mime_type: finalMime,
-        audio_base64: finalB64,
-        voice: safeVoice,
-        modele: model
-      };
-
-      if (ttsCache.size >= 40) {
-        const oldest = ttsCache.keys().next().value;
-        if (oldest) ttsCache.delete(oldest);
-      }
-      ttsCache.set(cacheKey, result);
-      return { ...result, cache: false };
-    } catch (err) {
-      clearTimeout(timeout);
-      lastErr = err;
     }
   }
 
@@ -186,7 +222,10 @@ function getCandidateModels(preferred) {
   const rawPref = String(preferred || 'gemini-4-hydrogen').trim();
   const blocked = /^gemini-[12]\./.test(rawPref) || rawPref === 'gemini-4-argon';
   const safePref = blocked ? 'gemini-3.5-flash-lite' : rawPref;
-  return [...new Set([safePref, 'gemini-3.5-flash-lite', 'gemini-3.8-flash', 'gemini-4-hydrogen'])];
+  const base = [...new Set([safePref, 'gemini-3.5-flash-lite', 'gemini-3.8-flash', 'gemini-4-hydrogen'])];
+  const now = Date.now();
+  const healthy = base.filter(m => (modelCooldownUntil.get(m) || 0) <= now);
+  return healthy.length ? healthy : ['gemini-3.5-flash-lite', 'gemini-3.8-flash'];
 }
 
 function normalizeSchema(s) {
@@ -283,9 +322,9 @@ class GeminiProvider {
         ];
 
         for (const url of endpoints) {
+          const controller = new AbortController();
+          const timeout = setTimeout(() => controller.abort(), 15000);
           try {
-            const controller = new AbortController();
-            const timeout = setTimeout(() => controller.abort(), 24000);
             const res = await fetch(url, {
               method: 'POST',
               headers: {
@@ -301,10 +340,13 @@ class GeminiProvider {
             if (!res.ok) {
               const errTxt = await res.text();
               lastErr = new Error(`HTTP ${res.status} (${model}): ${errTxt.slice(0, 220)}`);
+              if (res.status === 404 || res.status === 429 || res.status === 503) {
+                modelCooldownUntil.set(model, Date.now() + 10 * 60 * 1000);
+              }
               // Si 429/400 avec web search activé, on passe au essai sans web search sur le même modèle
               if (withSearch && (res.status === 429 || res.status === 400)) break;
-              // Si 503/429 sur ce modèle, inutile de tenter v1 sur le même modèle
-              if (res.status === 503 || res.status === 429) break;
+              // Si 503/429/404 sur ce modèle, passer au modèle suivant sans retry v1
+              if (res.status === 503 || res.status === 429 || res.status === 404) break;
               continue;
             }
 
@@ -324,7 +366,12 @@ class GeminiProvider {
               modele: model
             };
           } catch (err) {
+            clearTimeout(timeout);
             lastErr = err;
+            if (err?.name === 'AbortError') {
+              modelCooldownUntil.set(model, Date.now() + 5 * 60 * 1000);
+              break;
+            }
           }
         }
       }
@@ -797,6 +844,257 @@ export function selectRelevantChunks(cours, morceaux, query, topK = 6) {
 
   ranked.sort((a, b) => b.score - a.score);
   return ranked.slice(0, topK).map(x => x.morceau);
+}
+
+const embeddingMemoryCache = new Map();
+
+export function cosineSimilarity(vecA = [], vecB = []) {
+  if (!Array.isArray(vecA) || !Array.isArray(vecB) || vecA.length === 0 || vecA.length !== vecB.length) {
+    return 0;
+  }
+  let dot = 0;
+  let normA = 0;
+  let normB = 0;
+  for (let i = 0; i < vecA.length; i += 1) {
+    const a = Number(vecA[i]) || 0;
+    const b = Number(vecB[i]) || 0;
+    dot += a * b;
+    normA += a * a;
+    normB += b * b;
+  }
+  return normA > 0 && normB > 0 ? dot / (Math.sqrt(normA) * Math.sqrt(normB)) : 0;
+}
+
+/** Calcule un vecteur d'embedding dense via gemini-embedding-2 (avec cache LRU & repli propre null hors-ligne). */
+export async function embedTextGemini(text, taskType = 'RETRIEVAL_QUERY', outputDim = 256) {
+  const cfg = loadEnv();
+  const apiKey = (cfg.GOOGLE_API_KEY || '').trim();
+  if (!apiKey || apiKey === 'votre_cle_ici' || apiKey === 'votre_cle_google_ai_studio_ici') {
+    return null;
+  }
+  const cleanSlice = String(text || '').trim().slice(0, 6000);
+  if (cleanSlice.length < 4) return null;
+
+  const cacheKey = `${taskType}:${outputDim}:${crypto.createHash('sha256').update(cleanSlice).digest('hex').slice(0, 24)}`;
+  if (embeddingMemoryCache.has(cacheKey)) {
+    return embeddingMemoryCache.get(cacheKey);
+  }
+
+  const candidateModels = [...new Set([cfg.MODELE_EMBEDDING || 'gemini-embedding-2', 'gemini-embedding-001'])];
+  for (const model of candidateModels) {
+    const payloads = [
+      {
+        model: `models/${model}`,
+        content: { parts: [{ text: cleanSlice }] },
+        embedContentConfig: { task_type: taskType, output_dimensionality: outputDim }
+      },
+      {
+        model: `models/${model}`,
+        content: { parts: [{ text: cleanSlice }] },
+        taskType,
+        outputDimensionality: outputDim
+      }
+    ];
+
+    for (const bodyObj of payloads) {
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), 7000);
+      try {
+        const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:embedContent`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-goog-api-key': apiKey
+          },
+          body: JSON.stringify(bodyObj),
+          signal: controller.signal
+        });
+        clearTimeout(timeout);
+        if (!res.ok) {
+          if (res.status === 400) continue;
+          break;
+        }
+        const data = await res.json();
+        const vals = data?.embedding?.values;
+        if (Array.isArray(vals) && vals.length > 0) {
+          if (embeddingMemoryCache.size >= 80) {
+            const firstKey = embeddingMemoryCache.keys().next().value;
+            if (firstKey) embeddingMemoryCache.delete(firstKey);
+          }
+          embeddingMemoryCache.set(cacheKey, vals);
+          return vals;
+        }
+      } catch {
+        clearTimeout(timeout);
+      }
+    }
+  }
+  return null;
+}
+
+/** Indexe en arrière-plan jusqu'à 50 chunks de leçon dans la table SQLite chunk_embeddings. */
+export async function indexCourseEmbeddingsAsync(cours, morceaux = []) {
+  if (!cours?.id) return { indexed_count: 0, model: null };
+  const cfg = loadEnv();
+  const pool = (Array.isArray(morceaux) && morceaux.length)
+    ? morceaux
+    : (cours.pages || []).map(p => ({ page: p.page, notion_id: null, texte: p.text }));
+
+  const lessonChunks = pool
+    .filter(m => classifyPageRole(m.texte || m.text || '', m.page) !== 'toc')
+    .slice(0, 50);
+  if (!lessonChunks.length) return { indexed_count: 0, model: cfg.MODELE_EMBEDDING || 'gemini-embedding-2' };
+
+  const existingRows = getCourseChunkEmbeddings(cours.id);
+  const existingByHash = new Map(existingRows.map(r => [r.content_hash, r]));
+  const entries = [];
+
+  for (let i = 0; i < lessonChunks.length; i += 1) {
+    const ch = lessonChunks[i];
+    const txt = String(ch.texte || ch.text || '').trim();
+    if (!txt) continue;
+    const contentHash = crypto.createHash('sha256').update(`${ch.page}:${txt}`).digest('hex').slice(0, 24);
+    const prev = existingByHash.get(contentHash);
+    if (prev?.vector?.length) {
+      entries.push({ chunk_idx: i, page: Number(ch.page || 1), content_hash: contentHash, vector: prev.vector });
+      continue;
+    }
+    const vec = await embedTextGemini(txt, 'RETRIEVAL_DOCUMENT', 256);
+    if (vec) {
+      entries.push({ chunk_idx: i, page: Number(ch.page || 1), content_hash: contentHash, vector: vec });
+    } else if (i === 0) {
+      // Arrête proprement si l'API embeddings est indisponible / sans clé
+      break;
+    }
+  }
+
+  if (entries.length > 0) {
+    saveCourseChunkEmbeddings(cours.id, entries);
+  }
+  return { indexed_count: entries.length, model: cfg.MODELE_EMBEDDING || 'gemini-embedding-2' };
+}
+
+/** Recherche hybride Reciprocal Rank Fusion (FTS5 BM25 + Similarité cosinus Gemini Embeddings). */
+export async function selectRelevantChunksHybrid(cours, morceaux, query, topK = 6) {
+  const lexicalResults = selectRelevantChunks(cours, morceaux, query, Math.max(topK * 2, 12));
+  if (!cours?.id) return lexicalResults.slice(0, topK);
+
+  const storedVectors = getCourseChunkEmbeddings(cours.id);
+  if (!storedVectors.length) {
+    return lexicalResults.slice(0, topK);
+  }
+
+  const queryVec = await embedTextGemini(query, 'RETRIEVAL_QUERY', storedVectors[0]?.dim || 256).catch(() => null);
+  if (!queryVec) {
+    return lexicalResults.slice(0, topK);
+  }
+
+  const wantsExercises = /\b(exercice|exo|probleme|corrige|entrainement|td|tp)\b/i.test(String(query || ''));
+  const pool = (morceaux && morceaux.length)
+    ? morceaux.filter(m => classifyPageRole(m.texte || '', m.page) !== 'toc').slice(0, 50)
+    : (cours?.pages || []).map(p => ({ page: p.page, notion_id: null, texte: p.text })).filter(m => classifyPageRole(m.texte || '', m.page) !== 'toc').slice(0, 50);
+
+  const vecRanked = storedVectors
+    .map(sv => {
+      const m = pool[sv.chunk_idx] || pool.find(x => Number(x.page) === Number(sv.page));
+      if (!m) return null;
+      const sim = cosineSimilarity(queryVec, sv.vector);
+      const role = classifyPageRole(m.texte || '', m.page);
+      const roleBoost = role === 'lesson' ? 0.08 : (role === 'exercises' && !wantsExercises ? -0.12 : 0);
+      return { morceau: m, vecScore: sim + roleBoost };
+    })
+    .filter(Boolean)
+    .sort((a, b) => b.vecScore - a.vecScore);
+
+  const rrfMap = new Map();
+  const addScore = (m, delta) => {
+    const key = `${m.page}:${String(m.texte || '').slice(0, 48)}`;
+    const prev = rrfMap.get(key) || { morceau: m, rrf: 0 };
+    prev.rrf += delta;
+    rrfMap.set(key, prev);
+  };
+
+  lexicalResults.forEach((m, rank) => addScore(m, 1 / (60 + rank + 1)));
+  vecRanked.forEach((item, rank) => addScore(item.morceau, 1.15 / (60 + rank + 1)));
+
+  const fused = Array.from(rrfMap.values()).sort((a, b) => b.rrf - a.rrf);
+  return fused.slice(0, topK).map(x => x.morceau);
+}
+
+/** Transcrit et structure un cours audio (.mp3/.wav/.m4a) via Gemini Interactions multimodal audio. */
+export async function transcribeAndStructureAudioCourse({
+  user,
+  audioBase64,
+  mimeType = 'audio/mp3',
+  titleHint = 'Cours audio',
+  langue = 'fr'
+}) {
+  const cfg = loadEnv();
+  const apiKey = (cfg.GOOGLE_API_KEY || '').trim();
+  if (!apiKey || apiKey === 'votre_cle_ici' || apiKey === 'votre_cle_google_ai_studio_ici') {
+    return {
+      ok: false,
+      text: `Enregistrement audio « ${titleHint} » importé. Configure ta clé Gemini dans Profil cognitif pour lancer la transcription automatique complète.`,
+      mode_ia: 'hors_ligne_local',
+      modele: 'local'
+    };
+  }
+
+  const cleanB64 = String(audioBase64 || '').replace(/^data:audio\/[^;]+;base64,/, '');
+  const promptText = `Tu es un assistant académique expert. Transcris et structure fidèlement ce cours audio intitulé « ${titleHint} » :
+1. Supprime les tics oraux et répétitions inutiles tout en gardant 100 % des définitions, raisonnements et exemples.
+2. Découpe clairement en chapitres et sections numérotées (1., 1.1, ...).
+3. Écris toutes les formules mathématiques/physiques en LaTeX propre ($...$ ou $$...$$).
+4. Ajoute à la fin une brève section « Synthèse des points essentiels ».
+Langue de rédaction : ${langue}. Zéro emoji.`;
+
+  const models = getCandidateModels(cfg.MODELE_IA);
+  let lastErr = null;
+  for (const model of models) {
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 35000);
+    try {
+      const res = await fetch('https://generativelanguage.googleapis.com/v1beta/interactions', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-goog-api-key': apiKey,
+          'Api-Revision': '2026-05-20'
+        },
+        body: JSON.stringify({
+          model,
+          store: false,
+          input: [
+            { type: 'text', text: assertPrivacySafe(promptText, user) },
+            { type: 'audio', data: cleanB64, mime_type: mimeType }
+          ],
+          generation_config: { temperature: 0.2 }
+        }),
+        signal: controller.signal
+      });
+      clearTimeout(timeout);
+      if (!res.ok) {
+        const errTxt = await res.text().catch(() => '');
+        lastErr = new Error(`Audio HTTP ${res.status} (${model}): ${errTxt.slice(0, 160)}`);
+        continue;
+      }
+      const data = await res.json();
+      const { text } = extractInteractionResult(data);
+      if (text) {
+        return { ok: true, text, mode_ia: 'gemini', modele: model };
+      }
+    } catch (err) {
+      clearTimeout(timeout);
+      lastErr = err;
+    }
+  }
+
+  return {
+    ok: false,
+    text: `Cours audio « ${titleHint} » archivé (transcription IA temporairement indisponible : ${lastErr?.message || 'réseau'}).`,
+    mode_ia: 'hors_ligne_local',
+    modele: 'local'
+  };
 }
 
 // Section 3.5 — Vérification authentique et ciblage intelligent de la vraie page de leçon dans le cours

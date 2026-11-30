@@ -194,6 +194,145 @@ export function validateMultiFormatQuestions(rawQuestions, cours, notions, count
   return valid.slice(0, count);
 }
 
+const SI_UNIT_MAP = {
+  'kg': { base: 'kg', factor: 1 },
+  'g': { base: 'kg', factor: 1e-3 },
+  'mg': { base: 'kg', factor: 1e-6 },
+  'm': { base: 'm', factor: 1 },
+  'km': { base: 'm', factor: 1e3 },
+  'cm': { base: 'm', factor: 1e-2 },
+  'mm': { base: 'm', factor: 1e-3 },
+  's': { base: 's', factor: 1 },
+  'ms': { base: 's', factor: 1e-3 },
+  'min': { base: 's', factor: 60 },
+  'h': { base: 's', factor: 3600 },
+  'm/s': { base: 'm/s', factor: 1 },
+  'km/h': { base: 'm/s', factor: 1 / 3.6 },
+  'm/s2': { base: 'm/s2', factor: 1 },
+  'm/s^2': { base: 'm/s2', factor: 1 },
+  'j': { base: 'J', factor: 1 },
+  'kj': { base: 'J', factor: 1e3 },
+  'w': { base: 'W', factor: 1 },
+  'kw': { base: 'W', factor: 1e3 },
+  'v': { base: 'V', factor: 1 },
+  'mv': { base: 'V', factor: 1e-3 },
+  'kv': { base: 'V', factor: 1e3 },
+  'a': { base: 'A', factor: 1 },
+  'ma': { base: 'A', factor: 1e-3 },
+  'ua': { base: 'A', factor: 1e-6 },
+  'ohm': { base: 'Ohm', factor: 1 },
+  'kohm': { base: 'Ohm', factor: 1e3 },
+  'c': { base: 'C', factor: 1 },
+  'mc': { base: 'C', factor: 1e-3 },
+  'uc': { base: 'C', factor: 1e-6 },
+  'nc': { base: 'C', factor: 1e-9 },
+  't': { base: 'T', factor: 1 },
+  'mt': { base: 'T', factor: 1e-3 },
+  'hz': { base: 'Hz', factor: 1 },
+  'khz': { base: 'Hz', factor: 1e3 },
+  'mol': { base: 'mol', factor: 1 },
+  'n': { base: 'N', factor: 1 },
+  'pa': { base: 'Pa', factor: 1 },
+  'bar': { base: 'Pa', factor: 1e5 },
+  'k': { base: 'K', factor: 1 }
+};
+
+function stemFrToken(word) {
+  let w = normForMatch(word);
+  if (w.length < 6) return w;
+  w = w.replace(/(?:ement|ments|tions|tion|iques|ique|ales|ale|es|s|x)$/, '');
+  return w;
+}
+
+/** Extrait valeur numérique signée et unité SI normalisée (fractions 1/2, décimales virgule 0,5, exposants 10^-19, g->kg, km/h->m/s). */
+export function parsePhysicalQuantity(rawStr = '') {
+  const s0 = String(rawStr || '')
+    .replace(/\u2212/g, '-')
+    .replace(/²/g, '^2')
+    .replace(/³/g, '^3')
+    .replace(/[μµ]/g, 'u')
+    .replace(/Ω/g, 'Ohm')
+    .replace(/\s+/g, ' ')
+    .trim();
+  const s = s0.includes('=') ? s0.split('=').pop().trim() : s0;
+
+  let value = null;
+  let unitTail = '';
+
+  const sciRe = /^(-?\d+(?:[.,]\d+)?)\s*(?:[×x*]\s*10\s*\^?\s*\{?\s*(-?\d+)\s*\}?|e\s*(-?\d+))(?:\s*(.*))?$/i;
+  const fracRe = /^(-?\d+(?:[.,]\d+)?)\s*\/\s*(\d+(?:[.,]\d+)?)(?:\s+([a-zA-Z/^0-9]+))?$/;
+  const plainRe = /^(-?\d+(?:[.,]\d+)?)(?:\s*(.*))?$/;
+
+  let m = s.match(sciRe);
+  if (m) {
+    const mant = Number(m[1].replace(',', '.'));
+    const exp = Number(m[2] ?? m[3]);
+    if (Number.isFinite(mant) && Number.isFinite(exp)) {
+      value = mant * Math.pow(10, exp);
+      unitTail = String(m[4] || '').trim();
+    }
+  } else if ((m = s.match(fracRe))) {
+    const num = Number(m[1].replace(',', '.'));
+    const den = Number(m[2].replace(',', '.'));
+    if (Number.isFinite(num) && Number.isFinite(den) && den !== 0) {
+      value = num / den;
+      unitTail = String(m[3] || '').trim();
+    }
+  } else if ((m = s.match(plainRe))) {
+    const num = Number(m[1].replace(',', '.'));
+    if (Number.isFinite(num)) {
+      value = num;
+      unitTail = String(m[2] || '').trim();
+    }
+  } else {
+    return null;
+  }
+
+  if (value === null || !Number.isFinite(value)) return null;
+
+  const uMatch = unitTail.match(/^(km\/h|m\/s\^?2|m\/s|kohm|ohm|kj|kw|kv|khz|kg|mg|km|cm|mm|ms|min|mv|ma|ua|mc|uc|nc|mt|hz|mol|pa|bar|[gmswvacntkj])(?:\b|$)/i);
+  const unitRaw = uMatch ? uMatch[1].toLowerCase() : '';
+  const unitInfo = unitRaw ? SI_UNIT_MAP[unitRaw] : null;
+
+  return {
+    rawValue: value,
+    siValue: unitInfo ? value * unitInfo.factor : value,
+    baseUnit: unitInfo ? unitInfo.base : '',
+    unitRaw
+  };
+}
+
+/** Vérifie l'équivalence mathématique et physique SI stricte entre réponse élève et référence. */
+export function arePhysicallyEquivalent(studentStr, expectedStr) {
+  const qStu = parsePhysicalQuantity(studentStr);
+  const qExp = parsePhysicalQuantity(expectedStr);
+  if (!qStu || !qExp) return { comparable: false, matched: false, signError: false, unitMismatch: false };
+
+  if (qExp.baseUnit && qStu.baseUnit && qExp.baseUnit !== qStu.baseUnit) {
+    return { comparable: true, matched: false, signError: false, unitMismatch: true };
+  }
+  if (qExp.baseUnit && !qStu.baseUnit) {
+    return { comparable: true, matched: false, signError: false, unitMismatch: true };
+  }
+
+  const magExp = Math.abs(qExp.siValue);
+  const magStu = Math.abs(qStu.siValue);
+  const denom = Math.max(1e-30, magExp);
+  const magRelDiff = Math.abs(magStu - magExp) / denom;
+  const sameSign = (qStu.siValue === 0 && qExp.siValue === 0) || (Math.sign(qStu.siValue) === Math.sign(qExp.siValue));
+
+  if (!sameSign && magRelDiff <= 0.03) {
+    return { comparable: true, matched: false, signError: true, unitMismatch: false };
+  }
+  const relDiff = Math.abs(qStu.siValue - qExp.siValue) / denom;
+  return {
+    comparable: true,
+    matched: sameSign && relDiff <= 0.025,
+    signError: false,
+    unitMismatch: false
+  };
+}
+
 /** Évalue strictement une question QCM, QRC ou Texte à trous (Cloze). */
 export function evaluateSingleAssessmentItem(q, rawAnswer) {
   const rep = String(rawAnswer || '').trim();
@@ -226,7 +365,31 @@ export function evaluateSingleAssessmentItem(q, rawAnswer) {
     };
   }
 
-  // QRC (Question à Réponse Courte) : anti-charabia + couverture des mots-clés scientifiques + unité
+  // QRC : 1) Equivalence numérique / physique SI directe (ex: 0,5 kg == 500 g, 1/2 == 0.5, 36 km/h == 10 m/s)
+  const phys = arePhysicallyEquivalent(rep, q.bonne_reponse);
+  if (phys.signError) {
+    return {
+      correct: false,
+      score_01: 0.25,
+      feedback: `Erreur de signe détectée ! La valeur absolue correspond, mais le signe algébrique est inversé. Attendu : ${q.bonne_reponse}`
+    };
+  }
+  if (phys.matched) {
+    return {
+      correct: true,
+      score_01: 1,
+      feedback: 'Valeur numérique et unité SI équivalentes validées.'
+    };
+  }
+  if (phys.unitMismatch) {
+    return {
+      correct: false,
+      score_01: 0.45,
+      feedback: `Unité manquante ou incompatible avec la grandeur attendue (${q.unite_attendue || q.bonne_reponse}).`
+    };
+  }
+
+  // 2) Anti-charabia + couverture des mots-clés scientifiques (exact ou racine FR) + unité
   const openCheck = evaluateCompositionLocally(`${q.enonce} ${q.bonne_reponse}`, rep);
   if (openCheck.note_sur_20 === 0) {
     return {
@@ -239,7 +402,14 @@ export function evaluateSingleAssessmentItem(q, rawAnswer) {
   const expectedKw = (q.mots_cles && q.mots_cles.length)
     ? q.mots_cles
     : tokenizeFr(q.bonne_reponse).slice(0, 5);
-  const matchedKw = expectedKw.filter(k => k && normRep.includes(normForMatch(k)));
+  const repStems = tokenizeFr(rep).map(stemFrToken);
+  const matchedKw = expectedKw.filter(k => {
+    const nk = normForMatch(k);
+    if (!nk) return false;
+    if (normRep.includes(nk)) return true;
+    const sk = stemFrToken(nk);
+    return sk.length >= 4 && repStems.some(rs => rs === sk || rs.startsWith(sk) || sk.startsWith(rs));
+  });
   const kwRatio = expectedKw.length ? matchedKw.length / expectedKw.length : 0.5;
   const hasUnit = !q.unite_attendue || normRep.includes(normForMatch(q.unite_attendue));
 
@@ -252,6 +422,47 @@ export function evaluateSingleAssessmentItem(q, rawAnswer) {
       ? `QRC validée (${matchedKw.length}/${expectedKw.length} notions clés présentes).`
       : `Incomplet (${matchedKw.length}/${expectedKw.length} notions clés${!hasUnit ? `, unité attendue : ${q.unite_attendue}` : ''}). Attendu : ${q.bonne_reponse}`
   };
+}
+
+/** Arbitrage sémantique Gemini uniquement sur QRC rédigée ambiguë afin d'accepter les bonnes reformulations. */
+export async function evaluateQrcSemanticallyIfAmbiguous({ user, q, rawAnswer, localEval, langue = 'fr' }) {
+  const rep = String(rawAnswer || '').trim();
+  if (!q || q.type !== 'qrc' || rep.length < 12) return localEval;
+  if (localEval.score_01 === 0 || localEval.score_01 >= 0.78 || localEval.score_01 <= 0.2) {
+    return localEval;
+  }
+
+  try {
+    const iaRes = await appelerServiceIA({
+      utilisateur: user,
+      fonction: 'arbitrage_qrc_semantique',
+      temperature: 0.15,
+      roleSysteme: `Tu évalues une question à réponse courte (QRC). Accepte les synonymes, reformulations justes et équivalences mathématiques exactes, mais rejette strictement les erreurs de signe, formules fausses ou hors-sujet. Langue : ${langue}.`,
+      contexte: `Énoncé : ${q.enonce}\nRéponse attendue : ${q.bonne_reponse}\nExplication : ${q.explication || ''}`,
+      tache: `Réponse de l'élève : "${rep}"`,
+      jsonSchema: {
+        type: 'OBJECT',
+        properties: {
+          correct: { type: 'BOOLEAN' },
+          score_01: { type: 'NUMBER' },
+          feedback: { type: 'STRING' }
+        },
+        required: ['correct', 'score_01', 'feedback']
+      },
+      fallbackFn: () => localEval
+    });
+    if (iaRes.mode === 'gemini' && iaRes.data && typeof iaRes.data.score_01 === 'number') {
+      const sc = Number(Math.max(0, Math.min(1, iaRes.data.score_01)).toFixed(2));
+      return {
+        correct: Boolean(iaRes.data.correct) && sc >= 0.55,
+        score_01: sc,
+        feedback: String(iaRes.data.feedback || localEval.feedback)
+      };
+    }
+  } catch {
+    // Repli instantané sur l'évaluation locale
+  }
+  return localEval;
 }
 
 /** Évalue et persiste en SQLite une tentative d'Exercice Progressif (Échelons 1 -> 5) avec zéro fausse validation. */

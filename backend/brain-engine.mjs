@@ -9,6 +9,7 @@ import {
   nextRevisionIntervalDays
 } from './db.mjs';
 import { evaluateCompositionLocally } from './ia.mjs';
+import { reviewCardFSRS6, computeRetrievabilityFSRS6 } from './fsrs.mjs';
 
 const SOURCE_WEIGHTS = {
   chat: 0.14,
@@ -96,7 +97,7 @@ export function setSemanticCacheEntry(key, payload, tokensEst = 1400) {
   store.save();
 }
 
-/** Met à jour la maîtrise d'une notion selon la source pédagogique et recalcule la date FSRS. */
+/** Met à jour la maîtrise d'une notion selon la source pédagogique et unifie le planning sur FSRS-6 DSR. */
 export function updateNotionMasteryUnified(userId, notionId, score0to1, sourceType = 'quiz') {
   ensureBrainCollections();
   if (!notionId) return null;
@@ -126,16 +127,18 @@ export function updateNotionMasteryUnified(userId, notionId, score0to1, sourceTy
   prog.nb_observations = (prog.nb_observations || 0) + 1;
   prog.derniere_revision = today;
 
+  // Unification avec FSRS-6 (Difficulty, Stability, Retrievability)
+  const fsrsGrade = clamped < 0.40 ? 1 : clamped < 0.65 ? 2 : clamped < 0.88 ? 3 : 4;
+  reviewCardFSRS6(prog, fsrsGrade, today);
+
   if (clamped >= 0.7) {
     prog.nb_succes_consecutifs = (prog.nb_succes_consecutifs || 0) + 1;
-    const days = nextRevisionIntervalDays(prog.nb_succes_consecutifs);
-    prog.prochaine_revision = addDaysISO(today, days);
   } else if (clamped < 0.55) {
     prog.nb_succes_consecutifs = 0;
     prog.nb_erreurs = (prog.nb_erreurs || 0) + 1;
     prog.prochaine_revision = today;
   } else {
-    prog.prochaine_revision = addDaysISO(today, 1);
+    prog.prochaine_revision = addDaysISO(today, Math.max(1, Number(prog.intervalle_jours) || 1));
   }
   return prog;
 }
@@ -229,15 +232,33 @@ export function recordLearningEvent(userId, eventData = {}) {
   return { evt, updatedProg };
 }
 
-/** Estime le signal cognitif d'une réponse élève pendant une session Tuteur PDF. */
-export function inferChatMasterySignal(userText = '') {
+/** Évalue sémantiquement la maîtrise montrée lors d'un échange Tuteur PDF sans jamais valider une erreur par faux positif lexical. */
+export function inferChatMasterySignal(userText = '', tutorReply = '') {
   const txt = String(userText || '').trim();
-  if (txt.length < 15) return null;
-  if (/je ne sais pas|je comprends rien|aucune id[eé]e|perdu|aide/i.test(txt)) {
-    return 0.35;
+  if (txt.length < 12) return null;
+
+  if (/je ne sais pas|je comprends rien|aucune id[eé]e|perdu|je bloque|aide-moi/i.test(txt)) {
+    return 0.32;
   }
-  if (/parce que|donc|car|signifie|d['’]apr[eè]s|=|\bloi\b|\bprincipe\b/i.test(txt) && txt.length >= 28) {
-    return 0.78;
+
+  // Simple question d'explication sans tentative personnelle -> neutre (pas d'inflation de maîtrise)
+  const isPureQuestion = /^(?:explique|c['’]est quoi|qu['’]est[- ]ce|peux[- ]tu|comment|pourquoi|donne|r[eé]sume|fais|montre)\b/i.test(txt)
+    && !/(?:je pense|ma r[eé]ponse|j['’]ai trouv[eé]|mon calcul|=)/i.test(txt);
+  if (isPureQuestion) return null;
+
+  const reply = String(tutorReply || '').trim();
+  if (reply) {
+    const hasCorrection = /(?:attention\s*[,!:]|inexact|erreur|c['’]est faux|ce n['’]est pas|tu confonds|pas tout [àa] fait|erreur de signe|tu as oubli[eé]|rectifions|non[, ]+en r[eé]alit[eé])/i.test(reply);
+    if (hasCorrection) return 0.38;
+
+    const hasValidation = /(?:c['’]est exact|exactement|tr[èe]s bien|bonne d[eé]marche|raisonnement juste|tout [àa] fait|tu as bien compris|bravo|bien vu|c['’]est correct)/i.test(reply);
+    if (hasValidation && txt.length >= 18) return 0.82;
+    return null;
+  }
+
+  // Fallback legacy si appelé sans la réponse du tuteur : exige une vraie affirmation non-interrogative argumentée
+  if (!txt.endsWith('?') && txt.length >= 35 && /(?:parce que|donc|car|d['’]apr[eè]s|signifie|\bloi\b|\bprincipe\b)/i.test(txt)) {
+    return 0.72;
   }
   return null;
 }
@@ -264,9 +285,21 @@ export function getBrainDashboardSnapshot(userId) {
   const coursIds = new Set(userCours.map(c => c.id));
   const userNotions = store.data.notions.filter(n => coursIds.has(n.cours_id));
 
+  const todayMs = new Date(`${today}T00:00:00Z`).getTime();
   const notionStates = userNotions.map(n => {
     const p = store.data.progression_notions.find(x => x.utilisateur_id === userId && x.notion_id === n.id);
     const st = classifyProgression(p);
+    let elapsedDays = 0;
+    if (p?.last_review || p?.derniere_revision) {
+      const refStr = p.last_review || p.derniere_revision;
+      const refMs = new Date(`${refStr}T00:00:00Z`).getTime();
+      if (Number.isFinite(refMs)) elapsedDays = Math.max(0, Math.round((todayMs - refMs) / 86400000));
+    }
+    const stabilityDays = p?.stability ? Number(p.stability) : (p?.nb_observations ? Math.max(0.5, Number(p.intervalle_jours) || 1) : 0);
+    const retrievabilityPct = stabilityDays > 0
+      ? Math.round(computeRetrievabilityFSRS6(elapsedDays, stabilityDays) * 100)
+      : (p?.nb_observations ? Math.round((st.maitrise || 0) * 100) : 0);
+
     return {
       notion_id: n.id,
       cours_id: n.cours_id,
@@ -276,7 +309,9 @@ export function getBrainDashboardSnapshot(userId) {
       etat: st.etat,
       label: st.label,
       due: !p?.prochaine_revision || p.prochaine_revision <= today,
-      nb_observations: p?.nb_observations || 0
+      nb_observations: p?.nb_observations || 0,
+      stability_days: Number(stabilityDays.toFixed(2)),
+      retrievability_pct: retrievabilityPct
     };
   });
 
@@ -335,6 +370,16 @@ export function getBrainDashboardSnapshot(userId) {
   const totalLookups = (m.cache_hits || 0) + (m.cache_misses || 0);
   const hitRatePct = totalLookups > 0 ? Math.round((m.cache_hits / totalLookups) * 100) : 0;
 
+  const fsrsSummary = {
+    tracked_notions_count: evaluated.length,
+    avg_retrievability_pct: evaluated.length
+      ? Math.round(evaluated.reduce((s, x) => s + (x.retrievability_pct || 0), 0) / evaluated.length)
+      : 0,
+    avg_stability_days: evaluated.length
+      ? Number((evaluated.reduce((s, x) => s + (x.stability_days || 0), 0) / evaluated.length).toFixed(1))
+      : 0
+  };
+
   return {
     readiness_score: readiness,
     evaluated_notions: evaluated.length,
@@ -346,6 +391,7 @@ export function getBrainDashboardSnapshot(userId) {
     upcoming_exams: upcomingExams.slice(0, 4),
     recent_events: store.data.learning_events.filter(e => e.utilisateur_id === userId).slice(0, 12),
     recommended_action: recommendedAction,
+    fsrs_summary: fsrsSummary,
     cache_stats: {
       entries: Object.keys(store.data.semantic_cache || {}).length,
       hits: m.cache_hits || 0,

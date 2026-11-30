@@ -22,6 +22,39 @@ function renderSheetEquationBlock(rawLatex, escapeHtml) {
   return `<div class="formula-katex-big">$$${escapeHtml(pure)}$$</div>`;
 }
 
+async function saveStudySynthesisAsNote(d, sheetObj, ctx, notionId = null) {
+  const { api, showToast, refreshCoreData } = ctx;
+  if (!d?.cours?.id || !sheetObj) return;
+  const formLines = (sheetObj.formulaire_decode || []).map(
+    f => `- **${f.titre_loi || 'Loi'}** : $${stripOuterMathDelimiters(f.equation_latex || '')}$ (${f.variables_unites || ''})`
+  );
+  const prioLines = (sheetObj.priorites_examen || []).map(
+    p => `- [${p.niveau_priorite || 'Utile'}] ${p.point}`
+  );
+  const body = [
+    sheetObj.resume_executif || '',
+    sheetObj.analogie_intuition ? `\n**Intuition :** ${sheetObj.analogie_intuition}` : '',
+    prioLines.length ? `\n**Priorités aux examens :**\n${prioLines.join('\n')}` : '',
+    formLines.length ? `\n**Formulaire clé :**\n${formLines.join('\n')}` : ''
+  ].filter(Boolean).join('\n');
+
+  const res = await api('/api/notes', {
+    method: 'POST',
+    body: JSON.stringify({
+      cours_id: d.cours.id,
+      notion_id: notionId || null,
+      titre: String(sheetObj.titre || d.cours.titre).slice(0, 95),
+      contenu: body.slice(0, 3500)
+    })
+  });
+  if (res.note) {
+    d.notes_perso = [res.note, ...(d.notes_perso || [])];
+    if (ctx.sensory) ctx.sensory.playEarcon('success');
+    showToast('Synthèse enregistrée dans Mes notes.');
+    refreshCoreData().catch(() => {});
+  }
+}
+
 export async function renderFichesAndDossiersHubModule(root, ctx) {
   const { state, api, cleanText, openUploadModal } = ctx;
   const d = await ctx.ensureActiveCourseLoaded();
@@ -128,8 +161,9 @@ export async function renderVisualChapterSheetModule(box, d, ctx, hideSelector =
           ${d.notions.map(n => `<option value="${n.id}" ${n.id === activeNotion?.id ? 'selected' : ''}>${cleanText(n.titre)} (p. ${n.page_debut})</option>`).join('')}
         </select>
       `}
-      <div style="display:flex; gap:6px;">
-        <button type="button" class="btn-primary btn-sm" id="btn-build-visual-sheet">${icon('sparkles', 13)} ${sheet ? 'Régénérer la fiche (IA)' : 'Générer la fiche complète (IA)'}</button>
+      <div style="display:flex; gap:6px; flex-wrap:wrap;">
+        <button type="button" class="btn-primary btn-sm" id="btn-build-visual-sheet">${icon('sparkles', 13)} ${sheet ? 'Régénérer la fiche (IA)' : 'Générer avec priorité examens (IA)'}</button>
+        <button type="button" class="btn-outline btn-sm" id="btn-save-sheet-note">${icon('fileText', 13)} Sauvegarder en note</button>
         <button type="button" class="btn-outline btn-sm" id="btn-print-sheet">${icon('printer', 13)} Imprimer</button>
       </div>
     </div>
@@ -139,6 +173,13 @@ export async function renderVisualChapterSheetModule(box, d, ctx, hideSelector =
   `;
 
   box.querySelector('#btn-print-sheet')?.addEventListener('click', () => window.print());
+  box.querySelector('#btn-save-sheet-note')?.addEventListener('click', async () => {
+    const payload = sheet || {
+      titre: `Fiche — ${activeNotion?.titre || d.cours.titre}`,
+      resume_executif: activeNotion?.resume || `Points essentiels de ${activeNotion?.titre || d.cours.titre}.`
+    };
+    await saveStudySynthesisAsNote(d, payload, ctx, activeNotion?.id);
+  });
   box.querySelector('#vs-open-pdf')?.addEventListener('click', () => {
     aller_a({ notionId: activeNotion?.id, page: activeNotion?.page_debut || 1, extrait: activeNotion?.titre || '', force: true });
   });
@@ -334,18 +375,80 @@ function renderRichStudySheetHtml(s, ctx) {
       <section class="study-hero-card">
         <div class="section-label">
           <span class="tone-lbl-blue">${icon('lightbulb', 13)} L'essentiel à retenir</span>
-          ${Array.isArray(s.pages_sources) && s.pages_sources.length ? `<span class="subtle-badge">Pages PDF : ${s.pages_sources.join(', ')}</span>` : ''}
+          <div style="display:flex; gap:6px; align-items:center; flex-wrap:wrap;">
+            ${s.duree_lecture_min ? `<span class="subtle-badge">~${Number(s.duree_lecture_min)} min</span>` : ''}
+            ${Array.isArray(s.pages_sources) && s.pages_sources.length ? `<span class="subtle-badge">Pages PDF : ${s.pages_sources.join(', ')}</span>` : ''}
+          </div>
         </div>
         <h2 style="margin:4px 0 8px; font-size:18px; letter-spacing:-0.015em;">${cleanText(s.titre)}</h2>
         <p style="margin:0 0 10px; font-size:14px; line-height:1.68;">${formatRichSheetText(s.resume_executif || '', cleanText)}</p>
+        ${s.analogie_intuition ? `
+          <div class="sheet-intuition-box">
+            <strong>${icon('brain', 13)} Intuition &amp; Moyen mnémotechnique :</strong> ${formatRichSheetText(s.analogie_intuition, cleanText)}
+          </div>
+        ` : ''}
         ${Array.isArray(s.objectifs_maitrise) && s.objectifs_maitrise.length ? `
-          <div style="display:flex; flex-direction:column; gap:5px; margin-top:8px;">
+          <div style="display:flex; flex-direction:column; gap:5px; margin-top:10px;">
             ${s.objectifs_maitrise.map(o => `<div style="font-size:13px; display:flex; align-items:flex-start; gap:7px;">${icon('checkCircle', 14)} <span>${formatRichSheetText(o, cleanText)}</span></div>`).join('')}
           </div>
         ` : ''}
       </section>
 
+      ${(Array.isArray(s.priorites_examen) && s.priorites_examen.length) ? `
+        <section class="study-section-card sheet-exam-priority-card">
+          <div class="section-label">
+            <span class="tone-lbl-blue">${icon('award', 13)} Hiérarchie des Priorités aux Examens (Annales Officielles)</span>
+            ${(Array.isArray(s.sources_annales) && s.sources_annales.length) ? `<span class="subtle-badge green">${s.sources_annales.length} source(s) web vérifiée(s)</span>` : ''}
+          </div>
+          <div style="display:flex; flex-direction:column; gap:8px;">
+            ${s.priorites_examen.map(p => {
+              const lvl = String(p.niveau_priorite || 'Utile');
+              const tone = /incontournable/i.test(lvl) ? 'green' : /secondaire/i.test(lvl) ? '' : 'blue';
+              return `
+                <div class="formula-item" style="display:flex; justify-content:space-between; align-items:flex-start; gap:10px; flex-wrap:wrap;">
+                  <div style="flex:1; min-width:210px;">
+                    <div style="font-weight:600; font-size:13px;">${formatRichSheetText(p.point || '', cleanText)}</div>
+                    <div style="font-size:12px; color:var(--text-muted); margin-top:2px;">${formatRichSheetText(p.type_question_officielle || '', cleanText)}</div>
+                  </div>
+                  <div style="display:flex; gap:6px; align-items:center; flex-wrap:wrap;">
+                    <span class="subtle-badge ${tone}">${cleanText(lvl)}</span>
+                    ${p.frequence_annales ? `<span class="subtle-badge">${cleanText(p.frequence_annales)}</span>` : ''}
+                  </div>
+                </div>
+              `;
+            }).join('')}
+          </div>
+          ${(Array.isArray(s.sources_annales) && s.sources_annales.length) ? `
+            <div style="display:flex; gap:6px; flex-wrap:wrap; margin-top:10px;">
+              ${s.sources_annales.map(src => `<a href="${escapeHtml(src.lien)}" target="_blank" rel="noopener" class="citation-btn">${icon('arrowUpRight', 12)} ${cleanText(String(src.titre || 'Annale').slice(0, 32))}</a>`).join('')}
+            </div>
+          ` : ''}
+        </section>
+      ` : ''}
+
       ${s.schema_diagram ? renderScientificDiagramSvg(s.schema_diagram) : ''}
+
+      ${Array.isArray(s.tableau_comparatif) && s.tableau_comparatif.length ? `
+        <section class="study-section-card">
+          <div class="section-label"><span>${icon('layers', 13)} Distinctions Clés &amp; Comparatif Rapide</span></div>
+          <div style="overflow-x:auto;">
+            <table class="sheet-compare-table">
+              <thead>
+                <tr><th>Critère</th><th>À retenir / Cas principal</th><th>Contraste / Cas opposé</th></tr>
+              </thead>
+              <tbody>
+                ${s.tableau_comparatif.map(r => `
+                  <tr>
+                    <td><strong>${formatRichSheetText(r.critere || '', cleanText)}</strong></td>
+                    <td>${formatRichSheetText(r.cas_a || '', cleanText)}</td>
+                    <td>${formatRichSheetText(r.cas_b || '', cleanText)}</td>
+                  </tr>
+                `).join('')}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      ` : ''}
 
       ${Array.isArray(s.formulaire_decode) && s.formulaire_decode.length ? `
         <section class="study-section-card">
@@ -447,6 +550,7 @@ export async function renderDeepCognitiveDossierModule(box, d, ctx, inHub = fals
       </div>
       <div style="display:flex; gap:6px; flex-wrap:wrap;">
         <button type="button" class="btn-primary btn-sm" id="btn-gen-deep-dossier">${icon('sparkles', 13)} ${persisted ? 'Actualiser le résumé (IA)' : 'Générer le résumé structuré (IA)'}</button>
+        <button type="button" class="btn-outline btn-sm" id="btn-save-dossier-note">${icon('fileText', 13)} Sauvegarder en note</button>
         <button type="button" class="btn-accent btn-sm" id="dc-defend-voice">${icon('waveform', 13)} Réviser à l'oral</button>
         <button type="button" class="btn-outline btn-sm" id="btn-print-dossier">${icon('printer', 13)} Imprimer</button>
       </div>
@@ -470,6 +574,15 @@ export async function renderDeepCognitiveDossierModule(box, d, ctx, inHub = fals
     renderDeepCognitiveDossierModule(box, d, ctx, inHub);
   });
   box.querySelector('#btn-print-dossier')?.addEventListener('click', () => window.print());
+  box.querySelector('#btn-save-dossier-note')?.addEventListener('click', async () => {
+    const payload = persisted || buildLocalDeepCognitiveDossier(d, scope || d.notions[0], state.calibration);
+    await saveStudySynthesisAsNote(d, {
+      titre: payload.titre || `Résumé — ${scope?.titre || d.cours.titre}`,
+      resume_executif: payload.resume_executif || payload.ancrage_concret || '',
+      analogie_intuition: payload.analogie_intuition || '',
+      formulaire_decode: payload.formulaire_decode || []
+    }, ctx, scope?.id);
+  });
   box.querySelector('#dc-jump-pdf')?.addEventListener('click', () => {
     aller_a({ notionId: activeNotion?.id, page: activeNotion?.page_debut || 1, extrait: activeNotion?.titre || '', force: true });
   });
@@ -539,10 +652,14 @@ function renderReadingPlanHtml(r, ctx) {
       <section class="study-hero-card">
         <div class="section-label">
           <span class="tone-lbl-blue">${icon('bookOpen', 13)} Résumé &amp; Fiche de Lecture Structurée</span>
-          ${Array.isArray(r.pages_sources) && r.pages_sources.length ? `<span class="subtle-badge">Pages PDF : ${r.pages_sources.join(', ')}</span>` : ''}
+          <div style="display:flex; gap:6px; align-items:center; flex-wrap:wrap;">
+            ${r.duree_lecture_min ? `<span class="subtle-badge">~${Number(r.duree_lecture_min)} min</span>` : ''}
+            ${Array.isArray(r.pages_sources) && r.pages_sources.length ? `<span class="subtle-badge">Pages PDF : ${r.pages_sources.join(', ')}</span>` : ''}
+          </div>
         </div>
         <h2 style="margin:4px 0 8px; font-size:18px;">${cleanText(r.titre)}</h2>
         <p style="margin:0; font-size:14px; line-height:1.7;">${formatRichSheetText(r.resume_executif || '', cleanText)}</p>
+        ${r.analogie_intuition ? `<div class="sheet-intuition-box" style="margin-top:10px;"><strong>${icon('brain', 13)} Intuition :</strong> ${formatRichSheetText(r.analogie_intuition, cleanText)}</div>` : ''}
       </section>
 
       ${r.schema_diagram ? renderScientificDiagramSvg(r.schema_diagram) : ''}
@@ -712,6 +829,9 @@ function renderPersonalNotesEditor(box, d, ctx) {
 
 async function renderFlashcardsCenterModule(box, d, ctx) {
   const { state, api, cleanText, showToast, renderMathInElementSafe, refreshCoreData } = ctx;
+  if (!state.fsrsSessionStats) {
+    state.fsrsSessionStats = { reviewed: 0, correct: 0, illusions: 0 };
+  }
   if (!state.flashcards.length || state.flashcards[0]?.cours_id !== d.cours.id) {
     const res = await api(`/api/cours/${d.cours.id}/cartes`);
     state.flashcards = res.cartes_seance || [];
@@ -721,13 +841,20 @@ async function renderFlashcardsCenterModule(box, d, ctx) {
   }
   const card = state.flashcards[state.fcIndex];
   const fsrs = card ? computeFsrsMetrics(card) : null;
+  const st = state.fsrsSessionStats;
+  const recallPct = st.reviewed > 0 ? Math.round((st.correct / st.reviewed) * 100) : 100;
 
   box.innerHTML = `
     <div style="max-width:640px; margin:0 auto;">
+      <div class="fsrs-session-telemetry">
+        <span class="fsrs-stat-pill">Révisées : <strong>${st.reviewed}</strong></span>
+        <span class="fsrs-stat-pill">Taux rappel réel : <strong>${st.reviewed ? `${recallPct}%` : '—'}</strong></span>
+        <span class="fsrs-stat-pill ${st.illusions > 0 ? 'warn' : ''}">Illusions détectées : <strong>${st.illusions}</strong></span>
+      </div>
       <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:12px; flex-wrap:wrap; gap:8px;">
         <div style="display:flex; gap:6px; align-items:center;">
           <span style="font-weight:600; font-size:13px;">Carte ${state.flashcards.length ? state.fcIndex + 1 : 0} / ${state.flashcards.length}</span>
-          ${fsrs ? `<span class="subtle-badge">FSRS-6 • D:${fsrs.difficulty} • S:${fsrs.stability}j • R:${fsrs.retrievability}%</span>` : ''}
+          ${fsrs ? `<span class="subtle-badge">FSRS-6 • D:${fsrs.difficulty} • Stabilité : ${fsrs.stability}j • Rappel : ${fsrs.retrievability}%</span>` : ''}
         </div>
         <button type="button" class="btn-outline btn-sm" id="fc-gen-ai">${icon('plus', 13)} Générer 10 cartes</button>
       </div>
@@ -796,6 +923,9 @@ async function renderFlashcardsCenterModule(box, d, ctx) {
     btn.addEventListener('click', async () => {
       const rate = btn.dataset.rate;
       const hadIllusion = (state.fcConfidence === 'Je sais' || state.fcConfidence === 'Je crois savoir') && rate === 'a_revoir';
+      state.fsrsSessionStats.reviewed += 1;
+      if (rate !== 'a_revoir') state.fsrsSessionStats.correct += 1;
+      if (hadIllusion) state.fsrsSessionStats.illusions += 1;
       await api('/api/cartes/revision', { method: 'POST', body: JSON.stringify({ carte_id: card.id, choix: rate, duree_minutes: 1 }) });
       if (rate === 'a_revoir') state.flashcards.push(card);
       state.fcIndex = (state.fcIndex + 1) % Math.max(1, state.flashcards.length);

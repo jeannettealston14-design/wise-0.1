@@ -215,6 +215,10 @@ const SVG_PATHS = {
   functionSquare: `
     <rect x="3" y="3" width="18" height="18" rx="3" />
     <path d="M9 17c1.8 0 2.4-1.2 2.8-5s1-5 2.8-5M8.5 11.5h5.5" />
+  `,
+  award: `
+    <circle cx="12" cy="8.5" r="5.5" />
+    <path d="M9 13.5L7.5 21l4.5-2.5L16.5 21 15 13.5" />
   `
 };
 

@@ -154,7 +154,7 @@ export class VisualDocumentViewer {
             }
           }
         }
-        if (topVisiblePage && topVisiblePage !== this.currentPage) {
+        if (topVisiblePage && bestRatio >= 0.25 && topVisiblePage !== this.currentPage) {
           this.currentPage = topVisiblePage;
           if (this.onPageChange) this.onPageChange(this.currentPage, this.totalPages);
         }
@@ -331,8 +331,15 @@ export class VisualDocumentViewer {
     }
   }
 
+  isPageLowText(pageNumber = null) {
+    const p = Number(pageNumber || this.currentPage || 1);
+    const pages = this.coursData?.cours?.pages || [];
+    const pObj = pages.find(x => Number(x.page) === p);
+    return String(pObj?.text || '').replace(/\s+/g, '').length < 25;
+  }
+
   // Défilement fluide d'abord vers la zone exacte, puis encadrement doux à l'arrivée (sans flèches)
-  async focusAndFramePassage({ page = 1, extrait = '', notionTitle = '', boxPct = null, badgeText = '' }) {
+  async focusAndFramePassage({ page = 1, extrait = '', notionTitle = '', boxPct = null, badgeText = '', onlyIfOutOfView = false }) {
     if (!this.container) return null;
     this.clearFocus();
     const token = ++this.focusToken;
@@ -366,11 +373,19 @@ export class VisualDocumentViewer {
       const anchor = matchedPara || sheetEl.querySelector('.course-para') || sheetEl;
       anchor.classList.add('highlighted-passage');
 
-      const desiredTop = Math.max(0, sheetEl.offsetTop + (anchor !== sheetEl ? anchor.offsetTop : 0) - this.container.clientHeight * 0.26);
-      const dist = Math.abs(this.container.scrollTop - desiredTop);
-      this.container.scrollTo({ top: desiredTop, behavior: 'smooth' });
-      this.currentPage = targetPage;
-      if (this.onPageChange) this.onPageChange(targetPage, this.totalPages);
+      const anchorTop = sheetEl.offsetTop + (anchor !== sheetEl ? anchor.offsetTop : 0);
+      const anchorBottom = anchorTop + (anchor !== sheetEl ? anchor.offsetHeight : 140);
+      const viewTop = this.container.scrollTop;
+      const viewBottom = viewTop + this.container.clientHeight;
+      const alreadyVisible = anchorTop >= viewTop - 16 && anchorBottom <= viewBottom + 16;
+
+      const desiredTop = Math.max(0, anchorTop - this.container.clientHeight * 0.26);
+      const dist = (!onlyIfOutOfView || !alreadyVisible) ? Math.abs(viewTop - desiredTop) : 0;
+      if (!onlyIfOutOfView || !alreadyVisible) {
+        this.container.scrollTo({ top: desiredTop, behavior: 'smooth' });
+        this.currentPage = targetPage;
+        if (this.onPageChange) this.onPageChange(targetPage, this.totalPages);
+      }
 
       if (calloutLayer && anchor !== sheetEl) {
         const box = document.createElement('div');
@@ -462,11 +477,19 @@ export class VisualDocumentViewer {
       boxH = Math.min(sheetH - boxTop - 12, Math.max(44, maxY - minY + padY * 2));
     }
 
-    const desiredScroll = Math.max(0, sheetEl.offsetTop + boxTop - this.container.clientHeight * 0.26);
-    const dist = Math.abs(this.container.scrollTop - desiredScroll);
-    this.container.scrollTo({ top: desiredScroll, behavior: 'smooth' });
-    this.currentPage = targetPage;
-    if (this.onPageChange) this.onPageChange(targetPage, this.totalPages);
+    const absTop = sheetEl.offsetTop + boxTop;
+    const absBottom = absTop + boxH;
+    const viewTop = this.container.scrollTop;
+    const viewBottom = viewTop + this.container.clientHeight;
+    const alreadyVisible = absTop >= viewTop - 16 && absBottom <= viewBottom + 16;
+
+    const desiredScroll = Math.max(0, absTop - this.container.clientHeight * 0.26);
+    const dist = (!onlyIfOutOfView || !alreadyVisible) ? Math.abs(viewTop - desiredScroll) : 0;
+    if (!onlyIfOutOfView || !alreadyVisible) {
+      this.container.scrollTo({ top: desiredScroll, behavior: 'smooth' });
+      this.currentPage = targetPage;
+      if (this.onPageChange) this.onPageChange(targetPage, this.totalPages);
+    }
 
     const callout = document.createElement('div');
     callout.className = 'pdf-focus-callout';

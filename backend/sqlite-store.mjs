@@ -40,6 +40,16 @@ function getDb() {
       texte,
       tokenize='unicode61 remove_diacritics 2'
     );
+    CREATE TABLE IF NOT EXISTS chunk_embeddings (
+      cours_id INTEGER NOT NULL,
+      chunk_idx INTEGER NOT NULL,
+      page INTEGER NOT NULL,
+      content_hash TEXT NOT NULL,
+      dim INTEGER NOT NULL,
+      vector TEXT NOT NULL,
+      updated_at TEXT NOT NULL,
+      PRIMARY KEY (cours_id, chunk_idx)
+    );
   `);
   dbInstance = db;
   return dbInstance;
@@ -191,9 +201,76 @@ export function loadStoreFromSqlite(jsonFallbackPath, createInitialStateFn) {
   return initialData;
 }
 
+export function saveCourseChunkEmbeddings(coursId, entries = []) {
+  const db = getDb();
+  const cId = Number(coursId);
+  const now = new Date().toISOString();
+  const delStmt = db.prepare('DELETE FROM chunk_embeddings WHERE cours_id = ?');
+  const insStmt = db.prepare(`
+    INSERT INTO chunk_embeddings (cours_id, chunk_idx, page, content_hash, dim, vector, updated_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT(cours_id, chunk_idx) DO UPDATE SET
+      page = excluded.page,
+      content_hash = excluded.content_hash,
+      dim = excluded.dim,
+      vector = excluded.vector,
+      updated_at = excluded.updated_at
+  `);
+
+  db.exec('BEGIN');
+  try {
+    delStmt.run(cId);
+    for (let i = 0; i < entries.length; i += 1) {
+      const e = entries[i];
+      if (!Array.isArray(e?.vector) || e.vector.length === 0) continue;
+      insStmt.run(
+        cId,
+        Number(e.chunk_idx ?? i),
+        Number(e.page ?? 1),
+        String(e.content_hash || ''),
+        e.vector.length,
+        JSON.stringify(e.vector),
+        now
+      );
+    }
+    db.exec('COMMIT');
+  } catch (err) {
+    db.exec('ROLLBACK');
+    throw err;
+  }
+}
+
+export function getCourseChunkEmbeddings(coursId) {
+  const db = getDb();
+  const rows = db.prepare(
+    'SELECT chunk_idx, page, content_hash, dim, vector FROM chunk_embeddings WHERE cours_id = ? ORDER BY chunk_idx ASC'
+  ).all(Number(coursId));
+  return rows.map(r => {
+    let vec = [];
+    try {
+      vec = JSON.parse(r.vector);
+    } catch {
+      vec = [];
+    }
+    return {
+      chunk_idx: r.chunk_idx,
+      page: r.page,
+      content_hash: r.content_hash,
+      dim: r.dim,
+      vector: vec
+    };
+  }).filter(r => r.vector.length > 0);
+}
+
+export function deleteCourseChunkEmbeddings(coursId) {
+  const db = getDb();
+  db.prepare('DELETE FROM chunk_embeddings WHERE cours_id = ?').run(Number(coursId));
+}
+
 export function getSqliteStats() {
   const db = getDb();
   const kvCount = db.prepare('SELECT COUNT(*) AS cnt FROM kv_state').get()?.cnt || 0;
   const ftsCount = db.prepare('SELECT COUNT(*) AS cnt FROM chunks_fts').get()?.cnt || 0;
-  return { sqlite_path: SQLITE_DB_PATH, kv_keys: kvCount, fts_chunks: ftsCount };
+  const embCount = db.prepare('SELECT COUNT(*) AS cnt FROM chunk_embeddings').get()?.cnt || 0;
+  return { sqlite_path: SQLITE_DB_PATH, kv_keys: kvCount, fts_chunks: ftsCount, embedded_chunks: embCount };
 }

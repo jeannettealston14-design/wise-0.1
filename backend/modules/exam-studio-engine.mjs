@@ -22,7 +22,10 @@ function isTocTextStrict(text) {
 }
 
 function safeParseDiagramSpec(rawType, rawTitle, rawLegend, rawConfigJson) {
-  const allowed = new Set(['vectors_forces', 'circuit', 'graph_curve', 'geometry', 'process_flow', 'concept_map']);
+  const allowed = new Set([
+    'vectors_forces', 'circuit', 'graph_curve', 'geometry', 'process_flow', 'concept_map',
+    'comparison_matrix', 'timeline_cycle', 'formula_triangle'
+  ]);
   const type = allowed.has(String(rawType || '').trim()) ? String(rawType).trim() : null;
   if (!type) return null;
 
@@ -396,7 +399,7 @@ ${rulesList}
 - Fais apparaître un barème précis par question ex: (1,5 pt), (2 pts).
 - Toutes les données numériques, constantes, réactions, courbes ou documents d'appui doivent être COMPLETS afin que l'élève puisse résoudre chaque question de bout en bout.
 - Formules propres en LaTeX ($...$ ou $$...$$). ZÉRO emoji. Ne recopie jamais un sommaire.
-- Si un schéma d'énoncé aide (forces, circuit, repère géométrique, graphe), renseigne \`schema_type\` parmi [vectors_forces, circuit, graph_curve, geometry, process_flow] et \`schema_config_json\` (JSON valide compact). Sinon laisse vide.`;
+- Si un schéma d'énoncé aide (forces, circuit, repère géométrique, graphe, comparaison, cycle, triangle de formule), renseigne \`schema_type\` parmi [vectors_forces, circuit, graph_curve, geometry, process_flow, comparison_matrix, timeline_cycle, formula_triangle] et \`schema_config_json\` (JSON valide compact ancré sur les grandeurs EXACTES de l'énoncé). Sinon laisse vide.`;
 
   const baseTask = `Norme cible : ${proto.titre} (${proto.code_officiel}, ${proto.duree_recommandee_min} min)
 En-tête attendu : ${proto.en_tete_modele}
