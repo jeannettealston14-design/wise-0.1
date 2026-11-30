@@ -101,6 +101,7 @@
   <div id="voice-call-dock" class="voice-hud hidden" role="region" aria-label="Session vocale">
     <div class="voice-orb-holder" id="voice-orb">
       <canvas id="voice-wave-canvas" width="56" height="56"></canvas>
+      <div id="voice-mascot-slot" class="voice-owl-overlay" data-wise-mascot="listening" data-size="34"></div>
     </div>
     <div class="voice-hud-text">
       <div class="voice-hud-top">
@@ -116,8 +117,8 @@
     </div>
   </div>
 
-  <!-- Modale de configuration initiale (5 étapes cliquables) -->
-  <div id="onboarding-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-label="Configuration initiale WISE"></div>
+  <!-- Page dédiée de configuration initiale (5 étapes cliquables plein écran) -->
+  <div id="onboarding-modal" class="modal-backdrop onboarding-fullscreen hidden" role="dialog" aria-modal="true" aria-label="Configuration initiale WISE"></div>
 
   <!-- Fenêtre d'import PDF sobre -->
   <div id="upload-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="upload-modal-title">

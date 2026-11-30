@@ -1648,6 +1648,40 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, 200, { ok: true, cours_id: coursId });
     }
 
+    // Réinitialisation complète des cours d'un utilisateur pour repartir sur de nouveaux cours
+    if (pathname === '/api/espace/reinitialiser-cours' && req.method === 'POST') {
+      const userCoursIds = new Set(store.data.cours.filter(c => c.utilisateur_id === user.id).map(c => c.id));
+      const userConvIds = new Set(store.data.conversations.filter(c => c.utilisateur_id === user.id).map(c => c.id));
+      const userNotionIds = new Set(store.data.notions.filter(n => userCoursIds.has(n.cours_id)).map(n => n.id));
+
+      for (const cid of userCoursIds) {
+        reindexCourseChunksFTS5(cid, []);
+        deleteCourseChunkEmbeddings(cid);
+      }
+
+      store.data.cours = store.data.cours.filter(c => c.utilisateur_id !== user.id);
+      store.data.notions = store.data.notions.filter(n => !userCoursIds.has(n.cours_id));
+      store.data.morceaux = store.data.morceaux.filter(m => !userCoursIds.has(m.cours_id));
+      store.data.cartes = store.data.cartes.filter(ca => !userCoursIds.has(ca.cours_id));
+      store.data.conversations = store.data.conversations.filter(cv => cv.utilisateur_id !== user.id);
+      store.data.messages = store.data.messages.filter(m => !userConvIds.has(m.conversation_id));
+      store.data.progression_notions = store.data.progression_notions.filter(
+        p => !(p.utilisateur_id === user.id && userNotionIds.has(p.notion_id))
+      );
+      store.data.resumes = (store.data.resumes || []).filter(r => !userCoursIds.has(r.cours_id));
+      store.data.fiches_visuelles = (store.data.fiches_visuelles || []).filter(f => !userCoursIds.has(f.cours_id));
+      store.data.dossiers_cognitifs = (store.data.dossiers_cognitifs || []).filter(d => !userCoursIds.has(d.cours_id));
+      store.data.notes_perso = (store.data.notes_perso || []).filter(n => n.utilisateur_id !== user.id);
+      store.data.epreuves = (store.data.epreuves || []).filter(e => e.utilisateur_id !== user.id);
+      store.data.compositions = (store.data.compositions || []).filter(c => c.utilisateur_id !== user.id);
+      store.data.exercices_progressifs = (store.data.exercices_progressifs || []).filter(x => x.utilisateur_id !== user.id);
+      store.data.carnet_erreurs = (store.data.carnet_erreurs || []).filter(e => e.utilisateur_id !== user.id);
+      store.data.tentatives_quiz = (store.data.tentatives_quiz || []).filter(q => q.utilisateur_id !== user.id);
+      if (user.id === 1 && store.data.cache_semantique) store.data.cache_semantique = {};
+      store.save();
+      return sendJson(res, 200, { ok: true, cours_supprimes: userCoursIds.size });
+    }
+
     // Indexation vectorielle explicite d'un document pour la recherche hybride (BM25 + cosinus embeddings)
     const matchVecIdx = pathname.match(/^\/api\/cours\/(\d+)\/indexer-vecteurs$/);
     if (matchVecIdx && req.method === 'POST') {

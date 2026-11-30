@@ -27,6 +27,7 @@ import {
   verifyCitationsInCourse
 } from '../backend/ia.mjs';
 import { renderScientificDiagramSvg } from '../frontend/diagram-engine.js';
+import { renderWiseOwlSvg, MASCOT_STATES } from '../frontend/wise-mascot.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const BASE_URL = 'http://localhost:3000';
@@ -243,4 +244,76 @@ test('Phase 7.5 : Dual-canal [TABLEAU_ECRAN], cinématique SVG, anti-SAPI roboti
   assert.equal(verifiedCit.length, 1);
   assert.equal(verifiedCit[0].page, 18);
   assert.equal(verifiedCit[0].notion_id, 2);
+});
+
+test('Phase 7.6 : Compagnon Chouette WISE (8 états), icône ICO bureau, onboarding plein écran dynamique & reset cours isolé', async () => {
+  // 1. 8 états chouette & zéro violet banni ni backdrop-filter
+  const expectedStates = ['idle', 'reading', 'thinking', 'speaking', 'guiding', 'listening', 'bravo', 'hint'];
+  for (const st of expectedStates) {
+    assert.ok(MASCOT_STATES[st], `État manquant : ${st}`);
+    const svg = renderWiseOwlSvg(st, 34);
+    assert.ok(svg.includes('<svg') && svg.includes(`wise-owl-${st}`), `SVG invalide pour ${st}`);
+  }
+
+  const bannedRe = /#(?:6366f1|8b5cf6|7c3aed|a855f7|9333ea)\b/i;
+  const mascotSrc = fs.readFileSync(path.join(ROOT, 'frontend/wise-mascot.js'), 'utf8');
+  const owlIconSvg = fs.readFileSync(path.join(ROOT, 'frontend/wise-icon.svg'), 'utf8');
+  const stylesCss = fs.readFileSync(path.join(ROOT, 'frontend/styles.css'), 'utf8');
+  const onboardSrc = fs.readFileSync(path.join(ROOT, 'frontend/onboarding.js'), 'utf8');
+  const appSrc = fs.readFileSync(path.join(ROOT, 'frontend/app.js'), 'utf8');
+
+  assert.ok(!bannedRe.test(mascotSrc) && !bannedRe.test(owlIconSvg) && !bannedRe.test(stylesCss));
+  assert.ok(!/backdrop-filter/i.test(stylesCss));
+
+  // 2. Icône PNG 256px & en-tête Windows ICO valide (00 00 01 00)
+  const pngPath = path.join(ROOT, 'frontend/wise-icon-256.png');
+  const icoPath = path.join(ROOT, 'frontend/wise-icon.ico');
+  assert.ok(fs.existsSync(pngPath) && fs.statSync(pngPath).size > 5000);
+  assert.ok(fs.existsSync(icoPath) && fs.statSync(icoPath).size > 5000);
+  const icoHdr = fs.readFileSync(icoPath).subarray(0, 4);
+  assert.deepEqual([...icoHdr], [0, 0, 1, 0]);
+
+  // 3. Onboarding plein écran opaque & impact dynamique sur app.js
+  assert.ok(stylesCss.includes('.onboarding-fullscreen') && onboardSrc.includes('protoId') && onboardSrc.includes('landingView'));
+  assert.ok(appSrc.includes('loadUserOnboardingPrefs') && appSrc.includes('btn-reset-all-courses'));
+
+  // 4. Route POST /api/espace/reinitialiser-cours isolée sur compte jetable (sans toucher aux cours de l'utilisateur #1)
+  const bibUser1Before = await (await fetch(`${BASE_URL}/api/bibliotheque`)).json();
+  const countUser1Before = (bibUser1Before.cours || []).length;
+
+  const uniquePhone = `699${String(Date.now()).slice(-6)}`;
+  const rReg = await fetch(`${BASE_URL}/api/auth/inscription`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ prenom: 'TestReset', telephone: uniquePhone, annee_naissance: 2000, code_secret: '1234' })
+  });
+  assert.equal(rReg.status, 201);
+  const regData = await rReg.json();
+  const token = regData.token;
+  assert.ok(token);
+
+  const rCreate = await fetch(`${BASE_URL}/api/cours`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+    body: JSON.stringify({
+      titre: 'Cours jetable reset',
+      type_fichier: 'txt',
+      pages_extraites: [{ page: 1, text: 'Chapitre 1 : Cinématique du point matériel et équation horaire x(t) = v0*t.' }]
+    })
+  });
+  assert.ok(rCreate.status === 201 || rCreate.status === 202);
+  const crData = await rCreate.json();
+  assert.ok(crData.cours_id);
+
+  const rReset = await fetch(`${BASE_URL}/api/espace/reinitialiser-cours`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${token}` }
+  });
+  assert.equal(rReset.status, 200);
+  const dReset = await rReset.json();
+  assert.equal(dReset.ok, true);
+  assert.equal(dReset.cours_supprimes, 1);
+
+  const bibUser1After = await (await fetch(`${BASE_URL}/api/bibliotheque`)).json();
+  assert.equal((bibUser1After.cours || []).length, countUser1Before);
 });

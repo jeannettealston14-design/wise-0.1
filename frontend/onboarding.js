@@ -1,16 +1,17 @@
-// Parcours de configuration guidé au premier lancement (5 étapes cliquables)
+// Parcours de configuration guidé plein écran au premier lancement (5 étapes cliquables à impact réel)
 import { SUPPORTED_LANGUAGES } from './i18n.js';
 import { AGE_BRACKETS, saveLearnerCalibration } from './cognitive-engine.js';
 import { GEMINI_VOICE_PRESETS, sensory } from './voice-engine.js';
 import { icon } from './icons.js';
+import { renderWiseOwlSvg, setWiseMascotState } from './wise-mascot.js';
 
-const COUNTRY_SYSTEMS = [
-  { id: 'Cameroun (MINESEC APC)', pays: 'Cameroun', systeme: 'MINESEC / OBC APC', title: 'Cameroun — MINESEC APC', desc: 'BEPC, Probatoire, Baccalauréat C/D/E/A/TI' },
-  { id: 'Cameroun (GCE O/A-Level)', pays: 'Cameroun', systeme: 'GCE Board O/A-Level', title: 'Cameroun — GCE Anglophone', desc: 'Ordinary & Advanced Level Mock Papers' },
-  { id: 'Cameroun (MINEDUB CEP)', pays: 'Cameroun', systeme: 'MINEDUB Primaire / CEP', title: 'Cameroun — Primaire / CEP', desc: 'Savoirs de base & situations d’intégration' },
-  { id: 'Afrique francophone / France', pays: 'Afrique francophone', systeme: 'Bac / Brevet Francophone', title: 'Afrique francophone / France', desc: 'Sénégal, Côte d’Ivoire, Gabon, France, Maroc…' },
-  { id: 'Université & Grandes Écoles', pays: 'Cameroun', systeme: 'Université LMD / Ingénieurs', title: 'Supérieur — Université LMD', desc: 'Licence, Master, Médecine, Écoles d’Ingénieurs' },
-  { id: 'Concours & Autodidacte Intl', pays: 'International', systeme: 'Multi-Domaines & Concours', title: 'Concours & Toutes Disciplines', desc: 'Droit, Gestion, Informatique, IB / AP, Certification' }
+export const COUNTRY_SYSTEMS = [
+  { id: 'Cameroun (MINESEC APC)', pays: 'Cameroun', systeme: 'MINESEC / OBC APC', protoId: 'proto_minesec_apc_sciences', title: 'Cameroun — MINESEC APC', desc: 'BEPC, Probatoire, Baccalauréat C/D/E/A/TI' },
+  { id: 'Cameroun (GCE O/A-Level)', pays: 'Cameroun', systeme: 'GCE Board O/A-Level', protoId: 'proto_gce_olevel_alevel', title: 'Cameroun — GCE Anglophone', desc: 'Ordinary & Advanced Level Mock Papers' },
+  { id: 'Cameroun (MINEDUB CEP)', pays: 'Cameroun', systeme: 'MINEDUB Primaire / CEP', protoId: 'proto_minedub_cep_apc', title: 'Cameroun — Primaire / CEP', desc: 'Savoirs de base & situations d’intégration' },
+  { id: 'Afrique francophone / France', pays: 'Afrique francophone', systeme: 'Bac / Brevet Francophone', protoId: 'proto_minesec_apc_sciences', title: 'Afrique francophone / France', desc: 'Sénégal, Côte d’Ivoire, Gabon, France, Maroc…' },
+  { id: 'Université & Grandes Écoles', pays: 'Cameroun', systeme: 'Université LMD / Ingénieurs', protoId: 'proto_univ_lmd_partiel', title: 'Supérieur — Université LMD', desc: 'Licence, Master, Médecine, Écoles d’Ingénieurs' },
+  { id: 'Concours & Autodidacte Intl', pays: 'International', systeme: 'Multi-Domaines & Concours', protoId: 'proto_domaine_libre_pro', title: 'Concours & Toutes Disciplines', desc: 'Droit, Gestion, Informatique, IB / AP, Certification' }
 ];
 
 const CYCLE_LEVELS = [
@@ -21,12 +22,26 @@ const CYCLE_LEVELS = [
   { id: 'Formation Pro / Concours / Chercheur', tag: 'Expertise & transfert', ageDefault: '25_plus', tier: 5 }
 ];
 
-const STUDY_GOALS = [
-  { id: 'Reussir un examen officiel', title: 'Réussir un examen officiel', desc: 'BEPC, Probatoire, Bac, GCE, CEP ou Partiel LMD' },
-  { id: 'Comprendre mes PDF en profondeur', title: 'Comprendre mes PDF en profondeur', desc: 'Étude côte-à-côte, schémas et explications visuelles' },
-  { id: 'Maitriser exercices & compositions', title: 'Maîtriser exercices & compositions', desc: 'Échelle progressive du cours vers les annales' },
-  { id: 'Memorisation active FSRS-6', title: 'Mémorisation longue durée (FSRS-6)', desc: 'Révisions espacées ciblées sans oubli' }
+export const STUDY_GOALS = [
+  { id: 'Reussir un examen officiel', title: 'Réussir un examen officiel', desc: 'Pré-configure les épreuves officielles et fiches d’annales', landingView: 'composition', ctaLabel: 'Composer une épreuve officielle' },
+  { id: 'Comprendre mes PDF en profondeur', title: 'Comprendre mes PDF en profondeur', desc: 'Ouvre en priorité l’étude côte-à-côte PDF + tuteur visuel', landingView: 'etude', ctaLabel: 'Étudier le PDF en profondeur' },
+  { id: 'Maitriser exercices & compositions', title: 'Maîtriser exercices & quiz', desc: 'Active l’entraînement graduel du cours vers les problèmes', landingView: 'exercices', ctaLabel: 'Lancer mes exercices graduels' },
+  { id: 'Memorisation active FSRS-6', title: 'Mémorisation longue durée (FSRS-6)', desc: 'Priorise les fiches synthétiques et la répétition espacée', landingView: 'fiches', ctaLabel: 'Ouvrir mes fiches & FSRS-6' }
 ];
+
+export function loadUserOnboardingPrefs() {
+  try {
+    const raw = localStorage.getItem('ap_user_prefs');
+    if (raw) return JSON.parse(raw);
+  } catch {}
+  return {
+    systeme: 'MINESEC / OBC APC',
+    protoId: 'proto_minesec_apc_sciences',
+    objectif: STUDY_GOALS[0].id,
+    landingView: 'etude',
+    ctaLabel: 'Étudier le PDF'
+  };
+}
 
 export function shouldAutoLaunchOnboarding() {
   const params = new URLSearchParams(window.location.search);
@@ -39,16 +54,17 @@ export function openOnboardingWizard(ctx, { force = false } = {}) {
   const host = document.getElementById('onboarding-modal');
   if (!host) return;
 
-  const { state, api, escapeHtml, applyUILanguage, applyTheme, populateVoicePicker, syncTopbarCalibrationBadge, showToast, openUploadModal, renderApp } = ctx;
+  const { state, api, escapeHtml, applyUILanguage, applyTheme, populateVoicePicker, syncTopbarCalibrationBadge, showToast, openUploadModal, refreshCoreData, renderApp } = ctx;
   const userObj = state.accueil?.utilisateur || {};
+  const savedPrefs = loadUserOnboardingPrefs();
 
   const draft = {
     step: 1,
     langue: state.lang || 'fr',
     voix: sensory.preferredVoiceURI || GEMINI_VOICE_PRESETS[0]?.id || 'gemini:Sulafat',
     systemIdx: 0,
-    niveau: userObj.niveau || 'Terminale',
-    objectif: STUDY_GOALS[0].id,
+    niveau: userObj.niveau || 'Lycée (Probatoire / Terminale Bac)',
+    objectif: userObj.objectif || savedPrefs.objectif || STUDY_GOALS[0].id,
     ageId: state.calibration?.ageId || '16_18',
     tier: Number(state.calibration?.currentTier) || 3,
     prenom: userObj.prenom || 'Charles',
@@ -56,9 +72,9 @@ export function openOnboardingWizard(ctx, { force = false } = {}) {
     openUploadAfter: false
   };
 
-  // Pré-sélectionne l'item système le plus proche du profil existant
   const matchedSysIdx = COUNTRY_SYSTEMS.findIndex(s =>
-    String(userObj.pays || '').toLowerCase().includes(s.pays.toLowerCase())
+    (userObj.systeme_educatif && s.systeme === userObj.systeme_educatif)
+    || String(userObj.pays || '').toLowerCase().includes(s.pays.toLowerCase())
   );
   if (matchedSysIdx >= 0) draft.systemIdx = matchedSysIdx;
 
@@ -77,6 +93,7 @@ export function openOnboardingWizard(ctx, { force = false } = {}) {
 
   const renderStep = () => {
     const stepLabels = ['Langue & Voix', 'Système scolaire', 'Cycle & Objectif', 'Calibrage cognitif', 'Profil & Démarrage'];
+    const owlState = draft.step === 5 ? 'bravo' : (draft.step === 1 ? 'listening' : 'guiding');
     const dots = stepLabels.map((lbl, idx) => {
       const n = idx + 1;
       const cls = n === draft.step ? 'active' : (n < draft.step ? 'done' : '');
@@ -87,8 +104,8 @@ export function openOnboardingWizard(ctx, { force = false } = {}) {
     if (draft.step === 1) {
       bodyHtml = `
         <h2 class="onboard-title">Bienvenue dans WISE</h2>
-        <p class="onboard-sub">Choisis ta langue d’interface et la voix humaine de ton mentor avant d’ouvrir l’espace d’étude.</p>
-        <div class="onboard-label">Langue principale</div>
+        <p class="onboard-sub">Chaque choix configure directement ton interface, tes épreuves officielles, ton tuteur et ta page d’entrée.</p>
+        <div class="onboard-label">Langue principale (applique immédiatement à l’interface & au tuteur)</div>
         <div class="onboard-choice-grid cols-3">
           ${SUPPORTED_LANGUAGES.filter(l => l.code !== 'auto').map(l => `
             <button type="button" class="onboard-choice-card ${draft.langue === l.code ? 'selected' : ''}" data-pick-lang="${escapeHtml(l.code)}">
@@ -102,7 +119,7 @@ export function openOnboardingWizard(ctx, { force = false } = {}) {
           ${GEMINI_VOICE_PRESETS.slice(0, 4).map(v => `
             <button type="button" class="onboard-choice-card ${draft.voix === v.id ? 'selected' : ''}" data-pick-voice="${escapeHtml(v.id)}">
               <strong>${escapeHtml(v.label)}</strong>
-              <span>Synthèse vocale naturelle</span>
+              <span>Voix active en appel vocal</span>
             </button>
           `).join('')}
         </div>
@@ -110,7 +127,7 @@ export function openOnboardingWizard(ctx, { force = false } = {}) {
     } else if (draft.step === 2) {
       bodyHtml = `
         <h2 class="onboard-title">Programme & Référentiel</h2>
-        <p class="onboard-sub">WISE aligne tes fiches de révision, les annales web et les épreuves sur le système exact de ton examen.</p>
+        <p class="onboard-sub">Définit le format d’épreuve pré-sélectionné en Composition et les annales web consultées pour tes fiches.</p>
         <div class="onboard-choice-grid cols-2">
           ${COUNTRY_SYSTEMS.map((s, idx) => `
             <button type="button" class="onboard-choice-card ${draft.systemIdx === idx ? 'selected' : ''}" data-pick-sys="${idx}">
@@ -123,7 +140,7 @@ export function openOnboardingWizard(ctx, { force = false } = {}) {
     } else if (draft.step === 3) {
       bodyHtml = `
         <h2 class="onboard-title">Cycle d’étude & Priorité</h2>
-        <p class="onboard-sub">Sélectionne ton niveau actuel et ce que tu veux accomplir en premier.</p>
+        <p class="onboard-sub">Adapte le niveau des épreuves et l’onglet prioritaire affiché dans ton espace WISE.</p>
         <div class="onboard-label">Classe / Cycle</div>
         <div class="onboard-choice-grid cols-2">
           ${CYCLE_LEVELS.map(c => `
@@ -133,7 +150,7 @@ export function openOnboardingWizard(ctx, { force = false } = {}) {
             </button>
           `).join('')}
         </div>
-        <div class="onboard-label" style="margin-top:14px;">Objectif principal</div>
+        <div class="onboard-label" style="margin-top:14px;">Objectif principal (pilote ta vue prioritaire & ton bouton d’action)</div>
         <div class="onboard-choice-grid cols-2">
           ${STUDY_GOALS.map(g => `
             <button type="button" class="onboard-choice-card ${draft.objectif === g.id ? 'selected' : ''}" data-pick-goal="${escapeHtml(g.id)}">
@@ -146,7 +163,7 @@ export function openOnboardingWizard(ctx, { force = false } = {}) {
     } else if (draft.step === 4) {
       bodyHtml = `
         <h2 class="onboard-title">Calibrage cognitif initial</h2>
-        <p class="onboard-sub">Adapte la densité des explications, l’autonomie des indices et la rigueur scientifique à ton profil.</p>
+        <p class="onboard-sub">Règle la densité des explications du tuteur, le niveau d’indices et le palier affiché en barre haute.</p>
         <div class="onboard-choice-grid cols-2">
           ${AGE_BRACKETS.map(a => `
             <button type="button" class="onboard-choice-card ${draft.ageId === a.id ? 'selected' : ''}" data-pick-age-bracket="${escapeHtml(a.id)}">
@@ -158,9 +175,10 @@ export function openOnboardingWizard(ctx, { force = false } = {}) {
       `;
     } else {
       const chosenSys = COUNTRY_SYSTEMS[draft.systemIdx] || COUNTRY_SYSTEMS[0];
+      const chosenGoal = STUDY_GOALS.find(g => g.id === draft.objectif) || STUDY_GOALS[0];
       bodyHtml = `
-        <h2 class="onboard-title">Dernière étape avant de démarrer</h2>
-        <p class="onboard-sub">Vérifie ton prénom et l’apparence de ton espace, puis lance ta première session.</p>
+        <h2 class="onboard-title">Ton espace WISE est prêt</h2>
+        <p class="onboard-sub">Vérifie ton prénom, ton thème et ton point d’entrée.</p>
         <div class="form-row-2" style="margin-bottom:12px;">
           <label class="field">
             <span>Ton prénom</span>
@@ -175,17 +193,17 @@ export function openOnboardingWizard(ctx, { force = false } = {}) {
           </div>
         </div>
         <div class="onboard-summary-box">
-          <div><strong>Référentiel :</strong> ${escapeHtml(chosenSys.title)} (${escapeHtml(draft.niveau)})</div>
-          <div><strong>Objectif :</strong> ${escapeHtml(draft.objectif)}</div>
+          <div><strong>Référentiel actif :</strong> ${escapeHtml(chosenSys.title)} (${escapeHtml(draft.niveau)})</div>
+          <div><strong>Priorité configurée :</strong> ${escapeHtml(chosenGoal.title)} → accès direct « ${escapeHtml(chosenGoal.ctaLabel)} »</div>
         </div>
         <div class="onboard-choice-grid cols-2" style="margin-top:12px;">
           <button type="button" class="onboard-choice-card ${!draft.openUploadAfter ? 'selected' : ''}" data-pick-start="workspace">
-            <strong>Entrer dans l’espace d’étude</strong>
-            <span>Accéder au suivi, PDF, fiches et épreuves</span>
+            <strong>Ouvrir mon espace personnalisé</strong>
+            <span>Tableau de suivi configuré selon tes choix</span>
           </button>
           <button type="button" class="onboard-choice-card ${draft.openUploadAfter ? 'selected' : ''}" data-pick-start="upload">
-            <strong>Importer un cours juste après</strong>
-            <span>Ouvrir la fenêtre PDF / Audio / Photo OCR</span>
+            <strong>Importer mon premier cours</strong>
+            <span>Ouvrir directement l’import PDF / Audio / Photo OCR</span>
           </button>
         </div>
       `;
@@ -197,6 +215,7 @@ export function openOnboardingWizard(ctx, { force = false } = {}) {
           <div class="onboard-brand">${icon('brain', 16)} <span>Configuration WISE</span></div>
           <button type="button" id="onboard-skip-btn" class="btn-outline btn-xs">Passer</button>
         </div>
+        <div class="onboard-owl-hero">${renderWiseOwlSvg(owlState, 54)}</div>
         <div class="onboard-steps-strip">${dots}</div>
         <div class="onboard-body">${bodyHtml}</div>
         <div class="modal-actions" style="margin-top:16px; justify-content:space-between;">
@@ -291,11 +310,23 @@ export function openOnboardingWizard(ctx, { force = false } = {}) {
         return;
       }
       const chosenSys = COUNTRY_SYSTEMS[draft.systemIdx] || COUNTRY_SYSTEMS[0];
+      const chosenGoal = STUDY_GOALS.find(g => g.id === draft.objectif) || STUDY_GOALS[0];
+
       state.calibration.ageId = draft.ageId;
       state.calibration.currentTier = draft.tier;
       state.calibration.targetTier = Math.min(5, draft.tier + 1);
       saveLearnerCalibration(state.calibration);
       syncTopbarCalibrationBadge?.();
+
+      const nextPrefs = {
+        systeme: chosenSys.systeme,
+        protoId: chosenSys.protoId,
+        objectif: chosenGoal.id,
+        landingView: chosenGoal.landingView,
+        ctaLabel: chosenGoal.ctaLabel
+      };
+      state.userPrefs = nextPrefs;
+      localStorage.setItem('ap_user_prefs', JSON.stringify(nextPrefs));
 
       try {
         await api('/api/utilisateur/profil', {
@@ -305,7 +336,7 @@ export function openOnboardingWizard(ctx, { force = false } = {}) {
             pays: chosenSys.pays,
             systeme_educatif: chosenSys.systeme,
             niveau: draft.niveau,
-            objectif: draft.objectif,
+            objectif: chosenGoal.id,
             langue: draft.langue,
             onboarded: true
           })
@@ -313,8 +344,10 @@ export function openOnboardingWizard(ctx, { force = false } = {}) {
       } catch {}
 
       await applyUILanguage(draft.langue, true);
+      if (refreshCoreData) await refreshCoreData();
       closeWizard(true);
       sensory.playEarcon('success');
+      setWiseMascotState('bravo', 'Prêt', 3200);
       showToast('Profil configuré avec succès.');
       await renderApp();
       if (draft.openUploadAfter) openUploadModal?.();

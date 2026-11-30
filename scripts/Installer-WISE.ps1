@@ -36,9 +36,10 @@ $targets = @(
   (Join-Path $startMenuDir 'WISE.lnk')
 )
 
+$wiseIco = Join-Path $AppRoot 'frontend\wise-icon.ico'
 $edgeExe = 'C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe'
 $chromeExe = 'C:\Program Files\Google\Chrome\Application\chrome.exe'
-$iconFile = if (Test-Path $edgeExe) { "$edgeExe,0" } elseif (Test-Path $chromeExe) { "$chromeExe,0" } else { "$env:SystemRoot\System32\shell32.dll,21" }
+$iconFile = if (Test-Path $wiseIco) { "$wiseIco,0" } elseif (Test-Path $edgeExe) { "$edgeExe,0" } elseif (Test-Path $chromeExe) { "$chromeExe,0" } else { "$env:SystemRoot\System32\shell32.dll,21" }
 
 foreach ($lnkPath in $targets) {
   $shortcut = $wsh.CreateShortcut($lnkPath)

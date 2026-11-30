@@ -5,6 +5,7 @@ import { sensory } from './voice-engine.js';
 import { icon } from './icons.js';
 import { sanitizeLatexText } from './diagram-engine.js';
 import { buildProgressiveExerciseLadder, saveLearnerCalibration } from './cognitive-engine.js';
+import { setWiseMascotState } from './wise-mascot.js';
 
 const MATH_SYMBOLS_BAR = ['×10^', '²', '√', 'Δ', 'π', '°', '→', 'm/s', 'm/s²', 'Ω'];
 
@@ -201,6 +202,8 @@ async function renderExoStageModule(stageEl, d, ctx) {
           showToast(`Progression cognitive : Palier ${state.calibration.currentTier} débloqué.`);
         }
         sensory.playEarcon(r.valide ? 'success' : 'tap');
+        if (r.valide) setWiseMascotState('bravo', 'Bravo', 3500);
+        else setWiseMascotState('hint', 'Indice', 2800);
         refreshCoreData().catch(() => {});
       } catch (err) {
         state.exoFeedback[k] = { ok: false, text: err.message };
@@ -398,6 +401,7 @@ function renderMultiFormatQuizModule(box, d, ctx) {
     b.addEventListener('click', () => {
       if (!state.quizHints) state.quizHints = {};
       state.quizHints[b.dataset.qzHint] = Math.min(2, (state.quizHints[b.dataset.qzHint] || 0) + 1);
+      setWiseMascotState('hint', 'Indice', 3200);
       renderMultiFormatQuizModule(box, d, ctx);
     });
   });
@@ -411,6 +415,7 @@ function renderMultiFormatQuizModule(box, d, ctx) {
       body: JSON.stringify({ quiz_id: state.currentQuiz.id, reponses: state.quizAnswers, duree_s })
     });
     sensory.playEarcon('success');
+    if ((state.quizSubmitted?.score_pct || 0) >= 60) setWiseMascotState('bravo', 'Bravo', 3500);
     await refreshCoreData();
     renderMultiFormatQuizModule(box, d, ctx);
   });

@@ -40,7 +40,8 @@ import {
 import { renderExercisesAndQuizHubModule } from './exercises-studio.js';
 import { renderScientificDiagramSvg, sanitizeLatexText } from './diagram-engine.js';
 import { renderHumanCorrectionBoard, hydrateCorrectionBoard } from './correction-board.js';
-import { openOnboardingWizard } from './onboarding.js';
+import { openOnboardingWizard, loadUserOnboardingPrefs } from './onboarding.js';
+import { renderWiseOwlSvg, setWiseMascotState } from './wise-mascot.js';
 
 function loadCustomSchedule() {
   try {
@@ -90,6 +91,8 @@ const state = {
   exoFeedback: {},
   brainSnapshot: null,
   bibQuery: '',
+  confirmResetAll: false,
+  userPrefs: loadUserOnboardingPrefs(),
   planningExams: [],
   selectedGradedId: null,
   // Calibrage Âge & Palier Cognitif (1 -> 5)
@@ -193,7 +196,9 @@ function syncTopbarCalibrationBadge() {
 
 function hydrateStaticIcons() {
   const brandSlot = document.getElementById('brand-mark-slot');
-  if (brandSlot) brandSlot.innerHTML = icon('brandLayers', 15);
+  if (brandSlot) brandSlot.innerHTML = '<img src="/wise-icon-256.png" alt="WISE" style="width:100%; height:100%; object-fit:cover; display:block;" />';
+  const voiceSlot = document.getElementById('voice-mascot-slot');
+  if (voiceSlot) voiceSlot.innerHTML = renderWiseOwlSvg('listening', 34);
 
   document.querySelectorAll('[data-icon]').forEach(el => {
     const name = el.dataset.icon;
@@ -468,6 +473,7 @@ export async function aller_a({ notionId = null, page = null, extrait = '', forc
     jumpBox.classList.add('hidden');
   }
 
+  setWiseMascotState('guiding', 'Guidage', 2500);
   await pdfViewer.focusAndFramePassage({
     page: targetP,
     extrait: stripKeyboardEmojis(extrait),
@@ -592,6 +598,9 @@ function renderAccueil(root) {
   const shortDays = ['Dim', 'Lun', 'Mar', 'Mer', 'Jeu', 'Ven', 'Sam'];
   const tierObj = COGNITIVE_TIERS.find(t => t.level === state.calibration.currentTier) || COGNITIVE_TIERS[1];
   const prenom = a.utilisateur?.prenom || 'Charles';
+  const sysBadge = a.utilisateur?.systeme_educatif || state.userPrefs?.systeme || a.utilisateur?.pays || '';
+  const goalView = state.userPrefs?.landingView || 'etude';
+  const goalLabel = state.userPrefs?.ctaLabel || 'Étudier le PDF';
   const dateLabel = new Date().toLocaleDateString('fr-FR', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
 
   const filteredPlan = state.activeDossierId
@@ -609,13 +618,13 @@ function renderAccueil(root) {
         <div>
           <h1 class="hero-greeting">Bonjour, ${cleanText(prenom)}</h1>
           <div class="hero-date-sub" style="text-transform:capitalize;">
-            ${escapeHtml(dateLabel)} • ${escapeHtml(tierObj.shortLabel)}
+            ${escapeHtml(dateLabel)} • ${escapeHtml(tierObj.shortLabel)}${sysBadge ? ` • ${cleanText(sysBadge)}` : ''}
             ${br ? ` • Préparation : ${br.readiness_score}%` : ''}
           </div>
         </div>
         <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
           ${br?.open_errors_count ? `<button type="button" class="btn-outline btn-sm" id="home-goto-errors">${icon('alertTriangle', 13)} ${br.open_errors_count} erreur(s) à corriger</button>` : ''}
-          <button type="button" class="btn-primary btn-sm" id="home-goto-study">${icon('bookOpen', 13)} Étudier le PDF</button>
+          <button type="button" class="btn-primary btn-sm" id="home-goto-study" data-goal-view="${escapeHtml(goalView)}">${icon('bookOpen', 13)} ${cleanText(goalLabel)}</button>
         </div>
       </section>
 
@@ -726,7 +735,10 @@ function renderAccueil(root) {
     </div>
   `;
 
-  root.querySelector('#home-goto-study')?.addEventListener('click', () => { state.view = 'etude'; renderApp(); });
+  root.querySelector('#home-goto-study')?.addEventListener('click', e => {
+    state.view = e.currentTarget.dataset.goalView || 'etude';
+    renderApp();
+  });
   root.querySelector('#home-goto-fiches')?.addEventListener('click', () => { state.view = 'fiches'; renderApp(); });
   root.querySelector('#home-goto-exos')?.addEventListener('click', () => { state.view = 'exercices'; renderApp(); });
   root.querySelector('#home-goto-errors')?.addEventListener('click', () => { state.view = 'exercices'; state.exoMode = 'erreurs'; renderApp(); });
@@ -851,9 +863,10 @@ async function renderStudyWorkspace(root = document.getElementById('view-root'))
       <!-- VOLET DROIT : CONVERSATION ADAPTÉE À L'ÂGE ET AU PALIER COGNITIF -->
       <section class="pane-frame" id="tutor-chat-frame">
         <div class="pane-toolbar">
-          <div style="display:flex; align-items:center; gap:6px;">
-            ${icon('sparkles', 14)}
+          <div style="display:flex; align-items:center; gap:7px;">
+            <span id="tutor-mascot-slot" class="wise-mascot-chip" data-wise-mascot="idle" data-size="30">${renderWiseOwlSvg('idle', 30)}</span>
             <span style="font-weight:600; font-size:13px;">${cleanText(t('tutor_label'))} (${state.calibration.currentTier}/5)</span>
+            <span id="tutor-mascot-label" class="wise-mascot-state-label" data-state="idle">Repos</span>
           </div>
           <div style="display:flex; align-items:center; gap:10px;">
             <label class="apple-switch-label" title="Web">
@@ -1014,6 +1027,7 @@ async function renderStudyCenterTab() {
         const lbl = document.getElementById('pdf-hud-page-label');
         if (lbl) lbl.textContent = `Page ${cur} / ${tot}`;
         updatePdfScanBannerNotice();
+        setWiseMascotState('reading', 'Lecture PDF', 2400);
       }
     });
     await state.pdfMountPromise;
@@ -1047,6 +1061,7 @@ async function askNeuroCognitiveTutor(texte, modeVocal = false) {
   const d = state.activeCoursData;
   if (!d) return null;
 
+  setWiseMascotState('thinking', 'Réflexion');
   if (!state.token) {
     state.token = await ensureLocalBearerToken();
   }
@@ -1174,10 +1189,14 @@ async function askNeuroCognitiveTutor(texte, modeVocal = false) {
   }
 
   document.getElementById('typing-ind')?.remove();
-  if (!finalPayload?.message_tuteur) return null;
+  if (!finalPayload?.message_tuteur) {
+    setWiseMascotState('idle', 'Repos');
+    return null;
+  }
 
   d.messages.push(finalPayload.message_eleve, finalPayload.message_tuteur);
   const tutorMsg = finalPayload.message_tuteur;
+  setWiseMascotState('speaking', 'Explication', 3200);
 
   if (box) {
     box.insertAdjacentHTML('beforeend', renderBubble(tutorMsg));
@@ -1369,9 +1388,11 @@ function bindStudyEvents(root) {
         speakingMsgId = msgId;
         speakBtn.classList.add('playing');
         speakBtn.innerHTML = `${icon('pause', 12)} <span>Stop</span>`;
+        setWiseMascotState('speaking', 'Explication');
         sensory.speakStandalone(msgObj.texte_reponse, {
           onFinished: () => {
             if (speakingMsgId === msgId) speakingMsgId = null;
+            setWiseMascotState('idle', 'Repos');
             if (speakBtn.isConnected) {
               speakBtn.classList.remove('playing');
               speakBtn.innerHTML = `${icon('volume2', 12)} <span>Écouter</span>`;
@@ -1443,9 +1464,11 @@ async function openContinuousVoiceCall() {
 
   await sensory.startContinuousSession({
     canvasEl: canvas,
-    onStatusChange: (_st, title, sub) => {
+    onStatusChange: (st, title, sub) => {
       if (titleEl && title) titleEl.textContent = stripKeyboardEmojis(title);
       if (subEl && sub) subEl.textContent = stripKeyboardEmojis(sub);
+      const owlMode = st === 'listening' ? 'listening' : st === 'thinking' ? 'thinking' : st === 'speaking' ? 'speaking' : 'idle';
+      setWiseMascotState(owlMode);
     },
     onUtterance: async spokenText => {
       if (state.view !== 'etude') {
@@ -1732,7 +1755,8 @@ function renderCompositionStudio(root) {
   }
 
   const protos = state.apcPrototypes || [];
-  const selectedProto = protos[0] || null;
+  const prefProtoId = state.userPrefs?.protoId || '';
+  const selectedProto = protos.find(p => p.id === prefProtoId) || protos[0] || null;
   const previewEp = state.generatedPreviewExam;
   const activeCourse = state.bibliotheque.cours.find(c => c.id === state.activeCoursId) || state.bibliotheque.cours[0] || null;
   const notionsList = state.examNotionsList || [];
@@ -1799,9 +1823,9 @@ function renderCompositionStudio(root) {
             </div>
             <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
               <select id="sel-apc-proto" class="field" style="flex:2; min-width:240px; padding:7px 10px; border-radius:8px; background:var(--bg-input); border:1px solid var(--border-strong); font-size:12px;">
-                ${protos.map(p => `<option value="${escapeHtml(p.id)}">${cleanText(p.code_officiel)} — ${cleanText(p.titre)}</option>`).join('')}
+                ${protos.map(p => `<option value="${escapeHtml(p.id)}" ${p.id === selectedProto?.id ? 'selected' : ''}>${cleanText(p.code_officiel)} — ${cleanText(p.titre)}</option>`).join('')}
               </select>
-              <input type="text" id="inp-apc-niveau" placeholder="Classe / Filière (ex: Tle D, L2)" value="${cleanText(state.sante?.niveau || '')}" style="flex:1; min-width:130px; padding:7px 10px; border-radius:8px; background:var(--bg-input); border:1px solid var(--border-strong); font-size:12px;" />
+              <input type="text" id="inp-apc-niveau" placeholder="Classe / Filière (ex: Tle D, L2)" value="${cleanText(state.accueil?.utilisateur?.niveau || state.sante?.niveau || '')}" style="flex:1; min-width:130px; padding:7px 10px; border-radius:8px; background:var(--bg-input); border:1px solid var(--border-strong); font-size:12px;" />
               <select id="sel-apc-ciblage" style="flex:1; min-width:165px; padding:7px 10px; border-radius:8px; background:var(--bg-input); border:1px solid var(--border-strong); font-size:12px;">
                 <option value="faibles">Cibler mes notions fragiles (Cerveau)</option>
                 <option value="tout">Tout le cours (hors sommaire)</option>
@@ -2522,8 +2546,20 @@ function renderBibliotheque(root) {
         <section class="card">
           <div class="section-label">
             <span>${icon('library', 13)} Documents indexés (${shownCours.length})</span>
-            <input type="search" id="bib-filter-inp" value="${escapeHtml(state.bibQuery || '')}" placeholder="Filtrer…" style="padding:4px 9px; border-radius:7px; border:1px solid var(--border-strong); background:var(--bg-input); font-size:12px;" />
+            <div style="display:flex; gap:6px; align-items:center; flex-wrap:wrap;">
+              <input type="search" id="bib-filter-inp" value="${escapeHtml(state.bibQuery || '')}" placeholder="Filtrer…" style="padding:4px 9px; border-radius:7px; border:1px solid var(--border-strong); background:var(--bg-input); font-size:12px;" />
+              ${cours.length ? `<button type="button" id="btn-reset-all-courses" class="btn-outline btn-xs" style="color:var(--red,#dc2626); border-color:var(--red-border,#dc2626);" title="Supprimer tous les cours pour repartir à zéro">${icon('x', 11)} Tout réinitialiser</button>` : ''}
+            </div>
           </div>
+          ${state.confirmResetAll && cours.length ? `
+            <div class="danger-confirm-bar">
+              <span><strong>Confirmer ?</strong> Supprimer définitivement les ${cours.length} cours, fiches et quiz associés pour repartir sur de nouveaux documents.</span>
+              <div style="display:flex; gap:6px;">
+                <button type="button" id="btn-cancel-reset-all" class="btn-outline btn-xs">Annuler</button>
+                <button type="button" id="btn-confirm-reset-all" class="btn-primary btn-xs" style="background:var(--red,#dc2626); border-color:var(--red,#dc2626);">Confirmer la suppression des ${cours.length} cours</button>
+              </div>
+            </div>
+          ` : ''}
           ${shownCours.length === 0
             ? `<div style="font-size:13px; color:var(--text-muted); padding:10px 0;">Aucun document correspondant.</div>`
             : shownCours.map(c => {
@@ -2580,6 +2616,20 @@ function renderBibliotheque(root) {
     state.view = 'fiches';
     renderApp();
   }));
+  root.querySelector('#btn-reset-all-courses')?.addEventListener('click', () => {
+    state.confirmResetAll = true;
+    renderBibliotheque(root);
+  });
+  root.querySelector('#btn-cancel-reset-all')?.addEventListener('click', () => {
+    state.confirmResetAll = false;
+    renderBibliotheque(root);
+  });
+  root.querySelector('#btn-confirm-reset-all')?.addEventListener('click', async e => {
+    const btn = e.currentTarget;
+    btn.disabled = true;
+    await executeResetAllCourses();
+  });
+
   root.querySelectorAll('[data-bib-del]').forEach(b => b.addEventListener('click', async () => {
     const id = Number(b.dataset.bibDel);
     await api(`/api/cours/${id}`, { method: 'DELETE' });
@@ -2704,6 +2754,7 @@ async function renderCognitiveAndSettings(root) {
               <div style="display:flex; gap:8px; flex-wrap:wrap;">
                 <button type="submit" class="btn-outline btn-sm">${icon('key', 13)} Enregistrer et vérifier</button>
                 <button type="button" id="btn-reopen-onboarding" class="btn-outline btn-sm">${icon('sliders', 13)} Relancer l’assistant d’accueil (5 étapes)</button>
+                <button type="button" id="btn-prof-reset-courses" class="btn-outline btn-sm" style="color:var(--red,#dc2626);">${icon('x', 13)} Réinitialiser mes cours</button>
               </div>
               <div id="key-test-feedback" style="font-size:12px;"></div>
             </form>
@@ -2748,6 +2799,11 @@ async function renderCognitiveAndSettings(root) {
 
   root.querySelector('#btn-reopen-onboarding')?.addEventListener('click', () => {
     openOnboardingWizard(getOnboardingCtx(), { force: true });
+  });
+  root.querySelector('#btn-prof-reset-courses')?.addEventListener('click', () => {
+    state.confirmResetAll = true;
+    state.view = 'bibliotheque';
+    renderApp();
   });
 
   root.querySelector('#form-key-update')?.addEventListener('submit', async e => {
@@ -3017,6 +3073,22 @@ document.addEventListener('pointerdown', e => {
   setTimeout(() => { if (wave.isConnected) wave.remove(); }, 500);
 });
 
+async function executeResetAllCourses() {
+  await api('/api/espace/reinitialiser-cours', { method: 'POST' });
+  state.activeCoursId = null;
+  state.activeCoursData = null;
+  state.activeDossierId = null;
+  state.activeNotionId = null;
+  state.visualSheetsCache = {};
+  state.deepDossiersCache = {};
+  state.exerciseLaddersCache = {};
+  state.confirmResetAll = false;
+  await refreshCoreData();
+  setWiseMascotState('idle', 'Repos');
+  showToast('Tous les cours ont été supprimés. Tu peux importer de nouveaux documents.');
+  await renderApp();
+}
+
 function getOnboardingCtx() {
   return {
     state,
@@ -3028,6 +3100,7 @@ function getOnboardingCtx() {
     syncTopbarCalibrationBadge,
     showToast,
     openUploadModal,
+    refreshCoreData,
     renderApp
   };
 }

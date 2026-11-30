@@ -172,11 +172,13 @@ button:disabled {
   width: 28px;
   height: 28px;
   border-radius: var(--radius-sm);
-  background: linear-gradient(135deg, #4481b5, #3a8b68);
+  background: #0b1836;
   color: #fbfaf7;
   display: grid;
   place-items: center;
-  box-shadow: 0 3px 10px rgba(68, 129, 181, 0.28), var(--glass-specular);
+  overflow: hidden;
+  padding: 0;
+  box-shadow: 0 3px 10px rgba(29, 116, 216, 0.28), var(--glass-specular);
   transition: transform 220ms var(--ease-fluid);
 }
 .brand:hover .brand-mark {
@@ -1523,11 +1525,19 @@ button:disabled {
   color: #f6f4ef;
 }
 .voice-orb-holder {
+  position: relative;
   width: 52px;
   height: 52px;
   flex-shrink: 0;
   display: grid;
   place-items: center;
+}
+.voice-owl-overlay {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  pointer-events: none;
 }
 .voice-hud-text { flex: 1; min-width: 0; }
 .voice-hud-top { display: flex; align-items: center; gap: 8px; }
@@ -2612,6 +2622,79 @@ button:disabled {
   color: #f3c485;
   font-size: 10.5px;
   font-weight: 600;
+}
+
+.onboarding-fullscreen {
+  background: var(--bg-app);
+  z-index: 2500;
+  padding: 24px 16px;
+}
+.onboard-owl-hero {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  margin-bottom: 10px;
+}
+.wise-mascot-chip {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  flex-shrink: 0;
+}
+.wise-mascot-state-label {
+  font-size: 10.5px;
+  font-weight: 600;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  border: 1px solid var(--accent-border);
+}
+.wise-mascot-state-label[data-state="bravo"] {
+  background: var(--green-soft);
+  color: var(--green);
+  border-color: var(--green-border);
+}
+.wise-mascot-state-label[data-state="hint"] {
+  background: var(--amber-soft);
+  color: var(--amber);
+  border-color: var(--amber-border);
+}
+.wise-owl-svg {
+  display: block;
+}
+.wise-owl-idle { animation: wiseOwlFloat 3.6s ease-in-out infinite; }
+.wise-owl-thinking { animation: wiseOwlFloat 1.9s ease-in-out infinite; }
+.wise-owl-speaking .wise-owl-eq { animation: wiseWavePulse 0.85s ease-in-out infinite; transform-origin: center; }
+.wise-owl-listening .wise-owl-listen-ring { animation: wiseRipple 1.6s ease-in-out infinite; transform-origin: center; }
+.wise-owl-bravo { animation: wiseOwlFloat 1.2s ease-in-out infinite; }
+@keyframes wiseOwlFloat {
+  0%, 100% { transform: translateY(0px); }
+  50% { transform: translateY(-2px); }
+}
+@keyframes wiseWavePulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.42; }
+}
+@keyframes wiseRipple {
+  0%, 100% { opacity: 0.65; }
+  50% { opacity: 0.2; }
+}
+.danger-confirm-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-top: 12px;
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  background: var(--red-soft);
+  border: 1px solid var(--red-border, #dc2626);
+  font-size: 12.5px;
 }
 
 .onboarding-card {

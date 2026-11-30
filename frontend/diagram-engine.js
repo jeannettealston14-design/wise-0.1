@@ -289,17 +289,21 @@ function renderGraphCurveSvg(cfg = {}, uid = 'g1') {
   }).join('');
 
   let highlightSvg = '';
+  let annX = 370;
   if (cfg.highlight_point && (cfg.highlight_point.x_norm !== undefined || cfg.highlight_point.y_norm !== undefined)) {
     const xn = Math.max(0.05, Math.min(0.95, Number(cfg.highlight_point.x_norm) || 0.5));
     const yn = Math.max(0.05, Math.min(0.95, Number(cfg.highlight_point.y_norm) || 0.5));
     const hx = x0 + 10 + xn * (w - 30);
     const hy = y0 - yn * (h - 16);
     const hLbl = escapeSvgText(String(cfg.highlight_point.label || 'Point critique').slice(0, 26));
+    const lblAnchor = hx > 430 ? 'end' : 'start';
+    const lblX = hx > 430 ? hx - 8 : hx + 8;
+    if (hx > 300 && hy < 95) annX = 104;
     highlightSvg = `
       <line x1="${hx.toFixed(1)}" y1="${y0}" x2="${hx.toFixed(1)}" y2="${hy.toFixed(1)}" stroke="#dc2626" stroke-width="1.3" stroke-dasharray="4 3" />
       <line x1="${x0}" y1="${hy.toFixed(1)}" x2="${hx.toFixed(1)}" y2="${hy.toFixed(1)}" stroke="#dc2626" stroke-width="1.3" stroke-dasharray="4 3" />
       <circle cx="${hx.toFixed(1)}" cy="${hy.toFixed(1)}" r="5" fill="#dc2626" stroke="var(--bg-card)" stroke-width="1.5" />
-      <text x="${(hx + 8).toFixed(1)}" y="${Math.max(24, hy - 8).toFixed(1)}" fill="#dc2626" font-size="11.5" font-weight="700">${hLbl}</text>
+      <text x="${lblX.toFixed(1)}" y="${Math.max(24, hy - 10).toFixed(1)}" text-anchor="${lblAnchor}" fill="#dc2626" font-size="11.5" font-weight="700">${hLbl}</text>
     `;
   }
 
@@ -315,7 +319,7 @@ function renderGraphCurveSvg(cfg = {}, uid = 'g1') {
       <text x="${x0}" y="${y0 - h - 24}" text-anchor="middle" fill="var(--text-main)" font-size="12" font-weight="700">${yLabel}</text>
       <path d="${pathD}" fill="none" stroke="#2563eb" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" />
       ${highlightSvg}
-      ${annotation ? `<rect x="370" y="34" width="215" height="28" rx="6" fill="var(--green-soft)" stroke="#059669" /><text x="477" y="52" text-anchor="middle" fill="#059669" font-size="11.5" font-weight="600">${annotation}</text>` : ''}
+      ${annotation ? `<rect x="${annX}" y="18" width="215" height="26" rx="6" fill="var(--green-soft)" stroke="#059669" /><text x="${annX + 107}" y="35" text-anchor="middle" fill="#059669" font-size="11.5" font-weight="600">${annotation}</text>` : ''}
     </svg>
   `;
 }
