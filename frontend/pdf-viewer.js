@@ -430,7 +430,7 @@ export class VisualDocumentViewer {
         }
       }
 
-      if (bestScore > 0) {
+      if (bestScore >= Math.min(2, queryWords.length)) {
         const candidateSlice = spans.slice(bestStart, Math.min(spans.length, bestStart + windowSize));
         // Restreint verticalement aux lignes proches pour un cadre net et élégant
         const baseTop = parseFloat(candidateSlice[0].style.top) || 0;
@@ -444,14 +444,17 @@ export class VisualDocumentViewer {
     let boxLeft = sheetW * 0.07;
     let boxW = sheetW * 0.86;
     let boxH = Math.min(130, sheetH * 0.18);
+    let hasPreciseTarget = false;
 
     if (boxPct && typeof boxPct.y === 'number' && typeof boxPct.h === 'number') {
       // Ciblage direct d'un schéma / figure / graphique détecté visuellement sur la page PDF
+      hasPreciseTarget = true;
       boxLeft = Math.max(8, (Math.max(0, Math.min(85, boxPct.x ?? 8)) / 100) * sheetW);
       boxTop = Math.max(10, (Math.max(0, Math.min(88, boxPct.y)) / 100) * sheetH);
       boxW = Math.min(sheetW - boxLeft - 8, (Math.max(18, Math.min(92, boxPct.w ?? 82)) / 100) * sheetW);
       boxH = Math.min(sheetH - boxTop - 10, (Math.max(10, Math.min(65, boxPct.h)) / 100) * sheetH);
     } else if (matchedSpans.length) {
+      hasPreciseTarget = true;
       let minX = Infinity;
       let minY = Infinity;
       let maxX = -Infinity;
@@ -486,9 +489,14 @@ export class VisualDocumentViewer {
     const desiredScroll = Math.max(0, absTop - this.container.clientHeight * 0.26);
     const dist = (!onlyIfOutOfView || !alreadyVisible) ? Math.abs(viewTop - desiredScroll) : 0;
     if (!onlyIfOutOfView || !alreadyVisible) {
-      this.container.scrollTo({ top: desiredScroll, behavior: 'smooth' });
+      const targetScroll = hasPreciseTarget ? desiredScroll : Math.max(0, sheetEl.offsetTop - 8);
+      this.container.scrollTo({ top: targetScroll, behavior: 'smooth' });
       this.currentPage = targetPage;
       if (this.onPageChange) this.onPageChange(targetPage, this.totalPages);
+    }
+
+    if (!hasPreciseTarget) {
+      return sheetEl;
     }
 
     const callout = document.createElement('div');
@@ -497,8 +505,8 @@ export class VisualDocumentViewer {
     callout.style.top = `${Math.round(boxTop)}px`;
     callout.style.width = `${Math.round(boxW)}px`;
     callout.style.height = `${Math.round(boxH)}px`;
-    const lbl = badgeText || `Passage ciblé • Page ${targetPage}`;
-    callout.innerHTML = `<span class="pdf-focus-badge">${icon('crosshair', 12)} ${escapeHtml(lbl)}</span>`;
+    const lbl = badgeText || `Extrait source • Page ${targetPage}`;
+    callout.innerHTML = `<span class="pdf-focus-badge">${icon('bookOpen', 12)} ${escapeHtml(lbl)}</span>`;
 
     if (calloutLayer) {
       calloutLayer.appendChild(callout);

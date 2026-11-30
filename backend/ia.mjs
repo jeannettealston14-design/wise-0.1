@@ -60,7 +60,13 @@ function wrapPcm16AsWavBase64(pcmBase64, sampleRate = 24000, channels = 1) {
 }
 
 export function cleanTextForNaturalSpeech(rawText) {
-  return String(rawText || '')
+  let base = String(rawText || '');
+  const boardIdx = base.search(/\[TABLEAU_ECRAN\]/i);
+  if (boardIdx >= 0) {
+    const spokenLead = base.slice(0, boardIdx).trim();
+    base = spokenLead.length >= 12 ? spokenLead : base.replace(/\[TABLEAU_ECRAN\]/gi, ' ');
+  }
+  return base
     .replace(/```wise-diagram[\s\S]*?```/gi, ' ')
     .replace(/```[\s\S]*?```/g, ' ')
     .replace(/\[(?:PAGE_PDF|Page)\s*\d+\]/gi, ' ')
@@ -153,8 +159,8 @@ export async function synthesizeSpeechGemini({ text, voice = 'Sulafat', language
             break;
           }
           lastErr = new Error(`TTS HTTP ${res.status} (${model}): ${errTxt.slice(0, 180)}`);
-          if (retry === 0 && (res.status >= 500)) {
-            await new Promise(r => setTimeout(r, 400));
+          if (retry === 0 && (res.status >= 500 || res.status === 429)) {
+            await new Promise(r => setTimeout(r, 450));
             continue;
           }
           break;
@@ -1117,36 +1123,36 @@ export function verifyCitationsInCourse(citations, cours, notions, opts = {}) {
     for (const p of cours.pages) {
       const normPage = normForMatch(p.text);
       const exactHit = fullNeedle.length >= 6 && normPage.includes(fullNeedle);
-      const prefixHit = !exactHit && prefixNeedle.length >= 14 && normPage.includes(prefixNeedle);
-      const tokenRatio = (!exactHit && !prefixHit && keyTokens.length >= 2)
+      const prefixHit = !exactHit && prefixNeedle.length >= 16 && normPage.includes(prefixNeedle);
+      const tokenRatio = (!exactHit && !prefixHit && keyTokens.length >= 3)
         ? keyTokens.filter(t => normPage.includes(t)).length / keyTokens.length
         : 0;
-      const tokenHit = tokenRatio >= 0.75;
+      const tokenHit = tokenRatio >= 0.80;
 
       if (!exactHit && !prefixHit && !tokenHit) continue;
 
-      let score = exactHit ? 24 : prefixHit ? 14 : Math.round(tokenRatio * 10);
+      let score = exactHit ? 120 : prefixHit ? 65 : Math.round(tokenRatio * 24);
       const role = classifyPageRole(p.text, p.page);
-      if (role === 'lesson') score += 35;
-      else if (role === 'exercises') score += allowExercises ? 12 : -25;
-      else if (role === 'toc') score += allowToc ? 5 : -65;
+      if (role === 'lesson') score += 18;
+      else if (role === 'exercises') score += allowExercises ? 8 : -15;
+      else if (role === 'toc') score += allowToc ? 4 : -90;
 
-      if (preferredPages.has(Number(p.page))) score += 20;
-      if (cit.page && Number(cit.page) === Number(p.page)) score += 18;
-      else if (cit.page && Math.abs(Number(cit.page) - Number(p.page)) <= 2) score += 8;
+      if (preferredPages.has(Number(p.page))) score += 8;
+      if (cit.page && Number(cit.page) === Number(p.page)) score += 6;
+      else if (cit.page && Math.abs(Number(cit.page) - Number(p.page)) <= 2) score += 2;
 
       if (!bestCandidate || score > bestCandidate.score) {
         bestCandidate = { page: p.page, score };
       }
     }
 
-    if (bestCandidate !== null) {
+    if (bestCandidate !== null && bestCandidate.score >= 25) {
       const matchedPage = bestCandidate.page;
       const notionMatch = notions.find(n => matchedPage >= n.page_debut && matchedPage <= n.page_fin);
       verified.push({
         extrait: rawExtrait.slice(0, 140),
         page: matchedPage,
-        notion_id: cit.notion_id || notionMatch?.id || notions[0]?.id || null
+        notion_id: notionMatch?.id || cit.notion_id || notions[0]?.id || null
       });
     }
   }

@@ -24,7 +24,7 @@ function isTocTextStrict(text) {
 function safeParseDiagramSpec(rawType, rawTitle, rawLegend, rawConfigJson) {
   const allowed = new Set([
     'vectors_forces', 'circuit', 'graph_curve', 'geometry', 'process_flow', 'concept_map',
-    'comparison_matrix', 'timeline_cycle', 'formula_triangle'
+    'comparison_matrix', 'timeline_cycle', 'formula_triangle', 'motion_trajectory', 'scene_canvas'
   ]);
   const type = allowed.has(String(rawType || '').trim()) ? String(rawType).trim() : null;
   if (!type) return null;
@@ -889,8 +889,10 @@ RÈGLES D'EXCELLENCE ABSOLUE :
    - Dans \`equation_latex\`, \`calcul_intermediaire_latex\`, \`resultat_encadre_latex\` et \`symbole_latex\` : écris UNIQUEMENT du LaTeX mathématique pur SANS entourer par \`$\` ou \`$$\`, et avec UN SEUL antislash par commande (ex: \`\\frac{v^2}{R}\`, \`\\vec{F}\`, \`\\Delta E_c = \\frac{1}{2} m v^2\`).
    - Dans les champs texte (\`explication_methode\`, \`methode_alternative\`, \`piege_a_eviter\`, \`conclusion_redigee\`), entoure toute expression mathématique de \`$...$\` propres.
 3. EXPLICATIONS LATÉRALES PÉDAGOGIQUES : à côté de chaque étape, explique POURQUOI on choisit cette méthode, donne une \`methode_alternative\` quand c'est pertinent (ex: bilan énergétique vs lois de Newton), et signale le \`piege_a_eviter\`.
-4. SCHÉMAS SCIENTIFIQUES : pour chaque exercice pertinent, fournis \`schema_type\` parmi [vectors_forces, circuit, graph_curve, geometry, process_flow, concept_map] et \`schema_config_json\` en JSON compact valide :
+4. SCHÉMAS SCIENTIFIQUES : pour chaque exercice pertinent, fournis \`schema_type\` parmi [vectors_forces, motion_trajectory, circuit, graph_curve, geometry, process_flow, concept_map, formula_triangle, scene_canvas] et \`schema_config_json\` en JSON compact valide :
    - vectors_forces: {"angle_deg":30,"system_label":"S","vectors":[{"label":"P","angle_deg":-90,"color":"#dc2626","length":75},{"label":"R_N","angle_deg":60,"color":"#2563eb","length":70}]}
+   - motion_trajectory: {"trajectory":"parabola","angle_deg":40,"body_label":"M(t)","v0_label":"v₀","g_label":"g","x_eq":"x(t) = (v₀ cos α)·t","y_eq":"y(t) = -½gt² + (v₀ sin α)·t"}
+   - scene_canvas (toutes disciplines : biologie, chimie, info, économie...): {"shapes":[{"kind":"ellipse","cx":200,"cy":145,"rx":90,"ry":55,"label":"Cellule / Système"},{"kind":"arrow","x1":295,"y1":145,"x2":415,"y2":145,"label":"Flux"}]}
    - circuit: {"components":["generator:E=12V","resistor:R=100 Ω","inductor:L=0.2 H","capacitor:C"],"current_label":"I(t)"}
    - graph_curve: {"x_label":"t (s)","y_label":"u_C (V)","fn":"exponential_decay","title_curve":"Charge / Décharge","annotation":"tau = RC"}
    - geometry: {"points":[{"x":120,"y":240,"label":"A"},{"x":500,"y":240,"label":"B"},{"x":260,"y":80,"label":"C"}],"circle":{"cx":300,"cy":170,"r":75,"label":"(C)"}}

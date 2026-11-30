@@ -566,6 +566,220 @@ function renderFormulaTriangleSvg(cfg = {}) {
   `;
 }
 
+function renderMotionTrajectorySvg(cfg = {}, uid = 'mt1') {
+  const mode = String(cfg.trajectory || 'parabola').toLowerCase();
+  const bodyLbl = escapeSvgText(String(cfg.body_label || 'M(t)').slice(0, 12));
+  const v0Lbl = escapeSvgText(String(cfg.v0_label || 'v₀').slice(0, 12));
+  const vLbl = escapeSvgText(String(cfg.v_label || 'v(t)').slice(0, 12));
+  const aLbl = escapeSvgText(String(cfg.a_label || cfg.g_label || 'g').slice(0, 12));
+  const xLbl = escapeSvgText(String(cfg.x_label || 'x (m)').slice(0, 16));
+  const yLbl = escapeSvgText(String(cfg.y_label || 'y (m)').slice(0, 16));
+  const xEq = escapeSvgText(String(cfg.x_eq || (mode === 'circular' ? 'x(t) = R·cos(ωt)' : 'x(t) = (v₀ cos α)·t')).slice(0, 34));
+  const yEq = escapeSvgText(String(cfg.y_eq || (mode === 'circular' ? 'y(t) = R·sin(ωt)' : 'y(t) = -½gt² + (v₀ sin α)·t')).slice(0, 34));
+  const angleDeg = Math.max(10, Math.min(75, Number(cfg.angle_deg) || 40));
+
+  const ox = 76;
+  const oy = 248;
+  const maxW = 470;
+  const maxH = 188;
+
+  let pts = [];
+  if (Array.isArray(cfg.points) && cfg.points.length >= 3) {
+    const xs = cfg.points.map(p => Number(p.x) || 0);
+    const ys = cfg.points.map(p => Number(p.y) || 0);
+    const minX = Math.min(0, ...xs);
+    const maxX = Math.max(...xs) === minX ? minX + 1 : Math.max(...xs);
+    const minY = Math.min(0, ...ys);
+    const maxY = Math.max(...ys) === minY ? minY + 1 : Math.max(...ys);
+    pts = cfg.points.map(p => ({
+      x: ox + ((Number(p.x) - minX) / (maxX - minX)) * (maxW - 30),
+      y: oy - ((Number(p.y) - minY) / (maxY - minY)) * (maxH - 28)
+    }));
+  } else if (mode === 'circular') {
+    const cx = ox + 210;
+    const cy = oy - 96;
+    const rad = 76;
+    for (let i = 0; i <= 36; i += 1) {
+      const theta = (i / 36) * Math.PI * 2;
+      pts.push({ x: cx + rad * Math.cos(theta), y: cy - rad * Math.sin(theta) });
+    }
+  } else if (mode === 'rectilinear') {
+    const slopeRad = (Math.min(35, Math.max(0, Number(cfg.slope_deg) || 18)) * Math.PI) / 180;
+    for (let i = 0; i <= 24; i += 1) {
+      const s = i / 24;
+      const dx = 400 * s;
+      pts.push({ x: ox + dx, y: oy - Math.tan(slopeRad) * dx * 0.55 });
+    }
+  } else {
+    for (let i = 0; i <= 32; i += 1) {
+      const u = i / 32;
+      const px = ox + u * 410;
+      const py = oy - 165 * (4 * u * (1 - u));
+      pts.push({ x: px, y: py });
+    }
+  }
+
+  const pathD = pts.map((p, idx) => `${idx === 0 ? 'M' : 'L'}${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(' ');
+  const sampleIdx = mode === 'circular' ? 6 : Math.floor(pts.length * 0.34);
+  const pSample = pts[Math.max(1, Math.min(pts.length - 2, sampleIdx))];
+  const pNext = pts[Math.min(pts.length - 1, sampleIdx + 2)];
+  const dxTan = pNext.x - pSample.x;
+  const dyTan = pNext.y - pSample.y;
+  const normTan = Math.hypot(dxTan, dyTan) || 1;
+  const vx2 = pSample.x + (dxTan / normTan) * 66;
+  const vy2 = pSample.y + (dyTan / normTan) * 66;
+
+  const pApex = pts.reduce((best, p) => (p.y < best.y ? p : best), pts[0]);
+  const v0Rad = (angleDeg * Math.PI) / 180;
+  const v0EndX = ox + 78 * Math.cos(v0Rad);
+  const v0EndY = oy - 78 * Math.sin(v0Rad);
+
+  const launchOverlay = mode === 'parabola'
+    ? `
+      <line x1="${ox}" y1="${oy}" x2="${v0EndX.toFixed(1)}" y2="${v0EndY.toFixed(1)}" stroke="#2563eb" stroke-width="2.6" marker-end="url(#mt-v0-${uid})" />
+      <text x="${(v0EndX + 8).toFixed(1)}" y="${(v0EndY - 2).toFixed(1)}" fill="#2563eb" font-size="12.5" font-weight="700">${v0Lbl}</text>
+      <path d="M ${ox + 34} ${oy} A 34 34 0 0 0 ${(ox + 34 * Math.cos(v0Rad)).toFixed(1)} ${(oy - 34 * Math.sin(v0Rad)).toFixed(1)}" fill="none" stroke="#d97706" stroke-width="1.8" />
+      <text x="${ox + 44}" y="${oy - 10}" fill="#d97706" font-size="11.5" font-weight="700">α=${angleDeg}°</text>
+      <line x1="${pApex.x.toFixed(1)}" y1="${pApex.y.toFixed(1)}" x2="${pApex.x.toFixed(1)}" y2="${oy}" stroke="var(--border-strong)" stroke-dasharray="3 3" />
+      <line x1="${ox}" y1="${pApex.y.toFixed(1)}" x2="${pApex.x.toFixed(1)}" y2="${pApex.y.toFixed(1)}" stroke="var(--border-strong)" stroke-dasharray="3 3" />
+      <text x="${ox - 6}" y="${pApex.y.toFixed(1)}" text-anchor="end" fill="var(--text-muted)" font-size="10.5">y max</text>
+      <text x="${pts[pts.length - 1].x.toFixed(1)}" y="${oy + 15}" text-anchor="middle" fill="var(--text-muted)" font-size="10.5">x max</text>
+    `
+    : '';
+
+  return `
+    <svg viewBox="0 0 640 285" width="100%" height="265" role="img" aria-label="Trajectoire cinématique et équations paramétriques" style="display:block; max-width:100%;">
+      <defs>
+        <marker id="mt-ax-${uid}" markerWidth="7" markerHeight="7" refX="6" refY="3.5" orient="auto"><path d="M0,1 L7,3.5 L0,6 Z" fill="var(--text-main)" /></marker>
+        <marker id="mt-v0-${uid}" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0,1 L8,4 L0,7 Z" fill="#2563eb" /></marker>
+        <marker id="mt-vt-${uid}" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0,1 L8,4 L0,7 Z" fill="#059669" /></marker>
+        <marker id="mt-g-${uid}" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0,1 L8,4 L0,7 Z" fill="#dc2626" /></marker>
+      </defs>
+
+      <!-- Repère orthonormé -->
+      <line x1="48" y1="${oy}" x2="592" y2="${oy}" stroke="var(--text-main)" stroke-width="2" marker-end="url(#mt-ax-${uid})" />
+      <line x1="${ox}" y1="264" x2="${ox}" y2="30" stroke="var(--text-main)" stroke-width="2" marker-end="url(#mt-ax-${uid})" />
+      <text x="582" y="${oy + 18}" text-anchor="end" fill="var(--text-main)" font-size="12" font-weight="600">${xLbl}</text>
+      <text x="${ox - 10}" y="28" text-anchor="end" fill="var(--text-main)" font-size="12" font-weight="600">${yLbl}</text>
+      <text x="${ox - 12}" y="${oy + 14}" fill="var(--text-muted)" font-size="11.5">O</text>
+
+      <!-- Courbe de trajectoire -->
+      <path d="${pathD}" fill="none" stroke="#2563eb" stroke-width="2.4" stroke-dasharray="6 4" />
+      ${launchOverlay}
+
+      <!-- Solide mobile M(t) + vecteurs v(t) et g -->
+      <line x1="${pSample.x.toFixed(1)}" y1="${pSample.y.toFixed(1)}" x2="${vx2.toFixed(1)}" y2="${vy2.toFixed(1)}" stroke="#059669" stroke-width="2.5" marker-end="url(#mt-vt-${uid})" />
+      <text x="${(vx2 + 6).toFixed(1)}" y="${(vy2 - 6).toFixed(1)}" fill="#059669" font-size="12" font-weight="700">${vLbl}</text>
+      <line x1="${pSample.x.toFixed(1)}" y1="${pSample.y.toFixed(1)}" x2="${pSample.x.toFixed(1)}" y2="${Math.min(oy - 8, pSample.y + 52).toFixed(1)}" stroke="#dc2626" stroke-width="2.3" marker-end="url(#mt-g-${uid})" />
+      <text x="${(pSample.x + 8).toFixed(1)}" y="${Math.min(oy - 10, pSample.y + 44).toFixed(1)}" fill="#dc2626" font-size="12" font-weight="700">${aLbl}</text>
+      <circle cx="${pSample.x.toFixed(1)}" cy="${pSample.y.toFixed(1)}" r="10.5" fill="var(--bg-card)" stroke="#0f766e" stroke-width="2.5" />
+      <text x="${pSample.x.toFixed(1)}" y="${(pSample.y - 15).toFixed(1)}" text-anchor="middle" fill="var(--text-main)" font-size="12" font-weight="700">${bodyLbl}</text>
+
+      <!-- Encart équations paramétriques -->
+      <rect x="412" y="18" width="212" height="58" rx="8" fill="var(--accent-soft)" stroke="#2563eb" stroke-width="1.3" />
+      <text x="424" y="37" fill="#2563eb" font-size="11" font-weight="700">Équations horaires</text>
+      <text x="424" y="53" fill="var(--text-main)" font-size="11.5" font-weight="600">${xEq}</text>
+      <text x="424" y="69" fill="var(--text-main)" font-size="11.5" font-weight="600">${yEq}</text>
+    </svg>
+  `;
+}
+
+function clampCoord(val, minVal, maxVal, def = 0) {
+  const n = Number(val);
+  return Number.isFinite(n) ? Math.max(minVal, Math.min(maxVal, n)) : def;
+}
+
+function renderSceneCanvasSvg(cfg = {}, uid = 'sc1') {
+  const shapes = Array.isArray(cfg.shapes) ? cfg.shapes.slice(0, 28) : [];
+  if (!shapes.length) {
+    return renderConceptMapSvg({
+      center: cfg.subject || 'Modèle visuel',
+      nodes: [
+        { label: 'Structure', detail: 'Éléments du système' },
+        { label: 'Interactions', detail: 'Flux & lois' },
+        { label: 'Équations', detail: 'Relations clés' }
+      ]
+    });
+  }
+
+  const parts = shapes.map((s, idx) => {
+    const kind = String(s?.kind || 'rect').toLowerCase();
+    const color = sanitizeSafeColor(s?.color, idx);
+    const fill = s?.fill === 'soft' ? 'var(--accent-soft)' : (s?.fill === 'none' ? 'none' : 'var(--bg-card)');
+    const label = escapeSvgText(String(s?.label || '').slice(0, 42));
+
+    if (kind === 'circle') {
+      const cx = clampCoord(s.cx ?? s.x, 24, 616, 320);
+      const cy = clampCoord(s.cy ?? s.y, 24, 266, 145);
+      const r = clampCoord(s.r, 8, 120, 32);
+      return `<circle cx="${cx}" cy="${cy}" r="${r}" fill="${fill}" stroke="${color}" stroke-width="2" />`
+        + (label ? `<text x="${cx}" y="${cy + 4}" text-anchor="middle" fill="var(--text-main)" font-size="11.5" font-weight="600">${label}</text>` : '');
+    }
+
+    if (kind === 'ellipse') {
+      const cx = clampCoord(s.cx ?? s.x, 30, 610, 320);
+      const cy = clampCoord(s.cy ?? s.y, 30, 260, 145);
+      const rx = clampCoord(s.rx, 14, 220, 70);
+      const ry = clampCoord(s.ry, 12, 120, 40);
+      return `<ellipse cx="${cx}" cy="${cy}" rx="${rx}" ry="${ry}" fill="${fill}" stroke="${color}" stroke-width="2" />`
+        + (label ? `<text x="${cx}" y="${cy + 4}" text-anchor="middle" fill="var(--text-main)" font-size="11.5" font-weight="600">${label}</text>` : '');
+    }
+
+    if (kind === 'arrow' || kind === 'line') {
+      const x1 = clampCoord(s.x1, 16, 624, 120);
+      const y1 = clampCoord(s.y1, 16, 274, 145);
+      const x2 = clampCoord(s.x2, 16, 624, 320);
+      const y2 = clampCoord(s.y2, 16, 274, 145);
+      const dash = s?.dashed ? ' stroke-dasharray="5 3"' : '';
+      const marker = kind === 'arrow' ? ` marker-end="url(#sc-arr-${uid}-${idx % SAFE_PALETTE.length})"` : '';
+      const mx = (x1 + x2) / 2;
+      const my = (y1 + y2) / 2 - 8;
+      return `<line x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" stroke="${color}" stroke-width="2.2"${dash}${marker} />`
+        + (label ? `<text x="${mx.toFixed(1)}" y="${my.toFixed(1)}" text-anchor="middle" fill="${color}" font-size="11" font-weight="700">${label}</text>` : '');
+    }
+
+    if (kind === 'curve') {
+      const x1 = clampCoord(s.x1, 16, 624, 90);
+      const y1 = clampCoord(s.y1, 16, 274, 210);
+      const cx = clampCoord(s.cx, 16, 624, 320);
+      const cy = clampCoord(s.cy, 16, 274, 40);
+      const x2 = clampCoord(s.x2, 16, 624, 540);
+      const y2 = clampCoord(s.y2, 16, 274, 210);
+      const marker = s?.arrow ? ` marker-end="url(#sc-arr-${uid}-${idx % SAFE_PALETTE.length})"` : '';
+      return `<path d="M ${x1} ${y1} Q ${cx} ${cy} ${x2} ${y2}" fill="none" stroke="${color}" stroke-width="2.3"${marker} />`
+        + (label ? `<text x="${cx}" y="${Math.max(18, cy - 6)}" text-anchor="middle" fill="${color}" font-size="11" font-weight="700">${label}</text>` : '');
+    }
+
+    if (kind === 'text') {
+      const x = clampCoord(s.x, 16, 620, 320);
+      const y = clampCoord(s.y, 18, 278, 145);
+      const anchor = s.align === 'start' || s.align === 'end' ? s.align : 'middle';
+      return `<text x="${x}" y="${y}" text-anchor="${anchor}" fill="${s?.muted ? 'var(--text-muted)' : 'var(--text-main)'}" font-size="${s?.bold ? '13' : '11.5'}" font-weight="${s?.bold ? '700' : '500'}">${label}</text>`;
+    }
+
+    // Default: rect
+    const x = clampCoord(s.x, 12, 580, 120);
+    const y = clampCoord(s.y, 12, 240, 100);
+    const w = clampCoord(s.w, 28, 360, 130);
+    const h = clampCoord(s.h, 24, 180, 56);
+    const sub = escapeSvgText(String(s?.detail || '').slice(0, 38));
+    return `<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="8" fill="${fill}" stroke="${color}" stroke-width="2" />`
+      + (label ? `<text x="${x + w / 2}" y="${y + (sub ? 22 : h / 2 + 4)}" text-anchor="middle" fill="var(--text-main)" font-size="12" font-weight="700">${label}</text>` : '')
+      + (sub ? `<text x="${x + w / 2}" y="${y + 40}" text-anchor="middle" fill="var(--text-muted)" font-size="10.5">${sub}</text>` : '');
+  }).join('');
+
+  const markers = SAFE_PALETTE.map((col, idx) =>
+    `<marker id="sc-arr-${uid}-${idx}" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0,1 L8,4 L0,7 Z" fill="${col}" /></marker>`
+  ).join('');
+
+  return `
+    <svg viewBox="0 0 640 290" width="100%" height="270" role="img" aria-label="Schéma visuel multi-disciplines" style="display:block; max-width:100%;">
+      <defs>${markers}</defs>
+      ${parts}
+    </svg>
+  `;
+}
+
 /** Génère un schéma SVG scientifique propre et lisible à partir d'une spécification JSON structurée. */
 export function renderScientificDiagramSvg(spec) {
   if (!spec || typeof spec !== 'object') return '';
@@ -582,6 +796,8 @@ export function renderScientificDiagramSvg(spec) {
   else if (type === 'comparison_matrix') svg = renderComparisonMatrixSvg(cfg, uid);
   else if (type === 'timeline_cycle') svg = renderTimelineCycleSvg(cfg, uid);
   else if (type === 'formula_triangle') svg = renderFormulaTriangleSvg(cfg, uid);
+  else if (type === 'motion_trajectory') svg = renderMotionTrajectorySvg(cfg, uid);
+  else if (type === 'scene_canvas') svg = renderSceneCanvasSvg(cfg, uid);
   else svg = renderProcessFlowSvg(cfg, uid);
 
   const titre = spec.titre ? `<div class="diagram-title">${escapeSvgText(spec.titre)}</div>` : '';

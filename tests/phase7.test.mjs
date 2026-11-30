@@ -23,7 +23,8 @@ import {
 } from '../backend/modules/exercises-engine.mjs';
 import {
   cleanTextForNaturalSpeech,
-  selectRelevantChunksHybrid
+  selectRelevantChunksHybrid,
+  verifyCitationsInCourse
 } from '../backend/ia.mjs';
 import { renderScientificDiagramSvg } from '../frontend/diagram-engine.js';
 
@@ -153,4 +154,93 @@ test('Phase 7.4 : Table SQLite chunk_embeddings + Routes Phase 7 (Fiche priorit�
   assert.ok(voiceJs.includes('pendingPromise') && voiceJs.includes('lastEngineMode'));
   assert.ok(exStudio.includes('math-symbol-bar') && exStudio.includes('renderMathInElementSafe?.(stageEl)'));
   assert.ok(css.includes('overflow-x: auto') && css.includes('.fsrs-session-telemetry'));
+});
+
+test('Phase 7.5 : Dual-canal [TABLEAU_ECRAN], cinématique SVG, anti-SAPI robotique, onboarding & installateur Windows', async () => {
+  // 1. Le TTS oral ne lit pas le bloc technique [TABLEAU_ECRAN] mais conserve le résumé oral humain
+  const dualSpeech = cleanTextForNaturalSpeech(
+    'Un projectile décrit une parabole sous l’effet du poids.\n[TABLEAU_ECRAN]\n$$x(t) = v_0 \\cos(\\alpha) t$$\n```wise-diagram\n{"type":"motion_trajectory","config":{"angle_deg":40}}\n```'
+  );
+  assert.match(dualSpeech, /parabole/i);
+  assert.ok(!dualSpeech.includes('TABLEAU_ECRAN') && !dualSpeech.includes('wise-diagram'));
+
+  // 2. Schémas cinématique et canevas universel multi-disciplines
+  const trajSvg = renderScientificDiagramSvg({
+    type: 'motion_trajectory',
+    titre: 'Tir oblique',
+    config: { trajectory: 'parabola', angle_deg: 42, body_label: 'S', x_eq: 'x(t) = v₀ cos α·t' }
+  });
+  assert.ok(trajSvg.includes('<svg') && trajSvg.includes('Équations horaires') && trajSvg.includes('α=42°'));
+
+  const sceneSvg = renderScientificDiagramSvg({
+    type: 'scene_canvas',
+    titre: 'Flux biologique',
+    config: {
+      shapes: [
+        { kind: 'ellipse', cx: 200, cy: 145, rx: 85, ry: 50, label: 'Cellule' },
+        { kind: 'arrow', x1: 290, y1: 145, x2: 410, y2: 145, label: 'O₂' }
+      ]
+    }
+  });
+  assert.ok(sceneSvg.includes('<svg') && sceneSvg.includes('Cellule') && sceneSvg.includes('O₂'));
+
+  // 3. Garde anti-voix mécanique Windows SAPI dans voice-engine.js
+  const voiceJs = fs.readFileSync(path.join(ROOT, 'frontend/voice-engine.js'), 'utf8');
+  assert.ok(voiceJs.includes('text_only_no_robotic_sapi'));
+  assert.ok(voiceJs.includes('TABLEAU_ECRAN'));
+
+  // 4. Persistance onboarding & manifeste / icône / installateur Windows
+  const profBefore = await (await fetch(`${BASE_URL}/api/accueil`)).json();
+  const prevPrenom = profBefore.utilisateur?.prenom || 'Charles';
+  const rProf = await fetch(`${BASE_URL}/api/utilisateur/profil`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      prenom: prevPrenom,
+      pays: 'Cameroun',
+      systeme_educatif: 'MINESEC / OBC APC',
+      niveau: 'Terminale',
+      objectif: 'Reussir un examen officiel',
+      langue: 'fr',
+      onboarded: true
+    })
+  });
+  assert.equal(rProf.status, 200);
+  const dProf = await rProf.json();
+  assert.equal(dProf.ok, true);
+  assert.equal(dProf.utilisateur?.onboarded, true);
+
+  const rManifest = await fetch(`${BASE_URL}/manifest.webmanifest`);
+  assert.equal(rManifest.status, 200);
+  const manifest = await rManifest.json();
+  assert.equal(manifest.short_name, 'WISE');
+
+  assert.ok(fs.existsSync(path.join(ROOT, 'Installer-WISE.bat')));
+  assert.ok(fs.existsSync(path.join(ROOT, 'scripts/Installer-WISE.ps1')));
+  assert.ok(fs.existsSync(path.join(ROOT, 'WISE-Desktop.vbs')));
+  assert.ok(fs.existsSync(path.join(ROOT, 'frontend/onboarding.js')));
+  assert.ok(fs.existsSync(path.join(ROOT, 'frontend/wise-icon.svg')));
+
+  // 5. Correction exacte du numéro de page PDF réel dans verifyCitationsInCourse
+  const mockCours = {
+    pages: [
+      { page: 2, text: 'Chapitre 1 : Force électrostatique et champ électrique dans le vide.' },
+      { page: 12, text: 'Table des matières ............ 12\nAvant-propos ............ 3' },
+      { page: 18, text: 'Page 12\nLa force de Lorentz vaut F = q(E + v x B) sur toute charge en mouvement.' }
+    ]
+  };
+  const mockNotions = [
+    { id: 1, titre: 'Électrostatique', page_debut: 2, page_fin: 5 },
+    { id: 2, titre: 'Force magnétique', page_debut: 16, page_fin: 22 }
+  ];
+  // Même si l'IA a cité le numéro imprimé "12", verifyCitationsInCourse doit pointer vers la vraie page physique PDF 18
+  const verifiedCit = verifyCitationsInCourse(
+    [{ page: 12, extrait: 'La force de Lorentz vaut F = q(E + v x B)' }],
+    mockCours,
+    mockNotions,
+    { preferredPages: [2] }
+  );
+  assert.equal(verifiedCit.length, 1);
+  assert.equal(verifiedCit[0].page, 18);
+  assert.equal(verifiedCit[0].notion_id, 2);
 });

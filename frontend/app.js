@@ -40,6 +40,7 @@ import {
 import { renderExercisesAndQuizHubModule } from './exercises-studio.js';
 import { renderScientificDiagramSvg, sanitizeLatexText } from './diagram-engine.js';
 import { renderHumanCorrectionBoard, hydrateCorrectionBoard } from './correction-board.js';
+import { openOnboardingWizard } from './onboarding.js';
 
 function loadCustomSchedule() {
   try {
@@ -948,8 +949,8 @@ function renderBubble(m) {
       ${(cits.length || sourcesWeb.length) ? `
         <div>
           ${cits.map(c => `
-            <button type="button" class="citation-btn" data-cit-page="${c.page}" data-cit-notion="${c.notion_id || ''}" data-cit-extrait="${cleanText(c.extrait)}" data-cit-msg="tutor-msg-${m.id}">
-              ${icon('crosshair', 12)} Cibler Page ${c.page}
+            <button type="button" class="citation-btn" data-cit-page="${c.page}" data-cit-notion="${c.notion_id || ''}" data-cit-extrait="${cleanText(c.extrait)}" data-cit-msg="tutor-msg-${m.id}" title="Ouvrir cette page du document à gauche">
+              ${icon('bookOpen', 12)} Source : PDF p. ${c.page}
             </button>
           `).join('')}
           ${sourcesWeb.map(sw => `
@@ -964,7 +965,8 @@ function renderBubble(m) {
 }
 
 function formatRichText(txt) {
-  const raw = sanitizeLatexText(stripKeyboardEmojis(txt || ''));
+  const normalizedBoard = String(txt || '').replace(/\[TABLEAU_ECRAN\]/gi, '\n\n### Tableau visuel et formalisation\n');
+  const raw = sanitizeLatexText(stripKeyboardEmojis(normalizedBoard));
   const diagramHtmlBlocks = [];
   const withPlaceholders = raw.replace(/```wise-diagram\s*([\s\S]*?)```/gi, (_, jsonBody) => {
     try {
@@ -1137,7 +1139,7 @@ async function askNeuroCognitiveTutor(texte, modeVocal = false) {
           streamedBuffer += dataObj.text;
           if (liveTextEl) {
             liveTextEl.style.color = 'inherit';
-            liveTextEl.textContent = stripKeyboardEmojis(streamedBuffer);
+            liveTextEl.textContent = stripKeyboardEmojis(streamedBuffer.replace(/\[TABLEAU_ECRAN\]/gi, '\n\n--- Tableau visuel ---\n'));
             scrollChatBottom();
           }
         } else if (currentEvent === 'done') {
@@ -2699,8 +2701,9 @@ async function renderCognitiveAndSettings(root) {
                 <span>Modèle IA préféré</span>
                 <input id="inp-new-model" type="text" value="${escapeHtml(sante.modele_ia)}" />
               </label>
-              <div>
+              <div style="display:flex; gap:8px; flex-wrap:wrap;">
                 <button type="submit" class="btn-outline btn-sm">${icon('key', 13)} Enregistrer et vérifier</button>
+                <button type="button" id="btn-reopen-onboarding" class="btn-outline btn-sm">${icon('sliders', 13)} Relancer l’assistant d’accueil (5 étapes)</button>
               </div>
               <div id="key-test-feedback" style="font-size:12px;"></div>
             </form>
@@ -2741,6 +2744,10 @@ async function renderCognitiveAndSettings(root) {
       renderCognitiveAndSettings(root);
       showToast(`Palier actif réglé sur ${state.calibration.currentTier}.`);
     });
+  });
+
+  root.querySelector('#btn-reopen-onboarding')?.addEventListener('click', () => {
+    openOnboardingWizard(getOnboardingCtx(), { force: true });
   });
 
   root.querySelector('#form-key-update')?.addEventListener('submit', async e => {
@@ -3010,6 +3017,21 @@ document.addEventListener('pointerdown', e => {
   setTimeout(() => { if (wave.isConnected) wave.remove(); }, 500);
 });
 
+function getOnboardingCtx() {
+  return {
+    state,
+    api,
+    escapeHtml,
+    applyUILanguage,
+    applyTheme,
+    populateVoicePicker,
+    syncTopbarCalibrationBadge,
+    showToast,
+    openUploadModal,
+    renderApp
+  };
+}
+
 sensory.setSpeechFetcher(({ text, voice, lang }) =>
   api('/api/voix/synthese', {
     method: 'POST',
@@ -3020,4 +3042,6 @@ hydrateStaticIcons();
 populateVoicePicker();
 applyUILanguage(state.lang, false);
 applyTheme(localStorage.getItem('ap_theme') || 'light');
-renderApp();
+renderApp().then(() => {
+  openOnboardingWizard(getOnboardingCtx(), { force: false });
+});

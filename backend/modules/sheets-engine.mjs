@@ -20,7 +20,7 @@ function isStrictTocText(text) {
 function parseDiagramBlock(rawType, rawTitle, rawLegend, rawConfigJson) {
   const allowed = new Set([
     'vectors_forces', 'circuit', 'graph_curve', 'geometry', 'process_flow', 'concept_map',
-    'comparison_matrix', 'timeline_cycle', 'formula_triangle'
+    'comparison_matrix', 'timeline_cycle', 'formula_triangle', 'motion_trajectory', 'scene_canvas'
   ]);
   const type = allowed.has(String(rawType || '').trim()) ? String(rawType).trim() : null;
   if (!type) return null;
@@ -495,7 +495,7 @@ RÈGLES STRICTES DE QUALITÉ :
 2. FORMATAGE LATEX PROPRE :
    - Dans \`equation_latex\` et \`exemple_etapes_latex\`, écris du LaTeX pur SANS entourer par \`$\` (ex: \`\\vec{F} = q\\,\\vec{v} \\times \\vec{B}\`).
    - Dans les autres champs textuels, entoure les petites formules de \`$...$\`.
-3. INFOGRAPHIE SVG ANCRÉE : choisis le \`schema_type\` le plus pertinent parmi [concept_map, process_flow, vectors_forces, circuit, graph_curve, geometry, comparison_matrix, timeline_cycle, formula_triangle] et remplis \`schema_config_json\` en JSON compact valide avec les grandeurs/lois RÉELLES du chapitre.
+3. INFOGRAPHIE SVG ANCRÉE : choisis le \`schema_type\` le plus pertinent parmi [concept_map, process_flow, vectors_forces, motion_trajectory, circuit, graph_curve, geometry, comparison_matrix, timeline_cycle, formula_triangle, scene_canvas] et remplis \`schema_config_json\` en JSON compact valide avec les grandeurs/lois RÉELLES du chapitre.
 4. Remplis toujours \`analogie_intuition\` (image mentale forte et réaliste) et \`tableau_comparatif\` (2 à 4 distinctions critiques ou cas d'application) + \`duree_lecture_min\`. Zéro emoji. Langue impérative : ${langue}.`,
     contexte: contextText || String(cours.texte_nettoye || '').slice(0, 26000),
     tache: `Construis la ${mode === 'resume_cours' ? `fiche de lecture / résumé (${longueur})` : 'fiche de révision hiérarchisée pour les examens'} pour : ${targetName}.`,

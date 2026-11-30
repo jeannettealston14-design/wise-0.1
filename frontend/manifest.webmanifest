@@ -1,0 +1,19 @@
+{
+  "id": "wise-cognitive-studio",
+  "name": "WISE — Apprentissage Cognitif",
+  "short_name": "WISE",
+  "description": "Plateforme d'étude interactive par PDF, fiches adaptées aux annales, exercices graduels, compositions officielles et tuteur vocal.",
+  "start_url": "/?wise_app=1",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#f6f4ef",
+  "theme_color": "#2563eb",
+  "icons": [
+    {
+      "src": "/wise-icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

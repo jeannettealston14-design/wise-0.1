@@ -342,7 +342,13 @@ class SensoryEngine {
   }
 
   cleanSpeechText(rawText) {
-    return String(rawText || '')
+    let base = String(rawText || '');
+    const boardIdx = base.search(/\[TABLEAU_ECRAN\]/i);
+    if (boardIdx >= 0) {
+      const spokenLead = base.slice(0, boardIdx).trim();
+      base = spokenLead.length >= 12 ? spokenLead : base.replace(/\[TABLEAU_ECRAN\]/gi, ' ');
+    }
+    return base
       .replace(/```wise-diagram[\s\S]*?```/gi, ' ')
       .replace(/```[\s\S]*?```/g, ' ')
       .replace(/\[(?:PAGE_PDF|Page)\s*\d+\]/gi, ' ')
@@ -457,13 +463,20 @@ class SensoryEngine {
     let spokenChunksCount = 0;
 
     const fetchWithRetry = async part => {
-      try {
-        return await this.speechFetcher({ text: part, voice: geminiVoiceName, lang: langShort });
-      } catch {
-        await new Promise(r => setTimeout(r, 400));
-        if (mySession !== this.speechSessionId) return null;
-        return await this.speechFetcher({ text: part, voice: geminiVoiceName, lang: langShort });
+      const waits = [400, 900];
+      let lastErr;
+      for (let attempt = 0; attempt < 3; attempt += 1) {
+        try {
+          return await this.speechFetcher({ text: part, voice: geminiVoiceName, lang: langShort });
+        } catch (err) {
+          lastErr = err;
+          if (attempt < waits.length) {
+            await new Promise(r => setTimeout(r, waits[attempt]));
+            if (mySession !== this.speechSessionId) return null;
+          }
+        }
       }
+      throw lastErr || new Error('GEMINI_TTS_UNAVAILABLE');
     };
 
     if (isGeminiVoice && this.speechFetcher) {
@@ -515,6 +528,24 @@ class SensoryEngine {
 
     const voice = this.pickBestVoice();
     const isNaturalLocal = /natural|neural|online|google/i.test(voice?.name || '');
+    // Ne jamais basculer automatiquement sur une voix mécanique Windows/SAPI si l'utilisateur attend une voix humaine Gemini
+    if (isGeminiVoice && (!voice || !isNaturalLocal)) {
+      this.lastEngineMode = 'text_only_no_robotic_sapi';
+      this.setState(
+        'idle',
+        'Voix neuronale momentanément indisponible',
+        'Explication complète affichée au tableau (voix mécanique bloquée).'
+      );
+      if (opts.onVoiceFallback) {
+        try { opts.onVoiceFallback({ reason: 'robotic_voice_blocked' }); } catch {}
+      }
+      if (opts.onFinished) opts.onFinished();
+      if (!standalone && this.activeCall && !this.paused && mySession === this.speechSessionId) {
+        setTimeout(() => this.listenNextTurn(), 420);
+      }
+      return;
+    }
+
     this.lastEngineMode = isNaturalLocal ? 'local_natural' : 'local_basic';
     const sentences = (remainingText.match(/[^.!?]+[.!?]+|[^.!?]+$/g) || [remainingText])
       .map(s => s.trim())

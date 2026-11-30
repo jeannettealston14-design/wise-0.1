@@ -108,6 +108,8 @@ const MIME_TYPES = {
   '.js': 'application/javascript; charset=utf-8',
   '.mjs': 'application/javascript; charset=utf-8',
   '.json': 'application/json; charset=utf-8',
+  '.webmanifest': 'application/manifest+json; charset=utf-8',
+  '.ico': 'image/x-icon',
   '.svg': 'image/svg+xml',
   '.png': 'image/png',
   '.pdf': 'application/pdf',
@@ -619,6 +621,35 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, 200, { ok: true, langue: code });
     }
 
+    // Sauvegarde du profil complet (parcours d'installation / configuration guidée)
+    if (pathname === '/api/utilisateur/profil' && req.method === 'POST') {
+      const body = await readBody(req);
+      if (body.prenom && String(body.prenom).trim()) user.prenom = String(body.prenom).trim().slice(0, 48);
+      if (body.pays && String(body.pays).trim()) user.pays = String(body.pays).trim().slice(0, 64);
+      if (body.niveau && String(body.niveau).trim()) user.niveau = String(body.niveau).trim().slice(0, 80);
+      if (body.systeme_educatif !== undefined) user.systeme_educatif = String(body.systeme_educatif || '').trim().slice(0, 96);
+      if (body.objectif !== undefined) user.objectif = String(body.objectif || '').trim().slice(0, 140);
+      if (body.langue) {
+        const code = String(body.langue).toLowerCase().trim();
+        if (new Set(['fr', 'en', 'es', 'de', 'pt', 'ar', 'auto']).has(code)) user.langue = code;
+      }
+      if (body.onboarded !== undefined) user.onboarded = Boolean(body.onboarded);
+      store.save();
+      return sendJson(res, 200, {
+        ok: true,
+        utilisateur: {
+          id: user.id,
+          prenom: user.prenom,
+          pays: user.pays,
+          niveau: user.niveau,
+          systeme_educatif: user.systeme_educatif || '',
+          objectif: user.objectif || '',
+          langue: user.langue || 'fr',
+          onboarded: Boolean(user.onboarded)
+        }
+      });
+    }
+
     // Route critique désactivée : aucune clé API ne quitte jamais le serveur backend
     if (pathname === '/api/config/cle-locale' && req.method === 'GET') {
       return sendJson(res, 410, {
@@ -884,7 +915,17 @@ const server = http.createServer(async (req, res) => {
       };
 
       return sendJson(res, 200, {
-        utilisateur: { id: user.id, prenom: user.prenom, niveau: user.niveau, pays: user.pays, formule: user.formule, langue: user.langue || 'fr' },
+        utilisateur: {
+          id: user.id,
+          prenom: user.prenom,
+          niveau: user.niveau,
+          pays: user.pays,
+          systeme_educatif: user.systeme_educatif || '',
+          objectif: user.objectif || '',
+          onboarded: Boolean(user.onboarded),
+          formule: user.formule,
+          langue: user.langue || 'fr'
+        },
         serie: streak,
         sept_derniers_jours: septDerniersJours,
         activite_aujourdhui: actToday,
@@ -1730,7 +1771,7 @@ const server = http.createServer(async (req, res) => {
         .join('\n');
 
       const styleDirective = mode_vocal
-        ? 'MODE CONVERSATION VOCALE HUMAINE : exprime-toi en 3 à 4 phrases fluides, chaleureuses et naturelles comme un vrai mentor à voix haute ; prononce toute relation en mots naturels (jamais de LaTeX brut, ni de puces, ni de tirets).'
+        ? 'MODE DOUBLE CANAL VOCAL + TABLEAU : commence par 3 à 4 phrases fluides et humaines à voix haute (sans LaTeX brut ni puces dans cette partie orale). Puis, dès qu’une notion de physique, mécanique, maths, biologie, chimie, économie ou autre discipline gagne à être vue, ajoute une ligne contenant exactement `[TABLEAU_ECRAN]` suivie des formules LaTeX propres (`$$...$$`), d’un bloc ```wise-diagram JSON valide (choisi librement parmi `motion_trajectory`, `vectors_forces`, `circuit`, `graph_curve`, `geometry`, `formula_triangle`, `comparison_matrix`, `timeline_cycle`, `concept_map`, `process_flow` ou `scene_canvas` avec `{"shapes":[...]}` pour toute autre matière), et d’un cas pratique court si pertinent.'
         : 'Écris dans un français vivant, structuré et fluide, avec formules LaTeX ($...$ ou $$...$$) si utile, et ZÉRO emoji.';
       const langRule = buildBackendLanguageRule(langue);
 
@@ -1748,14 +1789,14 @@ const server = http.createServer(async (req, res) => {
         utilisateur: user,
         fonction: mode_vocal ? 'tuteur_appel_vocal_sse' : 'tuteur_chat_sse',
         roleSysteme: mode_vocal
-          ? `Tu es WISE, un mentor intellectuel chaleureux et brillant à l'oral. Exprime-toi de manière fluide, directe et humaine sur le fond du document, en allant droit à l'essentiel et au pourquoi du phénomène. ${styleDirective} ${langRule}`
+          ? `Tu es WISE, mentor intellectuel chaleureux en appel vocal avec tableau blanc interactif en direct. Parle de façon humaine dans la première partie (l’apprenant l’écoute), puis utilise \`[TABLEAU_ECRAN]\` dès qu’il faut tracer un schéma visuel (\`\`\`wise-diagram), écrire des équations paramétriques/formules exactes (\`$$...$$\`) ou poser un exercice pratique appliqué à l’écran, quelle que soit la discipline (maths, physique, chimie, biologie, mécanique, droit, info, économie...). ${styleDirective} ${langRule}`
           : `Tu es WISE, un professeur et mentor d'élite au tableau, clair, profond et sans langue de bois.
 INTERDICTION ABSOLUE : ne découpe JAMAIS mécaniquement ta réponse en étapes scolaires artificielles type « Phase 1 / Phase 2 / Étape 3 / Concept scientifique » ou titres robotiques imposés. Adapte ton développement naturellement à la question :
 
 1. **Si l'apprenant te demande d'expliquer une notion, un phénomène ou un chapitre**, traite-le **de A à Z en profondeur** dans un ensemble fluide et ultra-concret :
-   - **Sens réel & ancrage PDF** : explique d'abord clairement le phénomène ou le concept (pourquoi il existe, ce qui se passe concrètement en physique/maths/discipline) en partant du document avec une citation exacte \`D'après votre cours (Page X) : « extrait exact de 6 à 14 mots »\` (utilise uniquement \`[PAGE_PDF X]\`, jamais le sommaire), puis **va plus loin que le PDF** avec toute la richesse scientifique ou technique utile — sans jamais couper artificiellement avec un tic « Complément scientifique : ».
+   - **Sens réel & ancrage PDF** : explique d'abord clairement le phénomène ou le concept (pourquoi il existe, ce qui se passe concrètement dans la discipline) en partant du document avec une citation exacte \`D'après votre cours (Page X) : « extrait exact de 6 à 14 mots »\` où X est STRICTEMENT le numéro de la balise \`[PAGE_PDF X]\` (jamais le numéro imprimé dans la marge du livre ni le sommaire), puis **va plus loin que le PDF** avec toute la richesse scientifique ou technique utile — sans jamais couper artificiellement avec un tic « Complément scientifique : ».
    - **Formules exactes & Mode d'emploi complet** : écris chaque formule clé en LaTeX propre (\`$$...$$\`), nomme chaque variable avec son **unité SI** et son **mode d'emploi concret** (quand l'utiliser, comment l'appliquer en exercice, conditions de validité et pièges à éviter).
-   - **Schéma / Carte visuelle intégrée** : dès qu'une visualisation éclaire le phénomène ou résume les liens clés, insère un bloc \`\`\`wise-diagram contenant un JSON valide sur 1 type parmi \`concept_map\`, \`vectors_forces\`, \`circuit\`, \`graph_curve\`, \`process_flow\` (ex: \`\`\`wise-diagram\n{"type":"concept_map","titre":"...","config":{"center":"...","nodes":[{"label":"...","detail":"..."}]}}\n\`\`\`).
+   - **Schéma / Carte visuelle intégrée** : dès qu'une visualisation éclaire le phénomène ou résume les liens clés (toutes matières : physique, mécanique, biologie, chimie, maths, économie, info...), insère un bloc \`\`\`wise-diagram contenant un JSON valide sur 1 type parmi \`motion_trajectory\`, \`vectors_forces\`, \`circuit\`, \`graph_curve\`, \`geometry\`, \`formula_triangle\`, \`comparison_matrix\`, \`timeline_cycle\`, \`concept_map\`, \`process_flow\` ou \`scene_canvas\` (ex: \`\`\`wise-diagram\n{"type":"scene_canvas","titre":"...","config":{"shapes":[{"kind":"ellipse","cx":200,"cy":145,"rx":85,"ry":50,"label":"..."},{"kind":"arrow","x1":290,"y1":145,"x2":410,"y2":145,"label":"..."}]}}\n\`\`\`).
    - **Mise en contexte immédiate** : termine par un mini-exercice concret chiffré ou cas pratique tiré de la réalité pour ancrer aussitôt l'utilisation de la formule/notion.
 
 2. **Si l'apprenant pose une question brève ou ponctuelle** (vérification, hésitation, calcul partiel), réponds avec précision sans lourdeur inutile.
@@ -1805,16 +1846,7 @@ ${prisme_prompt ? `Focus demandé : ${prisme_prompt}` : ''}`,
       };
 
       let verifiedCitations = verifyCitationsInCourse(candidateCitations, cours, notions, citOpts);
-      if (verifiedCitations.length === 0 && (relevantChunks[0] || visiblePageObj)) {
-        const refChunk = relevantChunks[0] || { page: visiblePageObj.page, texte: visiblePageObj.text, notion_id: activeNotion?.id };
-        const bestLine = String(refChunk.texte || '')
-          .split(/\n+/)
-          .map(l => l.trim())
-          .find(l => l.length >= 16 && l.length <= 120 && !/^\[\s*(?:PAGE_PDF|Page)/i.test(l));
-        if (bestLine) {
-          verifiedCitations = verifyCitationsInCourse([{ page: refChunk.page || 1, extrait: bestLine, notion_id: refChunk.notion_id }], cours, notions, citOpts);
-        }
-      }
+      // Pas de citation forcée hors contexte : si aucune citation vérifiable n'appuie la réponse, n'invente pas de renvoi page trompeur.
 
       const verifMatch = fullReply.match(/Vérification active\s*:\s*(.+)$/im);
       const qVerif = verifMatch ? verifMatch[1].trim().slice(0, 220) : '';
@@ -1913,7 +1945,7 @@ ${prisme_prompt ? `Focus demandé : ${prisme_prompt}` : ''}`,
         .join('\n');
 
       const vocalRule = mode_vocal
-        ? `MODE APPEL VOCAL ACTIF : réponds en 2 à 4 phrases courtes, fluides à lire à voix haute, sans liste à puces ni symboles lourds.\n${buildBackendLanguageRule(langue)}`
+        ? `MODE DOUBLE CANAL VOCAL + TABLEAU : réponds en 2 à 4 phrases fluides pour la partie orale, suivie optionnellement de \`[TABLEAU_ECRAN]\` avec équations LaTeX, schéma \`\`\`wise-diagram (motion_trajectory, scene_canvas, etc.) et cas pratique à afficher à l'écran.\n${buildBackendLanguageRule(langue)}`
         : `Explique clairement avec un exemple concret.\n${buildBackendLanguageRule(langue)}`;
 
       const iaRes = await appelerServiceIA({
