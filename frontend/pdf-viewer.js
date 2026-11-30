@@ -331,6 +331,49 @@ export class VisualDocumentViewer {
     }
   }
 
+  // Extrait une image PNG nette d'une zone précise du PDF (ou de la page entière recadrée) pour l'afficher en ligne dans l'explication
+  async capturePageFigureDataUrl(pageNumber = null, boxPct = null) {
+    if (!this.container) return null;
+    const p = Math.max(1, Math.min(this.totalPages || 999, Number(pageNumber || this.currentPage || 1)));
+    if (this.coursData?.has_original_pdf && pdfDocCache.has(this.coursId)) {
+      await this.ensurePageRendered(p);
+    }
+    const sheetEl = this.container.querySelector(`.pdf-page-sheet[data-page-card="${p}"]`);
+    const canvas = sheetEl?.querySelector('.pdf-page-canvas');
+    if (!canvas || !canvas.width || !canvas.height) return null;
+
+    const bx = Math.max(0, Math.min(92, Number(boxPct?.x ?? 3)));
+    const by = Math.max(0, Math.min(92, Number(boxPct?.y ?? 6)));
+    const bw = Math.max(8, Math.min(100 - bx, Number(boxPct?.w ?? 94)));
+    const bh = Math.max(8, Math.min(100 - by, Number(boxPct?.h ?? 88)));
+
+    const sx = Math.floor((bx / 100) * canvas.width);
+    const sy = Math.floor((by / 100) * canvas.height);
+    const sw = Math.max(32, Math.floor((bw / 100) * canvas.width));
+    const sh = Math.max(32, Math.floor((bh / 100) * canvas.height));
+
+    const maxOutW = 960;
+    const ratio = sw > maxOutW ? maxOutW / sw : 1;
+    const outCanvas = document.createElement('canvas');
+    outCanvas.width = Math.max(1, Math.round(sw * ratio));
+    outCanvas.height = Math.max(1, Math.round(sh * ratio));
+    const ctx = outCanvas.getContext('2d');
+    if (!ctx) return null;
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, outCanvas.width, outCanvas.height);
+    ctx.drawImage(canvas, sx, sy, sw, sh, 0, 0, outCanvas.width, outCanvas.height);
+    try {
+      return {
+        dataUrl: outCanvas.toDataURL('image/png'),
+        page: p,
+        width: outCanvas.width,
+        height: outCanvas.height
+      };
+    } catch {
+      return null;
+    }
+  }
+
   isPageLowText(pageNumber = null) {
     const p = Number(pageNumber || this.currentPage || 1);
     const pages = this.coursData?.cours?.pages || [];
@@ -523,3 +566,88 @@ export class VisualDocumentViewer {
 }
 
 export const pdfViewer = new VisualDocumentViewer();
+
+export async function fileToBase64NoHeader(file) {
+  const buf = await file.arrayBuffer();
+  const bytes = new Uint8Array(buf);
+  let binary = '';
+  const chunkSize = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
+  }
+  return { buf, b64: btoa(binary) };
+}
+
+export async function extractFilePages(file, onProgress) {
+  const ext = file.name.split('.').pop().toLowerCase();
+  if (['mp3', 'wav', 'm4a', 'ogg', 'webm', 'aac'].includes(ext) || file.type?.startsWith('audio/')) {
+    if (file.size > 18 * 1024 * 1024) {
+      throw new Error('Fichier audio trop volumineux (limite 18 Mo).');
+    }
+    if (onProgress) onProgress(35, 'Préparation de la bande audio…');
+    const { b64 } = await fileToBase64NoHeader(file);
+    const mimeMap = { mp3: 'audio/mp3', wav: 'audio/wav', m4a: 'audio/mp4', ogg: 'audio/ogg', webm: 'audio/webm', aac: 'audio/aac' };
+    return { pages: [], audioBase64: b64, mimeType: file.type || mimeMap[ext] || 'audio/mp3', pdfBase64: null, type: 'audio' };
+  }
+  if (['png', 'jpg', 'jpeg', 'webp'].includes(ext)) {
+    const { b64 } = await fileToBase64NoHeader(file);
+    return { pages: [], imageBase64: b64, pdfBase64: null, type: 'image' };
+  }
+  if (ext === 'txt' || ext === 'md') {
+    const txt = await file.text();
+    const parts = txt.split(/\f|\n{4,}/).filter(Boolean);
+    const pages = (parts.length ? parts : [txt]).slice(0, 200).map((t, idx) => ({ page: idx + 1, text: t }));
+    return { pages, pdfBase64: null, type: ext };
+  }
+
+  const { buf, b64: pdfBase64 } = await fileToBase64NoHeader(file);
+
+  const pdfjs = await loadPdfJsLib();
+  if (pdfjs) {
+    const pdf = await pdfjs.getDocument({ data: buf.slice(0) }).promise;
+    const maxPages = Math.min(pdf.numPages, 200);
+    const pages = [];
+    for (let p = 1; p <= maxPages; p++) {
+      if (onProgress) onProgress(Math.round(15 + (p / maxPages) * 45), `Lecture : page ${p} / ${maxPages}`);
+      const page = await pdf.getPage(p);
+      const content = await page.getTextContent();
+      let lastY = null;
+      let pageText = '';
+      for (const item of content.items) {
+        const y = item.transform ? Math.round(item.transform[5]) : null;
+        if (lastY !== null && y !== null && Math.abs(y - lastY) > 6) pageText += '\n';
+        else if (pageText && !pageText.endsWith(' ') && !pageText.endsWith('\n')) pageText += ' ';
+        pageText += item.str || '';
+        lastY = y;
+      }
+      pages.push({ page: p, text: pageText.trim() });
+    }
+
+    const totalChars = pages.reduce((s, x) => s + x.text.replace(/\s+/g, '').length, 0);
+    const scannedImages = [];
+    if (totalChars < 35 && pdf.numPages >= 1) {
+      const scanCap = Math.min(5, pdf.numPages);
+      for (let sp = 1; sp <= scanCap; sp += 1) {
+        if (onProgress) onProgress(52 + Math.round((sp / scanCap) * 14), `PDF scanné : capture OCR page ${sp}/${scanCap}…`);
+        const pObj = await pdf.getPage(sp);
+        const vp = pObj.getViewport({ scale: 1.4 });
+        const canvas = document.createElement('canvas');
+        canvas.width = Math.round(vp.width);
+        canvas.height = Math.round(vp.height);
+        const ctx = canvas.getContext('2d');
+        await pObj.render({ canvasContext: ctx, viewport: vp }).promise;
+        const imgB64 = canvas.toDataURL('image/jpeg', 0.8).split(',')[1] || null;
+        if (imgB64) scannedImages.push({ page: sp, image_base64: imgB64 });
+      }
+    }
+
+    return {
+      pages,
+      pdfBase64,
+      imageBase64: scannedImages[0]?.image_base64 || null,
+      scannedImages,
+      type: 'pdf'
+    };
+  }
+  throw new Error('Module PDF indisponible, réessaie dans un instant.');
+}

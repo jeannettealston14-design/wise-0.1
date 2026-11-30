@@ -10,6 +10,7 @@ import {
   saveCourseChunkEmbeddings,
   getCourseChunkEmbeddings,
   deleteCourseChunkEmbeddings,
+  queryUserCoursesRelational,
   getSqliteStats
 } from './sqlite-store.mjs';
 import { reviewCardFSRS6 } from './fsrs.mjs';
@@ -20,6 +21,7 @@ export {
   saveCourseChunkEmbeddings,
   getCourseChunkEmbeddings,
   deleteCourseChunkEmbeddings,
+  queryUserCoursesRelational,
   getSqliteStats
 };
 

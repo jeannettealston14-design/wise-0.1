@@ -2,6 +2,7 @@
 import { store, classifyProgression } from '../db.mjs';
 import { appelerServiceIA, normForMatch, tokenizeFr, evaluateCompositionLocally } from '../ia.mjs';
 import { ensureBrainCollections, recordLearningEvent, assessOpenAnswerLocally } from '../brain-engine.mjs';
+import { areAlgebraicallyEquivalent } from './cas-engine.mjs';
 
 function pickSentenceForNotion(cours, notion, indexOffset = 0) {
   const pageObj = (cours.pages || []).find(p => p.page === (notion?.page_debut || 1))
@@ -386,6 +387,23 @@ export function evaluateSingleAssessmentItem(q, rawAnswer) {
       correct: false,
       score_01: 0.45,
       feedback: `Unité manquante ou incompatible avec la grandeur attendue (${q.unite_attendue || q.bonne_reponse}).`
+    };
+  }
+
+  // 1bis) Equivalence algébrique & équationnelle symbolique via moteur CAS (ex: 2(x+1) == 2x+2, F = m*a == a = F/m)
+  const alg = areAlgebraicallyEquivalent(rep, q.bonne_reponse);
+  if (alg.signError) {
+    return {
+      correct: false,
+      score_01: 0.25,
+      feedback: `Erreur de signe algébrique détectée sur l’expression. Attendu : ${q.bonne_reponse}`
+    };
+  }
+  if (alg.matched) {
+    return {
+      correct: true,
+      score_01: 1,
+      feedback: 'Équivalence algébrique / symbolique validée (moteur CAS).'
     };
   }
 

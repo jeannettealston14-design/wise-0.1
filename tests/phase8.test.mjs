@@ -1,0 +1,181 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+import {
+  areAlgebraicallyEquivalent,
+  safeEvalParametricExpr
+} from '../backend/modules/cas-engine.mjs';
+import { evaluateSingleAssessmentItem } from '../backend/modules/exercises-engine.mjs';
+import { queryUserCoursesRelational, getSqliteStats } from '../backend/db.mjs';
+import { getStorageEngineInfo, listCoursesForUser } from '../backend/storage-adapter.mjs';
+import { renderScientificDiagramSvg } from '../frontend/diagram-engine.js';
+import { renderWiseOwlSvg, MASCOT_STATES } from '../frontend/wise-mascot.js';
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const BASE_URL = 'http://localhost:3000';
+
+test('Phase 8.1 : Moteur CAS symbolique pur JS (identités, fractions LaTeX, équations & QRC)', () => {
+  assert.equal(areAlgebraicallyEquivalent('2(x + 1)', '2x + 2').matched, true);
+  assert.equal(areAlgebraicallyEquivalent('(a + b)^2', 'a^2 + 2*a*b + b^2').matched, true);
+  assert.equal(areAlgebraicallyEquivalent('\\frac{1}{2} m v^2', '0.5*m*v^2').matched, true);
+  assert.equal(areAlgebraicallyEquivalent('sin(x)^2 + cos(x)^2', '1').matched, true);
+  assert.equal(areAlgebraicallyEquivalent('F = m*a', 'a = F/m').matched, true);
+
+  const signWrong = areAlgebraicallyEquivalent('-m*g*h', 'm*g*h');
+  assert.equal(signWrong.matched, false);
+  assert.equal(signWrong.signError, true);
+
+  assert.equal(areAlgebraicallyEquivalent('2x + 1', '3x + 1').matched, false);
+
+  const evalEq = evaluateSingleAssessmentItem(
+    { type: 'qrc', enonce: 'Développer 2(x+1)', bonne_reponse: '2x + 2' },
+    '2(x+1)'
+  );
+  assert.equal(evalEq.correct, true);
+  assert.equal(evalEq.score_01, 1);
+
+  const evalNeg = evaluateSingleAssessmentItem(
+    { type: 'qrc', enonce: 'Expression de l’énergie', bonne_reponse: 'm*g*h' },
+    '-m*g*h'
+  );
+  assert.equal(evalNeg.correct, false);
+  assert.ok(/signe/i.test(evalNeg.feedback));
+
+  const yAtOne = safeEvalParametricExpr('-4.9*t^2 + 10*t', 1);
+  assert.ok(Math.abs(yAtOne - 5.1) < 1e-6);
+});
+
+test('Phase 8.2 : Tables SQLite relationnelles normalisées + Adaptateur stockage + /api/sante', async () => {
+  const stats = getSqliteStats();
+  assert.equal(stats.storage_engine, 'sqlite_relational_fts5_wal');
+  assert.ok(stats.rel_users >= 1);
+  assert.ok(stats.rel_cours >= 1);
+  assert.ok(stats.rel_notions >= 1);
+
+  const info = getStorageEngineInfo();
+  assert.equal(info.engine, 'sqlite_relational_fts5_wal');
+  assert.ok(fs.existsSync(info.schema_sql));
+
+  const relCourses = queryUserCoursesRelational(1);
+  const adapterCourses = listCoursesForUser(1);
+  assert.ok(Array.isArray(relCourses) && relCourses.length >= 1);
+  assert.equal(relCourses.length, adapterCourses.length);
+  assert.ok('dossier_nom' in relCourses[0] && 'titre' in relCourses[0]);
+
+  const santeRes = await fetch(`${BASE_URL}/api/sante`);
+  assert.equal(santeRes.status, 200);
+  const sante = await santeRes.json();
+  assert.equal(sante.storage_engine, 'sqlite_relational_fts5_wal');
+  assert.equal(typeof sante.live_ws_ready, 'boolean');
+});
+
+test('Phase 8.3 : Pont WebSocket Gemini 3.8 Live (/api/live/status + handshake /ws/live-tutor)', { timeout: 25000 }, async () => {
+  const stRes = await fetch(`${BASE_URL}/api/live/status`);
+  assert.equal(stRes.status, 200);
+  const stData = await stRes.json();
+  assert.equal(typeof stData.live_ws_ready, 'boolean');
+  assert.equal(stData.model, 'gemini-3.8-live');
+  assert.equal(stData.ws_path, '/ws/live-tutor');
+  assert.ok(Array.isArray(stData.tools) && stData.tools.includes('draw_whiteboard_diagram'));
+  assert.ok(stData.tools.includes('animate_parametric_motion'));
+
+  const wsOutcome = await new Promise(resolve => {
+    const ws = new WebSocket('ws://localhost:3000/ws/live-tutor');
+    const timer = setTimeout(() => {
+      try { ws.close(); } catch {}
+      resolve({ ok: false, reason: 'timeout' });
+    }, 12000);
+
+    ws.onopen = () => {
+      ws.send(JSON.stringify({ type: 'init', voice: 'Sulafat', langue: 'fr', page_visible: 1 }));
+    };
+    ws.onmessage = ev => {
+      try {
+        const msg = JSON.parse(String(ev.data || '{}'));
+        if (msg.type === 'setup_complete' || msg.type === 'error') {
+          clearTimeout(timer);
+          try { ws.close(); } catch {}
+          resolve({ ok: true, msg });
+        }
+      } catch {
+        // Ignore non-json frames
+      }
+    };
+    ws.onerror = err => {
+      clearTimeout(timer);
+      resolve({ ok: false, reason: err?.message || 'ws_error' });
+    };
+  });
+
+  assert.equal(wsOutcome.ok, true, `Handshake WebSocket /ws/live-tutor doit répondre proprement (${wsOutcome.reason || ''})`);
+  assert.ok(['setup_complete', 'error'].includes(wsOutcome.msg.type));
+});
+
+test('Phase 8.4 : Schémas 2026, Compagnon articulé 8 états, Crop PDF authentique, Aperçu vocal & Modularisation', () => {
+  // 1. Modularisation stricte frontend
+  const appPath = path.join(ROOT, 'frontend/app.js');
+  const appLines = fs.readFileSync(appPath, 'utf8').split(/\r?\n/).length;
+  assert.ok(appLines < 2000, `frontend/app.js doit rester sous 2000 lignes (actuel : ${appLines})`);
+  const appJs = fs.readFileSync(appPath, 'utf8');
+  assert.ok(appJs.includes('./composition-studio.js'));
+  assert.ok(appJs.includes('./workspace-studios.js'));
+  assert.ok(appJs.includes('./live-whiteboard.js'));
+  assert.ok(appJs.includes('capturePageFigureDataUrl'));
+  assert.ok(appJs.includes('btn-open-live-board'));
+
+  // 2. Qualité vectorielle 2026 des schémas (ombres douces, grille fine, zéro violet interdit)
+  for (const spec of [
+    { type: 'vectors_forces', titre: 'Forces 2026' },
+    { type: 'graph_curve', titre: 'Courbe 2026', config: { fn: 'damped_sine', annotation: 'Régime amorti' } },
+    { type: 'motion_trajectory', titre: 'Projectile 2026', config: { trajectory: 'parabola', angle_deg: 45 } },
+    { type: 'concept_map', titre: 'Carte 2026' },
+    { type: 'scene_canvas', titre: 'Scène 2026', config: { shapes: [{ kind: 'rect', x: 100, y: 80, w: 140, h: 60, label: 'Bloc A' }] } }
+  ]) {
+    const svg = renderScientificDiagramSvg(spec);
+    assert.ok(svg.includes('<feDropShadow'), `${spec.type} doit utiliser <feDropShadow>`);
+    assert.ok(!/#6366f1|#8b5cf6|#7c3aed|#a855f7|#9333ea/i.test(svg));
+  }
+
+  // Vérification solveur anti-collision 2D sur labels superposés
+  const overlapSvg = renderScientificDiagramSvg({
+    type: 'scene_canvas',
+    config: {
+      shapes: [
+        { kind: 'arrow', x1: 250, y1: 140, x2: 350, y2: 140, label: 'Poids P' },
+        { kind: 'arrow', x1: 250, y1: 140, x2: 350, y2: 140, label: 'Réaction R' }
+      ]
+    }
+  });
+  const pillYs = [...overlapSvg.matchAll(/<rect x="[^"]+" y="([^"]+)" width="[^"]+" height="19\.5"/g)].map(m => Number(m[1]));
+  assert.equal(pillYs.length, 2);
+  assert.ok(Math.abs(pillYs[0] - pillYs[1]) >= 20, 'Deux labels pilules superposés doivent être écartés automatiquement');
+
+  // 3. Compagnon Chouette multi-articulé sur 8 états
+  const states = Object.keys(MASCOT_STATES);
+  assert.equal(states.length, 8);
+  for (const st of states) {
+    const owlSvg = renderWiseOwlSvg(st, 36);
+    assert.ok(owlSvg.includes('owl-body-rig') && owlSvg.includes('owl-wing-left') && owlSvg.includes('owl-wing-right'));
+    assert.ok(!/#6366f1|#8b5cf6|#7c3aed/i.test(owlSvg));
+  }
+  assert.ok(renderWiseOwlSvg('idle', 34).includes('owl-eyelid-left'));
+
+  // 4. CSS : animations organiques + zéro backdrop-filter
+  const css = fs.readFileSync(path.join(ROOT, 'frontend/styles.css'), 'utf8');
+  assert.ok(!/backdrop-filter/i.test(css));
+  assert.ok(css.includes('wiseOwlGlideFlight') && css.includes('wiseOwlBlink') && css.includes('.pdf-extracted-fig'));
+
+  // 5. Extraction directe figure PDF + Aperçu vocal partout
+  const pdfJs = fs.readFileSync(path.join(ROOT, 'frontend/pdf-viewer.js'), 'utf8');
+  assert.ok(pdfJs.includes('capturePageFigureDataUrl') && pdfJs.includes('export async function extractFilePages'));
+
+  const onboardingJs = fs.readFileSync(path.join(ROOT, 'frontend/onboarding.js'), 'utf8');
+  const html = fs.readFileSync(path.join(ROOT, 'frontend/index.html'), 'utf8');
+  const workJs = fs.readFileSync(path.join(ROOT, 'frontend/workspace-studios.js'), 'utf8');
+  assert.ok(onboardingJs.includes('data-preview-voice'));
+  assert.ok(html.includes('btn-preview-dock-voice'));
+  assert.ok(workJs.includes('prof-voice-sel') && workJs.includes('btn-preview-profile-voice'));
+});

@@ -50,9 +50,167 @@ function getDb() {
       updated_at TEXT NOT NULL,
       PRIMARY KEY (cours_id, chunk_idx)
     );
+    CREATE TABLE IF NOT EXISTS rel_users (
+      id INTEGER PRIMARY KEY,
+      prenom TEXT,
+      telephone TEXT,
+      pays TEXT,
+      niveau TEXT,
+      systeme_educatif TEXT,
+      objectif TEXT,
+      langue TEXT,
+      formule TEXT,
+      onboarded INTEGER DEFAULT 0,
+      cree_le TEXT
+    );
+    CREATE TABLE IF NOT EXISTS rel_dossiers (
+      id INTEGER PRIMARY KEY,
+      utilisateur_id INTEGER NOT NULL,
+      parent_id INTEGER,
+      nom TEXT NOT NULL,
+      type TEXT DEFAULT 'dossier'
+    );
+    CREATE INDEX IF NOT EXISTS idx_rel_dossiers_user ON rel_dossiers(utilisateur_id);
+    CREATE TABLE IF NOT EXISTS rel_cours (
+      id INTEGER PRIMARY KEY,
+      utilisateur_id INTEGER NOT NULL,
+      dossier_id INTEGER,
+      titre TEXT NOT NULL,
+      matiere_detectee TEXT,
+      type_fichier TEXT,
+      statut TEXT,
+      nb_pages INTEGER DEFAULT 1,
+      empreinte TEXT,
+      cree_le TEXT
+    );
+    CREATE INDEX IF NOT EXISTS idx_rel_cours_user ON rel_cours(utilisateur_id);
+    CREATE TABLE IF NOT EXISTS rel_notions (
+      id INTEGER PRIMARY KEY,
+      cours_id INTEGER NOT NULL,
+      titre TEXT NOT NULL,
+      page_debut INTEGER DEFAULT 1,
+      page_fin INTEGER DEFAULT 1,
+      niveau INTEGER DEFAULT 1,
+      resume TEXT
+    );
+    CREATE INDEX IF NOT EXISTS idx_rel_notions_cours ON rel_notions(cours_id);
+    CREATE TABLE IF NOT EXISTS rel_progression_notions (
+      utilisateur_id INTEGER NOT NULL,
+      notion_id INTEGER NOT NULL,
+      maitrise REAL DEFAULT 0,
+      stability REAL DEFAULT 0,
+      difficulty REAL DEFAULT 5,
+      retrievability REAL DEFAULT 0,
+      prochaine_revision TEXT,
+      fsrs_version TEXT,
+      PRIMARY KEY (utilisateur_id, notion_id)
+    );
+    CREATE TABLE IF NOT EXISTS rel_epreuves (
+      id INTEGER PRIMARY KEY,
+      utilisateur_id INTEGER NOT NULL,
+      cours_id INTEGER,
+      titre TEXT NOT NULL,
+      matiere TEXT,
+      norme_code TEXT,
+      cree_le TEXT
+    );
+    CREATE INDEX IF NOT EXISTS idx_rel_epreuves_user ON rel_epreuves(utilisateur_id);
   `);
   dbInstance = db;
   return dbInstance;
+}
+
+function syncRelationalTables(db, data, keysToSync = null) {
+  const shouldSync = k => !keysToSync || keysToSync.has(k);
+
+  if (shouldSync('utilisateurs') && Array.isArray(data.utilisateurs)) {
+    db.exec('DELETE FROM rel_users');
+    const ins = db.prepare(`
+      INSERT OR REPLACE INTO rel_users (id, prenom, telephone, pays, niveau, systeme_educatif, objectif, langue, formule, onboarded, cree_le)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `);
+    for (const u of data.utilisateurs) {
+      ins.run(
+        Number(u.id),
+        String(u.prenom || ''),
+        String(u.telephone || ''),
+        String(u.pays || ''),
+        String(u.niveau || ''),
+        String(u.systeme_educatif || ''),
+        String(u.objectif || ''),
+        String(u.langue || 'fr'),
+        String(u.formule || 'gratuite'),
+        u.onboarded ? 1 : 0,
+        String(u.cree_le || '')
+      );
+    }
+  }
+
+  if (shouldSync('dossiers') && Array.isArray(data.dossiers)) {
+    db.exec('DELETE FROM rel_dossiers');
+    const ins = db.prepare('INSERT OR REPLACE INTO rel_dossiers (id, utilisateur_id, parent_id, nom, type) VALUES (?, ?, ?, ?, ?)');
+    for (const d of data.dossiers) {
+      ins.run(Number(d.id), Number(d.utilisateur_id || 1), d.parent_id != null ? Number(d.parent_id) : null, String(d.nom || ''), String(d.type || 'dossier'));
+    }
+  }
+
+  if (shouldSync('cours') && Array.isArray(data.cours)) {
+    db.exec('DELETE FROM rel_cours');
+    const ins = db.prepare(`
+      INSERT OR REPLACE INTO rel_cours (id, utilisateur_id, dossier_id, titre, matiere_detectee, type_fichier, statut, nb_pages, empreinte, cree_le)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `);
+    for (const c of data.cours) {
+      ins.run(
+        Number(c.id),
+        Number(c.utilisateur_id || 1),
+        c.dossier_id != null ? Number(c.dossier_id) : null,
+        String(c.titre || ''),
+        String(c.matiere_detectee || ''),
+        String(c.type_fichier || 'pdf'),
+        String(c.statut || 'pret'),
+        Number(c.nb_pages || 1),
+        String(c.empreinte || ''),
+        String(c.cree_le || '')
+      );
+    }
+  }
+
+  if (shouldSync('notions') && Array.isArray(data.notions)) {
+    db.exec('DELETE FROM rel_notions');
+    const ins = db.prepare('INSERT OR REPLACE INTO rel_notions (id, cours_id, titre, page_debut, page_fin, niveau, resume) VALUES (?, ?, ?, ?, ?, ?, ?)');
+    for (const n of data.notions) {
+      ins.run(Number(n.id), Number(n.cours_id || 0), String(n.titre || ''), Number(n.page_debut || 1), Number(n.page_fin || 1), Number(n.niveau || 1), String(n.resume || '').slice(0, 600));
+    }
+  }
+
+  if (shouldSync('progression_notions') && Array.isArray(data.progression_notions)) {
+    db.exec('DELETE FROM rel_progression_notions');
+    const ins = db.prepare(`
+      INSERT OR REPLACE INTO rel_progression_notions (utilisateur_id, notion_id, maitrise, stability, difficulty, retrievability, prochaine_revision, fsrs_version)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+    `);
+    for (const p of data.progression_notions) {
+      ins.run(
+        Number(p.utilisateur_id || 1),
+        Number(p.notion_id || 0),
+        Number(p.maitrise || 0),
+        Number(p.stability || 0),
+        Number(p.difficulty || 5),
+        Number(p.retrievability || 0),
+        String(p.prochaine_revision || ''),
+        String(p.fsrs_version || '')
+      );
+    }
+  }
+
+  if (shouldSync('epreuves') && Array.isArray(data.epreuves)) {
+    db.exec('DELETE FROM rel_epreuves');
+    const ins = db.prepare('INSERT OR REPLACE INTO rel_epreuves (id, utilisateur_id, cours_id, titre, matiere, norme_code, cree_le) VALUES (?, ?, ?, ?, ?, ?, ?)');
+    for (const e of data.epreuves) {
+      ins.run(Number(e.id), Number(e.utilisateur_id || 1), e.cours_id != null ? Number(e.cours_id) : null, String(e.titre || ''), String(e.matiere || ''), String(e.norme_code || ''), String(e.cree_le || ''));
+    }
+  }
 }
 
 function buildInitialChunksForCourse(cours, allMorceaux = []) {
@@ -142,11 +300,16 @@ export function saveStoreToSqlite(data) {
 
   db.exec('BEGIN');
   try {
+    const changedKeys = new Set();
     for (const [k, v] of Object.entries(data || {})) {
       const serialized = JSON.stringify(v);
       if (savedKeySnapshots.get(k) === serialized) continue;
       upsert.run(k, serialized, now);
       savedKeySnapshots.set(k, serialized);
+      changedKeys.add(k);
+    }
+    if (changedKeys.size > 0) {
+      syncRelationalTables(db, data, changedKeys);
     }
     db.exec('COMMIT');
   } catch (err) {
@@ -174,6 +337,17 @@ export function loadStoreFromSqlite(jsonFallbackPath, createInitialStateFn) {
       if ((ftsCountRow?.cnt || 0) === 0 && Array.isArray(assembled.cours)) {
         for (const c of assembled.cours) {
           reindexCourseChunksFTS5(c.id, buildInitialChunksForCourse(c, assembled.morceaux));
+        }
+      }
+      const relCountRow = db.prepare('SELECT COUNT(*) AS cnt FROM rel_users').get();
+      if ((relCountRow?.cnt || 0) === 0) {
+        db.exec('BEGIN');
+        try {
+          syncRelationalTables(db, assembled, null);
+          db.exec('COMMIT');
+        } catch (err) {
+          db.exec('ROLLBACK');
+          throw err;
         }
       }
       return assembled;
@@ -267,10 +441,36 @@ export function deleteCourseChunkEmbeddings(coursId) {
   db.prepare('DELETE FROM chunk_embeddings WHERE cours_id = ?').run(Number(coursId));
 }
 
+export function queryUserCoursesRelational(userId) {
+  const db = getDb();
+  return db.prepare(`
+    SELECT c.id, c.utilisateur_id, c.dossier_id, d.nom AS dossier_nom, c.titre, c.matiere_detectee,
+           c.type_fichier, c.statut, c.nb_pages, c.empreinte, c.cree_le
+    FROM rel_cours c
+    LEFT JOIN rel_dossiers d ON d.id = c.dossier_id
+    WHERE c.utilisateur_id = ?
+    ORDER BY c.id DESC
+  `).all(Number(userId));
+}
+
 export function getSqliteStats() {
   const db = getDb();
   const kvCount = db.prepare('SELECT COUNT(*) AS cnt FROM kv_state').get()?.cnt || 0;
   const ftsCount = db.prepare('SELECT COUNT(*) AS cnt FROM chunks_fts').get()?.cnt || 0;
   const embCount = db.prepare('SELECT COUNT(*) AS cnt FROM chunk_embeddings').get()?.cnt || 0;
-  return { sqlite_path: SQLITE_DB_PATH, kv_keys: kvCount, fts_chunks: ftsCount, embedded_chunks: embCount };
+  const relUsers = db.prepare('SELECT COUNT(*) AS cnt FROM rel_users').get()?.cnt || 0;
+  const relCours = db.prepare('SELECT COUNT(*) AS cnt FROM rel_cours').get()?.cnt || 0;
+  const relNotions = db.prepare('SELECT COUNT(*) AS cnt FROM rel_notions').get()?.cnt || 0;
+  const relProgression = db.prepare('SELECT COUNT(*) AS cnt FROM rel_progression_notions').get()?.cnt || 0;
+  return {
+    storage_engine: 'sqlite_relational_fts5_wal',
+    sqlite_path: SQLITE_DB_PATH,
+    kv_keys: kvCount,
+    fts_chunks: ftsCount,
+    embedded_chunks: embCount,
+    rel_users: relUsers,
+    rel_cours: relCours,
+    rel_notions: relNotions,
+    rel_progression: relProgression
+  };
 }

@@ -261,6 +261,7 @@ test('Phase 7.6 : Compagnon Chouette WISE (8 états), icône ICO bureau, onboard
   const stylesCss = fs.readFileSync(path.join(ROOT, 'frontend/styles.css'), 'utf8');
   const onboardSrc = fs.readFileSync(path.join(ROOT, 'frontend/onboarding.js'), 'utf8');
   const appSrc = fs.readFileSync(path.join(ROOT, 'frontend/app.js'), 'utf8');
+  const workSrc = fs.readFileSync(path.join(ROOT, 'frontend/workspace-studios.js'), 'utf8');
 
   assert.ok(!bannedRe.test(mascotSrc) && !bannedRe.test(owlIconSvg) && !bannedRe.test(stylesCss));
   assert.ok(!/backdrop-filter/i.test(stylesCss));
@@ -275,7 +276,7 @@ test('Phase 7.6 : Compagnon Chouette WISE (8 états), icône ICO bureau, onboard
 
   // 3. Onboarding plein écran opaque & impact dynamique sur app.js
   assert.ok(stylesCss.includes('.onboarding-fullscreen') && onboardSrc.includes('protoId') && onboardSrc.includes('landingView'));
-  assert.ok(appSrc.includes('loadUserOnboardingPrefs') && appSrc.includes('btn-reset-all-courses'));
+  assert.ok(appSrc.includes('loadUserOnboardingPrefs') && (appSrc + workSrc).includes('btn-reset-all-courses'));
 
   // 4. Route POST /api/espace/reinitialiser-cours isolée sur compte jetable (sans toucher aux cours de l'utilisateur #1)
   const bibUser1Before = await (await fetch(`${BASE_URL}/api/bibliotheque`)).json();

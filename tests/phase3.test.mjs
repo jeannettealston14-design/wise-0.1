@@ -110,12 +110,13 @@ test('Phase 3.6 : Synthèse vocale neuronale Gemini 3.8 Flash TTS via POST /api/
 test('Phase 3.7 : Branding WISE, micro-interactions, diagramme SVG et notation stricte 0/20 sur charabia', () => {
   const html = fs.readFileSync(path.join(ROOT, 'frontend/index.html'), 'utf8');
   const appJs = fs.readFileSync(path.join(ROOT, 'frontend/app.js'), 'utf8');
+  const compJs = fs.readFileSync(path.join(ROOT, 'frontend/composition-studio.js'), 'utf8');
   const css = fs.readFileSync(path.join(ROOT, 'frontend/styles.css'), 'utf8');
 
   assert.equal(html.includes('>WISE</span>'), true, 'Marque WISE affichée dans la sidebar');
   assert.equal(appJs.includes('btn-ripple-wave'), true, 'Onde de clic sur boutons présente');
   assert.equal(appJs.includes('buildMasteryCurveSvg'), true, 'Courbe SVG de maîtrise présente');
-  assert.equal(appJs.includes('exam-answer-pad'), true, 'Zone rédaction composition stylée');
+  assert.equal((appJs + compJs).includes('exam-answer-pad'), true, 'Zone rédaction composition stylée');
   assert.equal(css.includes('--glass-specular'), true, 'Translucidité lumineuse présente');
   assert.equal(/backdrop-filter\s*:/i.test(css), false, 'Toujours zéro backdrop-filter');
 

@@ -80,6 +80,8 @@ import {
   deleteExamDate,
   autoGenerateSmartWeeklyPlan
 } from './modules/planning-engine.mjs';
+import { getStorageEngineInfo } from './storage-adapter.mjs';
+import { attachGeminiLiveWebSocket, LIVE_TUTOR_TOOL_DECLARATIONS } from './modules/live-ws-bridge.mjs';
 
 const SUPPORTED_LANG_NAMES = {
   fr: 'French (Français)',
@@ -351,19 +353,24 @@ function localTutorAnswer({ question, cours, notions, activeNotion, chunks }) {
     };
   }
 
-  const bestChunk = chunks[0] || { page: 1, texte: cours.pages?.[0]?.text || '' };
-  const sentences = bestChunk.texte
-    .replace(/^\[Page \d+\]\s*/i, '')
-    .split(/(?<=[.!?])\s+|\n+/)
-    .map(s => s.trim())
-    .filter(s => s.length > 20);
+  const bestChunk = chunks.find(c => !/table des mati|sommaire|\.\.\.\./i.test(c?.texte || '')) || chunks[0] || { page: 1, texte: cours.pages?.[0]?.text || '' };
+  const rawLines = String(bestChunk.texte || '')
+    .replace(/^\[(?:PAGE_PDF|Page)\s*\d+\]\s*/i, '')
+    .split(/\n+/)
+    .map(l => l.trim())
+    .filter(l => l.length > 14 && !/table des mati|sommaire|\.\.\.\.\s*\d+/i.test(l));
 
-  const keyQuote = sentences[0] || bestChunk.texte.slice(0, 110);
-  const details = sentences.slice(0, 4).join(' ');
+  const formulaLines = rawLines.filter(l => /[=∑Δ²∧]|\\frac|cos|sin|→/i.test(l)).slice(0, 2);
+  const conceptLines = rawLines.filter(l => l.length > 24).slice(0, 3);
+  const keyQuote = conceptLines[0] || bestChunk.texte.slice(0, 110);
   const targetNotion = notions.find(n => n.id === bestChunk.notion_id) || activeNotion || notions[0];
 
+  const formulaBlock = formulaLines.length
+    ? `\n\nRelations clés repérées sur la page ${bestChunk.page} :\n${formulaLines.map(f => `- $${f.replace(/^\$+|\$+$/g, '')}$`).join('\n')}`
+    : '';
+
   return {
-    texte_reponse: `D'après ton cours (Page ${bestChunk.page}, notion « ${targetNotion?.titre || cours.titre} ») :\n\n${details}\n\nEn résumé pratique : retiens bien l'idée directrice de ce passage et vérifie toujours les conditions d'application avant d'utiliser une formule en exercice.`,
+    texte_reponse: `D'après votre cours (Page ${bestChunk.page}, notion « ${targetNotion?.titre || cours.titre} ») : « ${keyQuote.slice(0, 110)} »\n\n${conceptLines.join(' ')}${formulaBlock}\n\nMode hors-ligne actif : retiens les grandeurs en unités SI et leurs conditions de validité avant toute application numérique.`,
     provenance: 'cours',
     citations: [
       {
@@ -379,7 +386,7 @@ function localTutorAnswer({ question, cours, notions, activeNotion, chunks }) {
       'Donne un exercice résolu sur ce passage',
       'Fais-moi un quiz rapide sur cette notion'
     ],
-    question_verification: `Peux-tu reformuler avec tes propres mots le point clé présenté à la page ${bestChunk.page} ?`
+    question_verification: `Peux-tu reformuler avec tes propres mots le principe clé de la page ${bestChunk.page} ?`
   };
 }
 
@@ -491,13 +498,27 @@ const server = http.createServer(async (req, res) => {
     if (pathname === '/api/sante' && req.method === 'GET') {
       const cfg = loadEnv();
       const key = cfg.GOOGLE_API_KEY || '';
+      const storageInfo = getStorageEngineInfo();
       return sendJson(res, 200, {
         statut: 'ok',
         heure_serveur: Date.now(),
         modele_ia: cfg.MODELE_IA,
         paiement_mode: cfg.PAIEMENT_MODE,
         cle_configuree: Boolean(key && !key.includes('votre_cle')),
-        type_cle: key.startsWith('AQ.') ? 'Vertex Express (AQ.*)' : key.startsWith('AIza') ? 'Google AI Studio (AIza*)' : (key ? 'Personnalisée' : 'Aucune')
+        type_cle: key.startsWith('AQ.') ? 'Vertex Express (AQ.*)' : key.startsWith('AIza') ? 'Google AI Studio (AIza*)' : (key ? 'Personnalisée' : 'Aucune'),
+        storage_engine: storageInfo.engine,
+        live_ws_ready: Boolean(key && !key.includes('votre_cle'))
+      });
+    }
+
+    if (pathname === '/api/live/status' && req.method === 'GET') {
+      const cfg = loadEnv();
+      const key = cfg.GOOGLE_API_KEY || '';
+      return sendJson(res, 200, {
+        live_ws_ready: Boolean(key && !key.includes('votre_cle')),
+        model: 'gemini-3.8-live',
+        ws_path: '/ws/live-tutor',
+        tools: LIVE_TUTOR_TOOL_DECLARATIONS.map(t => t.name)
       });
     }
 
@@ -1828,6 +1849,7 @@ const server = http.createServer(async (req, res) => {
 INTERDICTION ABSOLUE : ne découpe JAMAIS mécaniquement ta réponse en étapes scolaires artificielles type « Phase 1 / Phase 2 / Étape 3 / Concept scientifique » ou titres robotiques imposés. Adapte ton développement naturellement à la question :
 
 1. **Si l'apprenant te demande d'expliquer une notion, un phénomène ou un chapitre**, traite-le **de A à Z en profondeur** dans un ensemble fluide et ultra-concret :
+   - **Figure authentique du support PDF** : si l'explication s'appuie sur un schéma, graphique ou illustration déjà présent sur une page du document PDF, émets la balise \`[FIGURE_PDF page=X x=4 y=10 w=92 h=52]\` (avec \`X\` le vrai numéro \`PAGE_PDF\` et des coordonnées approximatives en pourcentage) pour que WISE recadre et affiche directement l'image originale du manuel dans la conversation.
    - **Sens réel & ancrage PDF** : explique d'abord clairement le phénomène ou le concept (pourquoi il existe, ce qui se passe concrètement dans la discipline) en partant du document avec une citation exacte \`D'après votre cours (Page X) : « extrait exact de 6 à 14 mots »\` où X est STRICTEMENT le numéro de la balise \`[PAGE_PDF X]\` (jamais le numéro imprimé dans la marge du livre ni le sommaire), puis **va plus loin que le PDF** avec toute la richesse scientifique ou technique utile — sans jamais couper artificiellement avec un tic « Complément scientifique : ».
    - **Formules exactes & Mode d'emploi complet** : écris chaque formule clé en LaTeX propre (\`$$...$$\`), nomme chaque variable avec son **unité SI** et son **mode d'emploi concret** (quand l'utiliser, comment l'appliquer en exercice, conditions de validité et pièges à éviter).
    - **Schéma / Carte visuelle intégrée** : dès qu'une visualisation éclaire le phénomène ou résume les liens clés (toutes matières : physique, mécanique, biologie, chimie, maths, économie, info...), insère un bloc \`\`\`wise-diagram contenant un JSON valide sur 1 type parmi \`motion_trajectory\`, \`vectors_forces\`, \`circuit\`, \`graph_curve\`, \`geometry\`, \`formula_triangle\`, \`comparison_matrix\`, \`timeline_cycle\`, \`concept_map\`, \`process_flow\` ou \`scene_canvas\` (ex: \`\`\`wise-diagram\n{"type":"scene_canvas","titre":"...","config":{"shapes":[{"kind":"ellipse","cx":200,"cy":145,"rx":85,"ry":50,"label":"..."},{"kind":"arrow","x1":290,"y1":145,"x2":410,"y2":145,"label":"..."}]}}\n\`\`\`).
@@ -2868,6 +2890,7 @@ ${prisme_prompt ? `Focus demandé : ${prisme_prompt}` : ''}`,
 
 const cfg = loadEnv();
 const PORT = Number(cfg.PORT) || 3000;
+attachGeminiLiveWebSocket(server, { loadEnv, store, getAuthUser, isLoopbackAddress, GEMINI_TTS_VOICES });
 server.listen(PORT, '0.0.0.0', () => {
   console.log(`========================================================`);
   console.log(` WISE (Version Locale) démarré sur :`);

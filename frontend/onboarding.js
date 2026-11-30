@@ -79,8 +79,19 @@ export function openOnboardingWizard(ctx, { force = false } = {}) {
   if (matchedSysIdx >= 0) draft.systemIdx = matchedSysIdx;
 
   host.classList.remove('hidden');
+  let previewingVoiceId = null;
+
+  const voiceSampleText = lang => ({
+    en: 'Hello, I am WISE, your study companion. Here is a quick preview of my voice.',
+    es: 'Hola, soy WISE, tu compañero de estudio. Así suena mi voz.',
+    de: 'Hallo, ich bin WISE, dein Lernbegleiter. So klingt meine Stimme.',
+    pt: 'Olá, eu sou WISE, seu parceiro de estudos. Esta é a minha voz.',
+    ar: 'مرحباً، أنا وايز، رفيقك في الدراسة. هذا نموذج لصوتي.'
+  }[lang] || 'Bonjour, je suis WISE, ton compagnon d’étude. Voici un aperçu de ma voix.');
 
   const closeWizard = (markDone = true) => {
+    sensory.stopCurrentAudio();
+    previewingVoiceId = null;
     host.classList.add('hidden');
     host.innerHTML = '';
     if (markDone) localStorage.setItem('ap_onboarding_done', '1');
@@ -114,13 +125,16 @@ export function openOnboardingWizard(ctx, { force = false } = {}) {
             </button>
           `).join('')}
         </div>
-        <div class="onboard-label" style="margin-top:14px;">Voix neuronale Gemini</div>
+        <div class="onboard-label" style="margin-top:14px;">Voix neuronale Gemini (clique « Écouter » pour tester avant de choisir)</div>
         <div class="onboard-choice-grid cols-2">
           ${GEMINI_VOICE_PRESETS.slice(0, 4).map(v => `
-            <button type="button" class="onboard-choice-card ${draft.voix === v.id ? 'selected' : ''}" data-pick-voice="${escapeHtml(v.id)}">
-              <strong>${escapeHtml(v.label)}</strong>
+            <div role="button" tabindex="0" class="onboard-choice-card ${draft.voix === v.id ? 'selected' : ''}" data-pick-voice="${escapeHtml(v.id)}">
+              <div style="display:flex; width:100%; align-items:center; justify-content:space-between; gap:8px;">
+                <strong>${escapeHtml(v.label)}</strong>
+                <button type="button" class="voice-preview-chip ${previewingVoiceId === v.id ? 'playing' : ''}" data-preview-voice="${escapeHtml(v.id)}">${previewingVoiceId === v.id ? 'Stop' : 'Écouter'}</button>
+              </div>
               <span>Voix active en appel vocal</span>
-            </button>
+            </div>
           `).join('')}
         </div>
       `;
@@ -241,6 +255,35 @@ export function openOnboardingWizard(ctx, { force = false } = {}) {
         localStorage.setItem('ap_voice_uri', draft.voix);
         populateVoicePicker?.();
         renderStep();
+      });
+    });
+
+    host.querySelectorAll('[data-preview-voice]').forEach(btn => {
+      btn.addEventListener('click', ev => {
+        ev.stopPropagation();
+        const vid = btn.dataset.previewVoice;
+        if (previewingVoiceId === vid) {
+          sensory.stopCurrentAudio();
+          previewingVoiceId = null;
+          renderStep();
+          return;
+        }
+        draft.voix = vid;
+        sensory.preferredVoiceURI = vid;
+        localStorage.setItem('ap_voice_uri', vid);
+        populateVoicePicker?.();
+        previewingVoiceId = vid;
+        setWiseMascotState('speaking', 'Explication');
+        renderStep();
+        sensory.speakStandalone(voiceSampleText(draft.langue), {
+          onFinished: () => {
+            if (previewingVoiceId === vid) {
+              previewingVoiceId = null;
+              setWiseMascotState('listening', 'Écoute');
+              if (!host.classList.contains('hidden')) renderStep();
+            }
+          }
+        });
       });
     });
 
