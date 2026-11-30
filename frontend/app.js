@@ -75,6 +75,10 @@ const state = {
   visualSheetsCache: {},
   deepDossiersCache: {},
   editingNoteId: null,
+  resumeScope: 'chapitre',
+  resumeLength: 'detaille',
+  fcConfidence: null,
+  showNewSubjectInput: false,
   // Studio Exercices & Quiz
   exoMode: 'progression', // 'progression' | 'quiz' | 'erreurs'
   quizFormat: 'mixte',
@@ -308,9 +312,17 @@ function renderSubjectBar() {
         </button>
       `;
     }).join('')}
-    <button type="button" class="seg-item" id="top-add-subject" title="Nouvelle matière">
-      ${icon('plus', 13)}
-    </button>
+    ${state.showNewSubjectInput ? `
+      <form id="inline-subject-form" class="inline-subject-pop">
+        <input type="text" id="inline-subject-name" placeholder="Nom de la matière…" required />
+        <button type="submit" class="btn-primary btn-xs">Ajouter</button>
+        <button type="button" class="btn-outline btn-xs" id="inline-subject-cancel">${icon('x', 11)}</button>
+      </form>
+    ` : `
+      <button type="button" class="seg-item" id="top-add-subject" title="Nouvelle matière">
+        ${icon('plus', 13)}
+      </button>
+    `}
   `;
 
   container.querySelectorAll('[data-subj-id]').forEach(btn => {
@@ -329,10 +341,23 @@ function renderSubjectBar() {
     });
   });
 
-  container.querySelector('#top-add-subject')?.addEventListener('click', async () => {
-    const nom = prompt('Nouvelle matière :');
-    if (!nom?.trim()) return;
+  container.querySelector('#top-add-subject')?.addEventListener('click', () => {
+    state.showNewSubjectInput = true;
+    renderSubjectBar();
+    document.getElementById('inline-subject-name')?.focus();
+  });
+
+  container.querySelector('#inline-subject-cancel')?.addEventListener('click', () => {
+    state.showNewSubjectInput = false;
+    renderSubjectBar();
+  });
+
+  container.querySelector('#inline-subject-form')?.addEventListener('submit', async e => {
+    e.preventDefault();
+    const nom = container.querySelector('#inline-subject-name')?.value?.trim();
+    if (!nom) return;
     const res = await api('/api/dossiers', { method: 'POST', body: JSON.stringify({ nom }) });
+    state.showNewSubjectInput = false;
     await refreshCoreData();
     state.activeDossierId = res.dossier.id;
     renderSubjectBar();
@@ -2866,10 +2891,6 @@ function applyTheme(themeName) {
   document.documentElement.dataset.theme = normalized;
   localStorage.setItem('ap_theme', normalized);
 
-  const topThemeBtn = document.getElementById('btn-topbar-theme');
-  if (topThemeBtn) {
-    topThemeBtn.innerHTML = `${icon('sunMoon', 13)} <span>${cleanText(normalized === 'dark' ? t('theme_night_active') : t('theme_day'))}</span>`;
-  }
   const sideThemeBtn = document.getElementById('btn-theme-toggle');
   if (sideThemeBtn) {
     sideThemeBtn.innerHTML = `<span data-icon="sunMoon">${icon('sunMoon', 15)}</span><span>${cleanText(normalized === 'dark' ? t('theme_day') : t('theme_night'))}</span>`;
@@ -2882,7 +2903,6 @@ function toggleTheme() {
 }
 
 document.getElementById('btn-theme-toggle')?.addEventListener('click', toggleTheme);
-document.getElementById('btn-topbar-theme')?.addEventListener('click', toggleTheme);
 document.getElementById('topbar-lang-select')?.addEventListener('change', async e => {
   await applyUILanguage(e.target.value, true);
   await renderApp();

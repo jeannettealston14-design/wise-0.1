@@ -1,9 +1,26 @@
-// Studio Modulaire Fiches & Dossiers Cognitifs (Persistance SQLite, Notes Personnelles, Cartes FSRS & Export)
-import { callGeminiFromBrowser } from './gemini-client.js';
-import { buildLanguageDirective } from './i18n.js';
-import { sensory } from './voice-engine.js';
+// Studio Modulaire Fiches de Révision Haute Densité, Résumés & Fiches de Lecture A->Z, Notes & Cartes FSRS-6
 import { icon, stripKeyboardEmojis } from './icons.js';
 import { computeFsrsMetrics, buildLocalDeepCognitiveDossier } from './cognitive-engine.js';
+import { renderScientificDiagramSvg, sanitizeLatexText, stripOuterMathDelimiters } from './diagram-engine.js';
+
+function isTocLineClean(txt) {
+  const s = String(txt || '').trim();
+  return (
+    /^(?:[IVX]+\s+)?table des mati[èe]res|\bsommaire\b|\btable of contents\b/i.test(s) ||
+    /(?:\.\s*){3,}\d*\s*$/.test(s) ||
+    /^\d+(?:\.\d+){1,3}\s+.+\s+\d{1,3}\s*$/.test(s)
+  );
+}
+
+function formatRichSheetText(str, cleanText) {
+  return cleanText(sanitizeLatexText(str || ''));
+}
+
+function renderSheetEquationBlock(rawLatex, escapeHtml) {
+  const pure = stripOuterMathDelimiters(rawLatex);
+  if (!pure) return '';
+  return `<div class="formula-katex-big">$$${escapeHtml(pure)}$$</div>`;
+}
 
 export async function renderFichesAndDossiersHubModule(root, ctx) {
   const { state, api, cleanText, openUploadModal } = ctx;
@@ -14,7 +31,6 @@ export async function renderFichesAndDossiersHubModule(root, ctx) {
     return;
   }
 
-  // Hydrate les fiches visuelles, dossiers cognitifs et notes sauvegardés depuis SQLite
   try {
     const bundle = await api(`/api/cours/${d.cours.id}/studio`);
     for (const s of bundle.visual_sheets || []) {
@@ -46,8 +62,8 @@ export async function renderFichesAndDossiersHubModule(root, ctx) {
         </div>
 
         <div class="toolbar-segments">
-          <button type="button" class="seg-item ${state.fichesMode === 'visuelles' ? 'active' : ''}" data-fmode="visuelles">${icon('layoutGrid', 13)} Fiches visuelles</button>
-          <button type="button" class="seg-item ${state.fichesMode === 'dossiers' ? 'active' : ''}" data-fmode="dossiers">${icon('brain', 13)} Dossiers cognitifs</button>
+          <button type="button" class="seg-item ${state.fichesMode === 'visuelles' ? 'active' : ''}" data-fmode="visuelles">${icon('layoutGrid', 13)} Fiche de révision</button>
+          <button type="button" class="seg-item ${state.fichesMode === 'dossiers' ? 'active' : ''}" data-fmode="dossiers">${icon('bookOpen', 13)} Résumé &amp; Fiche de lecture</button>
           <button type="button" class="seg-item ${state.fichesMode === 'notes' ? 'active' : ''}" data-fmode="notes">${icon('fileText', 13)} Mes notes (${notesCount})</button>
           <button type="button" class="seg-item ${state.fichesMode === 'fsrs' ? 'active' : ''}" data-fmode="fsrs">${icon('layers', 13)} Cartes FSRS (${d.cartes_count})</button>
         </div>
@@ -94,7 +110,7 @@ export function renderFichesHubStageModule(stageEl, d, ctx) {
 }
 
 export async function renderVisualChapterSheetModule(box, d, ctx, hideSelector = false) {
-  const { state, api, cleanText, escapeHtml, showToast, aller_a, renderMathInElementSafe, buildCognitiveAdaptationDirective } = ctx;
+  const { state, api, cleanText, escapeHtml, showToast, aller_a, renderMathInElementSafe } = ctx;
   const activeNotion = d.notions.find(n => n.id === state.activeNotionId) || d.notions[0];
   const cacheKey = `${d.cours.id}_${activeNotion?.id || 'all'}_t${state.calibration.currentTier}`;
   const sheet = state.visualSheetsCache[cacheKey];
@@ -102,9 +118,9 @@ export async function renderVisualChapterSheetModule(box, d, ctx, hideSelector =
   box.innerHTML = `
     <div style="display:flex; justify-content:space-between; gap:8px; align-items:center; flex-wrap:wrap; margin-bottom:12px;">
       ${hideSelector ? `
-        <div style="display:flex; gap:6px; align-items:center;">
-          <span class="subtle-badge blue">Double encodage (Paivio & Mayer)</span>
-          ${sheet ? '<span class="subtle-badge green">Sauvegardée</span>' : ''}
+        <div style="display:flex; gap:6px; align-items:center; flex-wrap:wrap;">
+          <span class="subtle-badge blue">Fiche d'examen haute densité</span>
+          ${sheet ? '<span class="subtle-badge green">Synthèse IA prête</span>' : '<span class="subtle-badge">Aperçu instantané hors sommaire</span>'}
           <button type="button" class="btn-outline btn-xs" id="vs-open-pdf">${icon('crosshair', 12)} Voir Page ${activeNotion?.page_debut || 1} dans le PDF</button>
         </div>
       ` : `
@@ -113,12 +129,12 @@ export async function renderVisualChapterSheetModule(box, d, ctx, hideSelector =
         </select>
       `}
       <div style="display:flex; gap:6px;">
-        <button type="button" class="btn-primary btn-sm" id="btn-build-visual-sheet">${icon('sparkles', 13)} ${sheet ? 'Régénérer via Gemini' : 'Générer via Gemini'}</button>
+        <button type="button" class="btn-primary btn-sm" id="btn-build-visual-sheet">${icon('sparkles', 13)} ${sheet ? 'Régénérer la fiche (IA)' : 'Générer la fiche complète (IA)'}</button>
         <button type="button" class="btn-outline btn-sm" id="btn-print-sheet">${icon('printer', 13)} Imprimer</button>
       </div>
     </div>
     <div id="visual-sheet-stage">
-      ${sheet ? renderVisualSheetHtmlModule(sheet, ctx) : buildInstantVisualSheetPreviewModule(d, activeNotion, ctx)}
+      ${sheet ? renderRichStudySheetHtml(sheet, ctx) : buildInstantVisualSheetPreviewModule(d, activeNotion, ctx)}
     </div>
   `;
 
@@ -127,9 +143,26 @@ export async function renderVisualChapterSheetModule(box, d, ctx, hideSelector =
     aller_a({ notionId: activeNotion?.id, page: activeNotion?.page_debut || 1, extrait: activeNotion?.titre || '', force: true });
   });
 
+  box.querySelectorAll('[data-sheet-page]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      aller_a({ notionId: activeNotion?.id, page: Number(btn.dataset.sheetPage) || 1, extrait: btn.dataset.sheetExtrait || '', force: true });
+    });
+  });
+
+  box.querySelectorAll('[data-reveal-check]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const idx = btn.dataset.revealCheck;
+      const ansEl = box.querySelector(`[data-check-ans="${idx}"]`);
+      if (!ansEl) return;
+      const hidden = ansEl.classList.toggle('hidden');
+      btn.textContent = hidden ? 'Voir la réponse' : 'Masquer la réponse';
+    });
+  });
+
   const mmdBox = box.querySelector('#vs-mermaid-box');
   if (sheet?.mermaid_code) renderMermaidInBoxModule(mmdBox, sheet.mermaid_code, escapeHtml);
   else if (mmdBox?.dataset?.mmd) renderMermaidInBoxModule(mmdBox, mmdBox.dataset.mmd, escapeHtml);
+
   renderMathInElementSafe(box.querySelector('#visual-sheet-stage'));
 
   box.querySelector('#vs-select-notion')?.addEventListener('change', e => {
@@ -140,71 +173,39 @@ export async function renderVisualChapterSheetModule(box, d, ctx, hideSelector =
   box.querySelector('#btn-build-visual-sheet')?.addEventListener('click', async e => {
     const btn = e.currentTarget;
     btn.disabled = true;
-    btn.textContent = 'Génération…';
+    btn.textContent = 'Synthèse & infographie en cours…';
     try {
       const nObj = d.notions.find(n => n.id === state.activeNotionId) || d.notions[0];
-      const pagesSlice = d.cours.pages
-        .filter(p => p.page >= (nObj?.page_debut || 1) && p.page <= Math.min((nObj?.page_debut || 1) + 4, d.cours.nb_pages))
-        .map(p => `[Page ${p.page}]\n${p.text}`)
-        .join('\n\n')
-        .slice(0, 18000);
-
-      const gemRes = await callGeminiFromBrowser({
-        systemInstruction: `Synthétise cette leçon en une Fiche Visuelle à double encodage (Paivio & Mayer) haute densité, sans aucun emoji. Cite les pages sources.\n${buildCognitiveAdaptationDirective(state.calibration)}\n${buildLanguageDirective(state.lang)}`,
-        userPrompt: `Chapitre : ${nObj?.titre || d.cours.titre}\nContenu PDF :\n${pagesSlice}`,
-        jsonSchema: {
-          type: 'OBJECT',
-          properties: {
-            titre: { type: 'STRING' },
-            image_mentale: { type: 'STRING' },
-            analogie_express: { type: 'STRING' },
-            formules_cles: {
-              type: 'ARRAY',
-              items: {
-                type: 'OBJECT',
-                properties: { expression: { type: 'STRING' }, sens_physique: { type: 'STRING' } },
-                required: ['expression', 'sens_physique']
-              }
-            },
-            vrai_vs_faux: {
-              type: 'OBJECT',
-              properties: { a_retenir: { type: 'STRING' }, piege_a_eviter: { type: 'STRING' } },
-              required: ['a_retenir', 'piege_a_eviter']
-            },
-            etapes_methode: { type: 'ARRAY', items: { type: 'STRING' } },
-            mermaid_code: { type: 'STRING' },
-            defi_flash: { type: 'STRING' }
-          },
-          required: ['titre', 'image_mentale', 'analogie_express', 'formules_cles', 'vrai_vs_faux', 'etapes_methode', 'defi_flash']
-        }
-      });
-
-      state.visualSheetsCache[cacheKey] = gemRes.data;
-      await api('/api/fiches-studio/visuelle', {
+      const res = await api('/api/fiches-studio/generer-fiche', {
         method: 'POST',
-        body: JSON.stringify({ cours_id: d.cours.id, notion_id: nObj?.id || null, tier: state.calibration.currentTier, data: gemRes.data })
-      }).catch(() => {});
-
-      sensory.playEarcon('success');
-      renderVisualChapterSheetModule(box, d, ctx, hideSelector);
-      showToast('Fiche visuelle générée et sauvegardée.');
-    } catch {
-      showToast('Fiche structurée directement depuis le chapitre.');
+        body: JSON.stringify({
+          cours_id: d.cours.id,
+          notion_id: nObj?.id || null,
+          mode: 'fiche_revision',
+          longueur: 'detaille',
+          tier: state.calibration.currentTier,
+          forcer: Boolean(sheet),
+          langue: state.lang
+        })
+      });
+      if (res.fiche) {
+        state.visualSheetsCache[cacheKey] = res.fiche;
+      }
+      if (ctx.sensory) ctx.sensory.playEarcon('success');
+      await renderVisualChapterSheetModule(box, d, ctx, hideSelector);
+      showToast('Fiche de révision générée sans sommaire et sauvegardée.');
+    } catch (err) {
+      showToast(err.message || 'Erreur lors de la synthèse de la fiche.');
     } finally {
-      btn.disabled = false;
-      btn.innerHTML = `${icon('sparkles', 13)} Régénérer via Gemini`;
+      if (btn.isConnected) btn.disabled = false;
     }
   });
 }
 
 function buildInstantVisualSheetPreviewModule(d, notion, ctx) {
   const startP = notion?.page_debut || 1;
-  const endP = Math.min(d.cours.nb_pages, notion?.page_fin || startP + 4);
-  const rawSlice = d.cours.pages.filter(p => p.page >= startP && p.page <= endP);
-  const isTocLine = txt =>
-    /^(?:[IVX]+\s+)?table des mati[èe]res|\bsommaire\b|\btable of contents\b/i.test(txt) ||
-    /(?:\.\s*){3,}\d*\s*$/.test(txt) ||
-    /^\d+(?:\.\d+){1,3}\s+.+\s+\d{1,3}\s*$/.test(txt);
+  const endP = Math.min(d.cours.nb_pages || 1, notion?.page_fin || startP + 4);
+  const rawSlice = (d.cours.pages || []).filter(p => p.page >= startP && p.page <= endP);
 
   let lines = rawSlice
     .flatMap(p =>
@@ -212,292 +213,406 @@ function buildInstantVisualSheetPreviewModule(d, notion, ctx) {
         .split(/\n+/)
         .map(l => ({ page: p.page, text: l.trim().replace(/^Ñ\s*/, '') }))
     )
-    .filter(x => x.text.length > 20 && !isTocLine(x.text));
+    .filter(x => x.text.length > 22 && !isTocLineClean(x.text));
 
-  if (lines.length < 3 && d.cours.pages.length > endP) {
+  if (lines.length < 3 && (d.cours.pages || []).length > 0) {
     const lessonFallback = d.cours.pages
-      .filter(p => p.page > endP && !/(?:\.\s*){3,}/.test(String(p.text || '').slice(0, 300)))
-      .slice(0, 4);
+      .filter(p => !/(?:\.\s*){4,}/.test(String(p.text || '').slice(0, 350)))
+      .slice(0, 5);
     const extra = lessonFallback
       .flatMap(p =>
         String(p.text || '')
           .split(/\n+/)
           .map(l => ({ page: p.page, text: l.trim().replace(/^Ñ\s*/, '') }))
       )
-      .filter(x => x.text.length > 24 && !isTocLine(x.text));
+      .filter(x => x.text.length > 24 && !isTocLineClean(x.text));
     lines = [...lines, ...extra];
   }
 
   const extractedFormulas = (Array.isArray(notion?.formules) ? notion.formules : [])
     .map(f => (typeof f === 'string' ? f : f.text))
-    .filter(f => !isTocLine(String(f || '')))
+    .filter(f => !isTocLineClean(String(f || '')))
     .slice(0, 4);
   const extractedDefs = (Array.isArray(notion?.definitions) ? notion.definitions : [])
     .map(df => (typeof df === 'string' ? df : df.text))
-    .filter(df => !isTocLine(String(df || '')))
-    .slice(0, 3);
+    .filter(df => !isTocLineClean(String(df || '')))
+    .slice(0, 4);
   const extractedLessons = Array.isArray(notion?.lecons) ? notion.lecons.slice(0, 4) : [];
 
   const matchedFormulaLines = lines
     .filter(x => /[=∑Δ²∧]|cos|sin|loi|théorème/i.test(x.text))
     .slice(0, 4)
-    .map(x => ({ expression: x.text.slice(0, 105), sens_physique: `Page ${x.page} — relation clé extraite du chapitre.` }));
+    .map(x => ({
+      titre_loi: `Relation (Page ${x.page})`,
+      equation_latex: x.text.slice(0, 120),
+      variables_unites: `Grandeurs extraites à la page ${x.page}.`,
+      quand_utiliser: 'Clique sur « Générer la fiche complète (IA) » pour décoder toutes les variables et unités SI.',
+      piege_classique: 'Vérifier les conditions de validité du cours.'
+    }));
 
-  const formulaEntries = [
-    ...extractedFormulas.map(f => ({ expression: String(f).slice(0, 105), sens_physique: `Pages ${startP}–${endP} — relation structurante du cours.` })),
+  const formulaDecoded = [
+    ...extractedFormulas.map((f, i) => ({
+      titre_loi: `Formule clé ${i + 1}`,
+      equation_latex: String(f).slice(0, 120),
+      variables_unites: `Pages ${startP}–${endP} du document.`,
+      quand_utiliser: 'Clique sur « Générer la fiche complète (IA) » pour obtenir le mode d’emploi détaillé.',
+      piege_classique: 'Toujours vérifier la cohérence des unités SI.'
+    })),
     ...matchedFormulaLines
   ].slice(0, 4);
 
-  const safeTitle = String(notion?.titre || d.cours.titre).replace(/["[\]()]/g, '').slice(0, 34);
-  const flowLabels = extractedLessons.length >= 2
-    ? extractedLessons.map((l, idx) => `${idx + 1}. ${String(l.titre || l).slice(0, 26)}`)
-    : [`1. Cadre (p.${startP})`, `2. ${safeTitle}`, '3. Relations & Preuves', '4. Cas pratique'];
+  const schemaDiagram = {
+    type: 'concept_map',
+    titre: `Carte mentale — ${notion?.titre || d.cours.titre}`,
+    legende: 'Aperçu immédiat depuis les pages de leçon (sommaire exclu).',
+    config: {
+      center: String(notion?.titre || d.cours.titre).slice(0, 26),
+      nodes: extractedLessons.length >= 2
+        ? extractedLessons.map(l => ({ label: String(l.titre || l).slice(0, 20), detail: `Page ${l.page || startP}` }))
+        : [
+            { label: 'Notions clés', detail: `Pages ${startP}–${endP}` },
+            { label: 'Formules & SI', detail: `${formulaDecoded.length} repère(s)` },
+            { label: 'Exemple', detail: 'Application' },
+            { label: 'Pièges', detail: 'Vérification' }
+          ]
+    }
+  };
 
-  const mmd = `flowchart LR\n  ${flowLabels.map((lbl, i) => `N${i}["${lbl.replace(/"/g, '')}"]`).join(' --> ')}`;
-
-  return renderVisualSheetHtmlModule({
+  return renderRichStudySheetHtml({
     titre: notion?.titre || d.cours.titre,
-    image_mentale: notion?.resume || extractedDefs[0] || lines.slice(0, 2).map(x => x.text).join(' — '),
-    analogie_express: extractedDefs[0]
-      ? `À partir du texte (p. ${startP}) : ${extractedDefs[0]}`
-      : `Relier chaque notion de « ${notion?.titre || d.cours.titre} » à sa cause et à ses conditions d'application (pages ${startP} à ${endP}).`,
-    formules_cles: formulaEntries.length
-      ? formulaEntries
-      : lines.slice(0, 3).map(x => ({ expression: x.text.slice(0, 105), sens_physique: `Repère clé (Page ${x.page})` })),
-    vrai_vs_faux: {
-      a_retenir: extractedDefs[1] || extractedDefs[0] || lines[0]?.text || `Maîtriser le mécanisme central de « ${notion?.titre || d.cours.titre} » (p. ${startP}).`,
-      piege_a_eviter: 'Appliquer un résultat hors de ses hypothèses de validité ou confondre signe, unité et sens de variation.'
-    },
-    etapes_methode: extractedLessons.length >= 2
-      ? extractedLessons.slice(0, 4).map(l => `${l.titre || l}${l.page ? ` (Page ${l.page})` : ''}`)
-      : [
-          `1. Poser le cadre et les données exactes du passage (Page ${startP}).`,
-          `2. Relier la notion aux lois clés du chapitre sans sauter d’étape.`,
-          `3. Vérifier la cohérence du résultat, le signe et les unités.`
-        ],
-    mermaid_code: mmd,
-    defi_flash: `Restituer de mémoire les points directeurs de « ${notion?.titre || d.cours.titre} » (pages ${startP}–${endP}) puis cliquer sur « Générer via Gemini ».`
+    resume_executif: notion?.resume || extractedDefs[0] || lines.slice(0, 2).map(x => x.text).join(' — ') || `Aperçu prêt pour « ${notion?.titre || d.cours.titre} ».`,
+    objectifs_maitrise: extractedLessons.length
+      ? extractedLessons.map(l => `${l.titre || l} (Page ${l.page || startP})`)
+      : [`Identifier les concepts centraux des pages ${startP} à ${endP}.`],
+    definitions_essentielles: (extractedDefs.length ? extractedDefs : lines.slice(0, 3).map(x => x.text)).map((txt, i) => ({
+      terme: `Point essentiel ${i + 1}`,
+      definition_claire: txt,
+      exemple_concret: '',
+      page_source: lines[i]?.page || startP
+    })),
+    formulaire_decode: formulaDecoded.length ? formulaDecoded : [],
+    schema_diagram: schemaDiagram,
+    pieges_examen: ['Clique sur « Générer la fiche complète (IA) » ci-dessus pour produire la fiche haute densité complète avec formules KaTeX, exemple résolu et auto-test.'],
+    auto_test_flash: []
   }, ctx);
 }
 
-function renderVisualSheetHtmlModule(s, { cleanText, escapeHtml }) {
+function renderRichStudySheetHtml(s, ctx) {
+  const { cleanText, escapeHtml } = ctx;
+  // Support rétro-compatible si d'anciennes fiches Phase 3/4 existent déjà en SQLite
+  if (!s.formulaire_decode && !s.plan_structure && (s.image_mentale || s.formules_cles)) {
+    return `
+      <div class="sheet-grid">
+        <div class="sheet-cell full tone-blue">
+          <div class="section-label"><span class="tone-lbl-blue">${icon('lightbulb', 13)} Synthèse</span></div>
+          <div style="font-weight:600; font-size:15.5px; margin-bottom:6px;">${cleanText(s.titre)}</div>
+          <p style="margin:0; font-size:13.5px; line-height:1.6;">${formatRichSheetText(s.image_mentale, cleanText)}</p>
+        </div>
+        <div class="sheet-cell full tone-teal">
+          <div class="section-label"><span class="tone-lbl-teal">${icon('functionSquare', 13)} Formules &amp; Notions</span></div>
+          <div class="formula-grid">
+            ${(s.formules_cles || []).map(f => `
+              <div class="formula-item">
+                <div style="font-weight:600; margin-bottom:3px;">${formatRichSheetText(f.expression, cleanText)}</div>
+                <div style="font-size:12px; color:var(--text-muted);">${formatRichSheetText(f.sens_physique, cleanText)}</div>
+              </div>
+            `).join('')}
+          </div>
+        </div>
+        ${s.mermaid_code ? `
+          <div class="sheet-cell full tone-slate">
+            <div class="section-label"><span>${icon('gitBranch', 13)} Architecture visuelle</span></div>
+            <div id="vs-mermaid-box" data-mmd="${escapeHtml(s.mermaid_code)}" style="padding:6px; overflow-x:auto;"></div>
+          </div>
+        ` : ''}
+      </div>
+    `;
+  }
+
   return `
-    <div class="sheet-grid">
-      <div class="sheet-cell full tone-blue">
-        <div class="section-label"><span class="tone-lbl-blue">${icon('lightbulb', 13)} Modèle mental de la leçon</span></div>
-        <div style="font-weight:600; font-size:15.5px; margin-bottom:6px;">${cleanText(s.titre)}</div>
-        <p style="margin:0; font-size:13.5px; line-height:1.6;">${cleanText(s.image_mentale)}</p>
-        <div class="sheet-tip-box">
-          <strong>Repère intuitif :</strong> ${cleanText(s.analogie_express)}
+    <div class="study-sheet-doc">
+      <section class="study-hero-card">
+        <div class="section-label">
+          <span class="tone-lbl-blue">${icon('lightbulb', 13)} L'essentiel à retenir</span>
+          ${Array.isArray(s.pages_sources) && s.pages_sources.length ? `<span class="subtle-badge">Pages PDF : ${s.pages_sources.join(', ')}</span>` : ''}
         </div>
-      </div>
+        <h2 style="margin:4px 0 8px; font-size:18px; letter-spacing:-0.015em;">${cleanText(s.titre)}</h2>
+        <p style="margin:0 0 10px; font-size:14px; line-height:1.68;">${formatRichSheetText(s.resume_executif || '', cleanText)}</p>
+        ${Array.isArray(s.objectifs_maitrise) && s.objectifs_maitrise.length ? `
+          <div style="display:flex; flex-direction:column; gap:5px; margin-top:8px;">
+            ${s.objectifs_maitrise.map(o => `<div style="font-size:13px; display:flex; align-items:flex-start; gap:7px;">${icon('checkCircle', 14)} <span>${formatRichSheetText(o, cleanText)}</span></div>`).join('')}
+          </div>
+        ` : ''}
+      </section>
 
-      <div class="sheet-cell full tone-teal">
-        <div class="section-label"><span class="tone-lbl-teal">${icon('functionSquare', 13)} Éléments clés & Relations décodées</span></div>
-        <div class="formula-grid">
-          ${(s.formules_cles || []).map(f => `
-            <div class="formula-item">
-              <div style="font-weight:600; margin-bottom:3px;">${cleanText(f.expression)}</div>
-              <div style="font-size:11.5px; color:var(--text-muted);">${cleanText(f.sens_physique)}</div>
+      ${s.schema_diagram ? renderScientificDiagramSvg(s.schema_diagram) : ''}
+
+      ${Array.isArray(s.formulaire_decode) && s.formulaire_decode.length ? `
+        <section class="study-section-card">
+          <div class="section-label"><span class="tone-lbl-teal">${icon('functionSquare', 13)} Formulaire Décodé (Équations, Unités SI &amp; Mode d'emploi)</span></div>
+          <div class="formula-decode-grid">
+            ${s.formulaire_decode.map(f => `
+              <div class="formula-decode-card">
+                <div style="font-weight:700; font-size:13.5px; color:var(--text-main);">${formatRichSheetText(f.titre_loi || 'Loi clé', cleanText)}</div>
+                ${renderSheetEquationBlock(f.equation_latex || '', escapeHtml)}
+                <div style="font-size:12.5px; line-height:1.55;"><strong>Variables &amp; SI :</strong> ${formatRichSheetText(f.variables_unites || '', cleanText)}</div>
+                ${f.quand_utiliser ? `<div style="font-size:12.5px; line-height:1.55; color:var(--text-muted);"><strong>Quand l'utiliser :</strong> ${formatRichSheetText(f.quand_utiliser, cleanText)}</div>` : ''}
+                ${f.piege_classique ? `<div style="font-size:12px; color:#b45309; background:var(--amber-soft); padding:6px 8px; border-radius:6px;"><strong>Piège :</strong> ${formatRichSheetText(f.piege_classique, cleanText)}</div>` : ''}
+              </div>
+            `).join('')}
+          </div>
+        </section>
+      ` : ''}
+
+      ${Array.isArray(s.definitions_essentielles) && s.definitions_essentielles.length ? `
+        <section class="study-section-card">
+          <div class="section-label"><span class="tone-lbl-green">${icon('bookOpen', 13)} Définitions Clés &amp; Ancrage dans le Cours</span></div>
+          <div style="display:flex; flex-direction:column; gap:10px;">
+            ${s.definitions_essentielles.map(df => `
+              <div class="formula-item" style="display:flex; justify-content:space-between; gap:12px; align-items:flex-start;">
+                <div style="flex:1;">
+                  <div style="font-weight:700; font-size:13.5px; margin-bottom:3px;">${formatRichSheetText(df.terme || '', cleanText)}</div>
+                  <div style="font-size:13px; line-height:1.6;">${formatRichSheetText(df.definition_claire || '', cleanText)}</div>
+                  ${df.exemple_concret ? `<div style="font-size:12px; color:var(--text-muted); margin-top:4px;"><em>Exemple :</em> ${formatRichSheetText(df.exemple_concret, cleanText)}</div>` : ''}
+                </div>
+                ${df.page_source ? `<button type="button" class="btn-outline btn-xs" data-sheet-page="${df.page_source}" data-sheet-extrait="${cleanText(df.terme || '')}">${icon('crosshair', 11)} p.${df.page_source}</button>` : ''}
+              </div>
+            `).join('')}
+          </div>
+        </section>
+      ` : ''}
+
+      ${s.exemple_resolu_pas_a_pas && (s.exemple_resolu_pas_a_pas.enonce || (s.exemple_resolu_pas_a_pas.etapes_latex || []).length) ? `
+        <section class="study-section-card">
+          <div class="section-label"><span class="tone-lbl-blue">${icon('listChecks', 13)} Exemple Type Résolu Pas-à-Pas</span></div>
+          <div style="font-size:13.5px; line-height:1.6; margin-bottom:8px;"><strong>Énoncé :</strong> ${formatRichSheetText(s.exemple_resolu_pas_a_pas.enonce || '', cleanText)}</div>
+          ${s.exemple_resolu_pas_a_pas.donnees_si ? `<div style="font-size:12.5px; color:var(--text-muted); margin-bottom:8px;"><strong>Données SI :</strong> ${formatRichSheetText(s.exemple_resolu_pas_a_pas.donnees_si, cleanText)}</div>` : ''}
+          <div style="display:flex; flex-direction:column; gap:6px;">
+            ${(s.exemple_resolu_pas_a_pas.etapes_latex || []).map(st => renderSheetEquationBlock(st, escapeHtml) || `<div style="font-size:13px;">${formatRichSheetText(st, cleanText)}</div>`).join('')}
+          </div>
+          ${s.exemple_resolu_pas_a_pas.conclusion ? `<div style="margin-top:8px; padding:8px 10px; border-radius:6px; background:var(--green-soft); font-size:13px;"><strong>Conclusion :</strong> ${formatRichSheetText(s.exemple_resolu_pas_a_pas.conclusion, cleanText)}</div>` : ''}
+        </section>
+      ` : ''}
+
+      <div class="bento-grid-2">
+        ${Array.isArray(s.pieges_examen) && s.pieges_examen.length ? `
+          <section class="study-section-card tone-amber">
+            <div class="section-label"><span class="tone-lbl-amber">${icon('alertTriangle', 13)} Pièges fréquents en examen</span></div>
+            <ul style="margin:0; padding-left:18px; font-size:13px; line-height:1.65;">
+              ${s.pieges_examen.map(p => `<li>${formatRichSheetText(p, cleanText)}</li>`).join('')}
+            </ul>
+          </section>
+        ` : ''}
+
+        ${Array.isArray(s.auto_test_flash) && s.auto_test_flash.length ? `
+          <section class="study-section-card tone-green">
+            <div class="section-label"><span class="tone-lbl-green">${icon('checkCircle', 13)} Mini Auto-Test (Mémorisation active)</span></div>
+            <div style="display:flex; flex-direction:column; gap:10px;">
+              ${s.auto_test_flash.map((qa, idx) => `
+                <div class="flash-check-item">
+                  <div style="font-size:13px; font-weight:600; margin-bottom:5px;">${idx + 1}. ${formatRichSheetText(qa.question || '', cleanText)}</div>
+                  <div class="flash-check-answer hidden" data-check-ans="${idx}">${formatRichSheetText(qa.reponse_cachee || '', cleanText)} ${qa.page_source ? `<span class="subtle-badge">p.${qa.page_source}</span>` : ''}</div>
+                  <button type="button" class="btn-outline btn-xs" data-reveal-check="${idx}">Voir la réponse</button>
+                </div>
+              `).join('')}
             </div>
-          `).join('')}
-        </div>
-      </div>
-
-      <div class="sheet-cell tone-green">
-        <div class="section-label"><span class="tone-lbl-green">${icon('checkCircle', 13)} Invariant à maîtriser</span></div>
-        <p style="margin:0; font-size:13px; line-height:1.58;">${cleanText(s.vrai_vs_faux?.a_retenir || '')}</p>
-      </div>
-
-      <div class="sheet-cell tone-amber">
-        <div class="section-label"><span class="tone-lbl-amber">${icon('alertTriangle', 13)} Biais & erreur fréquente</span></div>
-        <p style="margin:0; font-size:13px; line-height:1.58;">${cleanText(s.vrai_vs_faux?.piege_a_eviter || '')}</p>
-      </div>
-
-      <div class="sheet-cell full tone-slate">
-        <div class="section-label"><span>${icon('gitBranch', 13)} Architecture visuelle du chapitre</span></div>
-        <div id="vs-mermaid-box" data-mmd="${escapeHtml(s.mermaid_code || '')}" style="padding:6px; overflow-x:auto;"></div>
-      </div>
-
-      <div class="sheet-cell full tone-green">
-        <div class="section-label"><span class="tone-lbl-green">${icon('listChecks', 13)} Protocole opératoire</span></div>
-        <ol class="method-step-list">
-          ${(s.etapes_methode || []).map(et => `<li>${cleanText(et)}</li>`).join('')}
-        </ol>
-        <div class="sheet-recall-banner">
-          <strong>Rappel actif :</strong> ${cleanText(s.defi_flash || '')}
-        </div>
+          </section>
+        ` : ''}
       </div>
     </div>
   `;
 }
 
 export async function renderDeepCognitiveDossierModule(box, d, ctx, inHub = false) {
-  const { state, api, cleanText, showToast, aller_a, openContinuousVoiceCall, buildCognitiveAdaptationDirective } = ctx;
+  const { state, api, cleanText, escapeHtml, showToast, aller_a, openContinuousVoiceCall, renderMathInElementSafe } = ctx;
   const activeNotion = d.notions.find(n => n.id === state.activeNotionId) || d.notions[0];
-  const cacheKey = `${d.cours.id}_${activeNotion?.id || 'all'}_p${state.calibration.currentTier}`;
-  const persisted = state.deepDossiersCache[cacheKey];
-  const dossier = persisted || buildLocalDeepCognitiveDossier(d, activeNotion, state.calibration);
+  const scope = state.resumeScope === 'cours' ? null : activeNotion;
+  const lengthMode = state.resumeLength === 'court' ? 'court' : 'detaille';
+  const cacheKey = `${d.cours.id}_${scope?.id || 'all'}_p${state.calibration.currentTier}_${lengthMode}`;
+  const persisted = state.deepDossiersCache[cacheKey] || state.deepDossiersCache[`${d.cours.id}_${activeNotion?.id || 'all'}_p${state.calibration.currentTier}`];
 
   box.innerHTML = `
     <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap; margin-bottom:12px;">
       <div style="display:flex; gap:6px; align-items:center; flex-wrap:wrap;">
-        <span class="subtle-badge blue">${cleanText(dossier.calibrage)}</span>
-        <span class="subtle-badge">${cleanText(dossier.plage_pages)}</span>
+        <select id="res-scope-sel" style="padding:5px 9px; border-radius:6px; background:var(--bg-input); border:1px solid var(--border-strong); font-size:12px;">
+          <option value="chapitre" ${state.resumeScope !== 'cours' ? 'selected' : ''}>Chapitre actif</option>
+          <option value="cours" ${state.resumeScope === 'cours' ? 'selected' : ''}>Cours entier</option>
+        </select>
+        <select id="res-len-sel" style="padding:5px 9px; border-radius:6px; background:var(--bg-input); border:1px solid var(--border-strong); font-size:12px;">
+          <option value="detaille" ${lengthMode === 'detaille' ? 'selected' : ''}>Résumé complet A→Z</option>
+          <option value="court" ${lengthMode === 'court' ? 'selected' : ''}>Synthèse courte</option>
+        </select>
         ${persisted ? '<span class="subtle-badge green">Sauvegardé</span>' : ''}
         ${inHub ? `<button type="button" class="btn-outline btn-xs" id="dc-jump-pdf">${icon('crosshair', 12)} Cibler dans le PDF</button>` : ''}
       </div>
-      <div style="display:flex; gap:6px;">
-        <button type="button" class="btn-primary btn-sm" id="btn-gen-deep-dossier">${icon('sparkles', 13)} Approfondir via Gemini</button>
+      <div style="display:flex; gap:6px; flex-wrap:wrap;">
+        <button type="button" class="btn-primary btn-sm" id="btn-gen-deep-dossier">${icon('sparkles', 13)} ${persisted ? 'Actualiser le résumé (IA)' : 'Générer le résumé structuré (IA)'}</button>
+        <button type="button" class="btn-accent btn-sm" id="dc-defend-voice">${icon('waveform', 13)} Réviser à l'oral</button>
         <button type="button" class="btn-outline btn-sm" id="btn-print-dossier">${icon('printer', 13)} Imprimer</button>
       </div>
     </div>
 
-    <div class="sheet-grid">
-      <div class="sheet-cell full tone-blue">
-        <div class="section-label"><span class="tone-lbl-blue">${icon('brain', 13)} 1. Ancrage & Médiation Structurelle (Feuerstein MLE)</span></div>
-        <div style="font-weight:600; font-size:15.5px; margin-bottom:6px;">${cleanText(dossier.titre)}</div>
-        <p style="margin:0; font-size:13.5px; line-height:1.6;">${cleanText(dossier.ancrage_concret)}</p>
-      </div>
-
-      <div class="sheet-cell full tone-slate">
-        <div class="section-label"><span>${icon('gitBranch', 13)} 2. Chaîne Déductive Complète (Origine & Structure de la Loi)</span></div>
-        <ol class="method-step-list">
-          ${(dossier.chaine_deductive || []).map(step => `<li>${cleanText(step)}</li>`).join('')}
-        </ol>
-      </div>
-
-      <div class="sheet-cell full tone-teal">
-        <div class="section-label"><span class="tone-lbl-teal">${icon('functionSquare', 13)} 3. Lois Fondamentales & Contrôle des Postulats</span></div>
-        <div class="formula-grid">
-          ${(dossier.relations_fondamentales || []).map(r => `
-            <div class="formula-item">
-              <div style="font-weight:600; margin-bottom:4px;">${cleanText(r.formule)}</div>
-              <div style="font-size:11.5px; color:var(--text-muted);">${cleanText(r.condition_validite)}</div>
-            </div>
-          `).join('')}
-        </div>
-      </div>
-
-      <div class="sheet-cell full tone-amber">
-        <div class="section-label"><span class="tone-lbl-amber">${icon('shieldCheck', 13)} 4. Analyse des Hypothèses Concurrentes (Protocole Analytique Heuer ACH)</span></div>
-        <div class="sheet-grid">
-          ${(dossier.analyse_heuer_ach || []).map(item => `
-            <div class="formula-item">
-              <div style="font-size:12px; font-weight:600; color:var(--amber); margin-bottom:4px;">Piste biaisée : ${cleanText(item.hypothese_erronee)}</div>
-              <div style="font-size:12px; color:var(--text-main);">Réfutation : ${cleanText(item.refutation_factuelle)}</div>
-            </div>
-          `).join('')}
-        </div>
-      </div>
-
-      <div class="sheet-cell full tone-green">
-        <div class="section-label"><span class="tone-lbl-green">${icon('layers', 13)} 5. Séquence à Estompage Progressif (Sweller & Kalyuga)</span></div>
-        <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(210px, 1fr)); gap:8px;">
-          <div class="formula-item">
-            <div style="font-weight:600; font-size:12px; margin-bottom:4px;">Étape A • Guidage complet</div>
-            <div style="font-size:12px; color:var(--text-muted);">${cleanText(dossier.estompage_sweller?.niveau_1_guide)}</div>
-          </div>
-          <div class="formula-item">
-            <div style="font-weight:600; font-size:12px; margin-bottom:4px;">Étape B • Complétion partielle</div>
-            <div style="font-size:12px; color:var(--text-muted);">${cleanText(dossier.estompage_sweller?.niveau_2_completion)}</div>
-          </div>
-          <div class="formula-item">
-            <div style="font-weight:600; font-size:12px; margin-bottom:4px;">Étape C • Transfert abstrait</div>
-            <div style="font-size:12px; color:var(--text-muted);">${cleanText(dossier.estompage_sweller?.niveau_3_transfert)}</div>
-          </div>
-        </div>
-      </div>
-
-      <div class="sheet-cell full tone-blue">
-        <div class="section-label"><span class="tone-lbl-blue">${icon('graduationCap', 13)} 6. Défense Socratique Orale (Oxford Tutorial)</span></div>
-        <div style="display:flex; justify-content:space-between; align-items:center; gap:12px; flex-wrap:wrap;">
-          <p style="margin:0; font-size:13px; flex:1;">${cleanText(dossier.defense_oxford)}</p>
-          <button type="button" class="btn-accent btn-sm" id="dc-defend-voice">${icon('waveform', 13)} Défendre à l'oral</button>
-        </div>
-      </div>
+    <div id="resume-reader-stage">
+      ${persisted && (persisted.plan_structure || persisted.formulaire_decode)
+        ? renderReadingPlanHtml(persisted, ctx)
+        : (persisted
+            ? renderLegacyDossierHtml(persisted, ctx)
+            : renderReadingPlanPlaceholder(d, scope, ctx))}
     </div>
   `;
 
+  box.querySelector('#res-scope-sel')?.addEventListener('change', e => {
+    state.resumeScope = e.target.value;
+    renderDeepCognitiveDossierModule(box, d, ctx, inHub);
+  });
+  box.querySelector('#res-len-sel')?.addEventListener('change', e => {
+    state.resumeLength = e.target.value;
+    renderDeepCognitiveDossierModule(box, d, ctx, inHub);
+  });
   box.querySelector('#btn-print-dossier')?.addEventListener('click', () => window.print());
   box.querySelector('#dc-jump-pdf')?.addEventListener('click', () => {
     aller_a({ notionId: activeNotion?.id, page: activeNotion?.page_debut || 1, extrait: activeNotion?.titre || '', force: true });
   });
   box.querySelector('#dc-defend-voice')?.addEventListener('click', openContinuousVoiceCall);
 
+  box.querySelectorAll('[data-sheet-page]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      aller_a({ notionId: activeNotion?.id, page: Number(btn.dataset.sheetPage) || 1, extrait: btn.dataset.sheetExtrait || '', force: true });
+    });
+  });
+
+  renderMathInElementSafe(box.querySelector('#resume-reader-stage'));
+
   box.querySelector('#btn-gen-deep-dossier')?.addEventListener('click', async e => {
     const btn = e.currentTarget;
     btn.disabled = true;
-    btn.textContent = 'Analyse cognitive…';
+    btn.textContent = 'Génération du résumé structuré…';
     try {
-      const startP = activeNotion?.page_debut || 1;
-      const pagesSlice = d.cours.pages
-        .filter(p => p.page >= startP && p.page <= Math.min(startP + 5, d.cours.nb_pages))
-        .map(p => `[Page ${p.page}]\n${p.text}`)
-        .join('\n\n')
-        .slice(0, 20000);
-
-      const gem = await callGeminiFromBrowser({
-        systemInstruction: `Construis un Dossier Cognitif Approfondi de niveau avancé, sans aucun emoji, combinant Feuerstein, Richards Heuer (ACH), Sweller et Oxford.\n${buildCognitiveAdaptationDirective(state.calibration)}\n${buildLanguageDirective(state.lang)}`,
-        userPrompt: `Chapitre : ${activeNotion?.titre || d.cours.titre}\nExtraits PDF :\n${pagesSlice}`,
-        jsonSchema: {
-          type: 'OBJECT',
-          properties: {
-            titre: { type: 'STRING' },
-            ancrage_concret: { type: 'STRING' },
-            chaine_deductive: { type: 'ARRAY', items: { type: 'STRING' } },
-            relations_fondamentales: {
-              type: 'ARRAY',
-              items: {
-                type: 'OBJECT',
-                properties: { formule: { type: 'STRING' }, condition_validite: { type: 'STRING' } },
-                required: ['formule', 'condition_validite']
-              }
-            },
-            analyse_heuer_ach: {
-              type: 'ARRAY',
-              items: {
-                type: 'OBJECT',
-                properties: { hypothese_erronee: { type: 'STRING' }, refutation_factuelle: { type: 'STRING' } },
-                required: ['hypothese_erronee', 'refutation_factuelle']
-              }
-            },
-            estompage_sweller: {
-              type: 'OBJECT',
-              properties: {
-                niveau_1_guide: { type: 'STRING' },
-                niveau_2_completion: { type: 'STRING' },
-                niveau_3_transfert: { type: 'STRING' }
-              },
-              required: ['niveau_1_guide', 'niveau_2_completion', 'niveau_3_transfert']
-            },
-            defense_oxford: { type: 'STRING' }
-          },
-          required: ['titre', 'ancrage_concret', 'chaine_deductive', 'relations_fondamentales', 'analyse_heuer_ach', 'estompage_sweller', 'defense_oxford']
-        }
-      });
-
-      const merged = { ...dossier, ...gem.data };
-      state.deepDossiersCache[cacheKey] = merged;
-      await api('/api/fiches-studio/dossier', {
+      const res = await api('/api/fiches-studio/generer-fiche', {
         method: 'POST',
-        body: JSON.stringify({ cours_id: d.cours.id, notion_id: activeNotion?.id || null, tier: state.calibration.currentTier, data: merged })
-      }).catch(() => {});
-
-      sensory.playEarcon('success');
-      renderDeepCognitiveDossierModule(box, d, ctx, inHub);
-      showToast('Dossier cognitif généré et sauvegardé.');
-    } catch {
-      showToast('Dossier cognitif structuré à partir des pages du cours.');
+        body: JSON.stringify({
+          cours_id: d.cours.id,
+          notion_id: scope?.id || null,
+          mode: 'resume_cours',
+          longueur: lengthMode,
+          tier: state.calibration.currentTier,
+          forcer: Boolean(persisted),
+          langue: state.lang
+        })
+      });
+      if (res.fiche) {
+        state.deepDossiersCache[cacheKey] = res.fiche;
+      }
+      if (ctx.sensory) ctx.sensory.playEarcon('success');
+      await renderDeepCognitiveDossierModule(box, d, ctx, inHub);
+      showToast('Résumé de cours structuré et sauvegardé.');
+    } catch (err) {
+      showToast(err.message || 'Impossible de générer le résumé pour le moment.');
     } finally {
-      btn.disabled = false;
-      btn.innerHTML = `${icon('sparkles', 13)} Approfondir via Gemini`;
+      if (btn.isConnected) btn.disabled = false;
     }
   });
 }
 
+function renderReadingPlanPlaceholder(d, scope, ctx) {
+  const { cleanText } = ctx;
+  const legacy = buildLocalDeepCognitiveDossier(d, scope || d.notions[0], ctx.state.calibration);
+  return `
+    <div class="study-sheet-doc">
+      <section class="study-hero-card">
+        <div class="section-label"><span class="tone-lbl-blue">${icon('bookOpen', 13)} Aperçu rapide du document</span></div>
+        <h2 style="margin:4px 0 8px; font-size:17.5px;">${cleanText(scope?.titre || d.cours.titre)}</h2>
+        <p style="margin:0 0 10px; font-size:13.5px; line-height:1.65;">${formatRichSheetText(legacy.ancrage_concret, cleanText)}</p>
+        <div style="font-size:12.5px; color:var(--text-muted);">
+          Clique sur <strong>« Générer le résumé structuré (IA) »</strong> pour obtenir le plan complet section par section, les formules KaTeX décodées, le schéma de synthèse et l’exemple résolu (sans aucune pollution du sommaire).
+        </div>
+      </section>
+      ${renderLegacyDossierHtml(legacy, ctx)}
+    </div>
+  `;
+}
+
+function renderReadingPlanHtml(r, ctx) {
+  const { cleanText, escapeHtml } = ctx;
+  return `
+    <div class="study-sheet-doc">
+      <section class="study-hero-card">
+        <div class="section-label">
+          <span class="tone-lbl-blue">${icon('bookOpen', 13)} Résumé &amp; Fiche de Lecture Structurée</span>
+          ${Array.isArray(r.pages_sources) && r.pages_sources.length ? `<span class="subtle-badge">Pages PDF : ${r.pages_sources.join(', ')}</span>` : ''}
+        </div>
+        <h2 style="margin:4px 0 8px; font-size:18px;">${cleanText(r.titre)}</h2>
+        <p style="margin:0; font-size:14px; line-height:1.7;">${formatRichSheetText(r.resume_executif || '', cleanText)}</p>
+      </section>
+
+      ${r.schema_diagram ? renderScientificDiagramSvg(r.schema_diagram) : ''}
+
+      ${Array.isArray(r.plan_structure) && r.plan_structure.length ? `
+        <section class="study-section-card">
+          <div class="section-label"><span>${icon('gitBranch', 13)} Développement Structuré Section par Section</span></div>
+          <div style="display:flex; flex-direction:column; gap:12px;">
+            ${r.plan_structure.map(sec => `
+              <div class="formula-item" style="padding:12px 14px;">
+                <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:6px;">
+                  <strong style="font-size:14px;">${Number(sec.numero) || 1}. ${formatRichSheetText(sec.titre_section || '', cleanText)}</strong>
+                  ${sec.page_source ? `<button type="button" class="btn-outline btn-xs" data-sheet-page="${sec.page_source}" data-sheet-extrait="${cleanText(sec.titre_section || '')}">${icon('crosshair', 11)} Page ${sec.page_source}</button>` : ''}
+                </div>
+                <p style="margin:0 0 8px; font-size:13.5px; line-height:1.68;">${formatRichSheetText(sec.synthese_claire || '', cleanText)}</p>
+                ${Array.isArray(sec.points_cles) && sec.points_cles.length ? `
+                  <ul style="margin:0; padding-left:18px; font-size:12.5px; color:var(--text-muted); line-height:1.55;">
+                    ${sec.points_cles.map(pk => `<li>${formatRichSheetText(pk, cleanText)}</li>`).join('')}
+                  </ul>
+                ` : ''}
+              </div>
+            `).join('')}
+          </div>
+        </section>
+      ` : ''}
+
+      ${Array.isArray(r.formulaire_decode) && r.formulaire_decode.length ? `
+        <section class="study-section-card">
+          <div class="section-label"><span class="tone-lbl-teal">${icon('functionSquare', 13)} Lois &amp; Relations Clés</span></div>
+          <div class="formula-decode-grid">
+            ${r.formulaire_decode.map(f => `
+              <div class="formula-decode-card">
+                <div style="font-weight:700; font-size:13.5px;">${formatRichSheetText(f.titre_loi || '', cleanText)}</div>
+                ${renderSheetEquationBlock(f.equation_latex || '', escapeHtml)}
+                <div style="font-size:12.5px;">${formatRichSheetText(f.variables_unites || '', cleanText)}</div>
+              </div>
+            `).join('')}
+          </div>
+        </section>
+      ` : ''}
+    </div>
+  `;
+}
+
+function renderLegacyDossierHtml(dossier, { cleanText }) {
+  return `
+    <div class="sheet-grid">
+      <div class="sheet-cell full tone-slate">
+        <div class="section-label"><span>${icon('gitBranch', 13)} Points clés extraits</span></div>
+        <ol class="method-step-list">
+          ${(dossier.chaine_deductive || []).map(step => `<li>${formatRichSheetText(step, cleanText)}</li>`).join('')}
+        </ol>
+      </div>
+      <div class="sheet-cell full tone-teal">
+        <div class="section-label"><span class="tone-lbl-teal">${icon('functionSquare', 13)} Relations &amp; Conditions de validité</span></div>
+        <div class="formula-grid">
+          ${(dossier.relations_fondamentales || []).map(r => `
+            <div class="formula-item">
+              <div style="font-weight:600; margin-bottom:4px;">${formatRichSheetText(r.formule, cleanText)}</div>
+              <div style="font-size:12px; color:var(--text-muted);">${formatRichSheetText(r.condition_validite, cleanText)}</div>
+            </div>
+          `).join('')}
+        </div>
+      </div>
+    </div>
+  `;
+}
+
 function renderPersonalNotesEditor(box, d, ctx) {
-  const { state, api, cleanText, escapeHtml, showToast } = ctx;
+  const { state, api, cleanText, escapeHtml, showToast, renderMathInElementSafe } = ctx;
   const notes = d.notes_perso || [];
   const editing = notes.find(n => n.id === state.editingNoteId) || null;
   const activeNotion = d.notions.find(n => n.id === state.activeNotionId) || d.notions[0];
@@ -515,7 +630,7 @@ function renderPersonalNotesEditor(box, d, ctx) {
             <input id="note-title-inp" type="text" value="${escapeHtml(editing?.titre || `Méthode — ${activeNotion?.titre || d.cours.titre}`.slice(0, 70))}" required />
           </label>
           <label class="field">
-            <span>Contenu structuré (formules, pièges, méthode personnelle)</span>
+            <span>Contenu structuré (supporte les formules $...$ et $$...$$)</span>
             <textarea id="note-body-inp" rows="9" class="exam-answer-pad" style="min-height:180px;" placeholder="Écris tes repères personnels sur ce chapitre…" required>${escapeHtml(editing?.contenu || '')}</textarea>
           </label>
           <div style="display:flex; gap:8px;">
@@ -524,7 +639,7 @@ function renderPersonalNotesEditor(box, d, ctx) {
         </form>
       </section>
 
-      <section class="card">
+      <section class="card" id="personal-notes-saved-list">
         <div class="section-label"><span>${icon('layers', 13)} Notes sauvegardées sur ce cours (${notes.length})</span></div>
         ${notes.length === 0
           ? `<div style="color:var(--text-muted); font-size:13px;">Aucune note personnelle sur ce document. Surligne un passage dans Étude PDF ou rédige ci-contre.</div>`
@@ -532,7 +647,7 @@ function renderPersonalNotesEditor(box, d, ctx) {
               <div class="list-row" style="align-items:flex-start;">
                 <div style="flex:1; min-width:0; cursor:pointer;" data-edit-note="${n.id}">
                   <div style="font-weight:600; font-size:13px;">${cleanText(n.titre)}</div>
-                  <div style="font-size:12px; color:var(--text-muted); white-space:pre-wrap; margin-top:3px;">${cleanText(String(n.contenu || '').slice(0, 180))}</div>
+                  <div style="font-size:12.5px; color:var(--text-muted); white-space:pre-wrap; margin-top:3px;">${formatRichSheetText(String(n.contenu || '').slice(0, 260), cleanText)}</div>
                 </div>
                 <div style="display:flex; gap:4px;">
                   <button type="button" class="btn-outline btn-xs" data-edit-note="${n.id}">Éditer</button>
@@ -544,6 +659,8 @@ function renderPersonalNotesEditor(box, d, ctx) {
       </section>
     </div>
   `;
+
+  renderMathInElementSafe(box.querySelector('#personal-notes-saved-list'));
 
   box.querySelector('#note-new-btn')?.addEventListener('click', () => {
     state.editingNoteId = null;
@@ -568,7 +685,7 @@ function renderPersonalNotesEditor(box, d, ctx) {
     if (res.note) {
       d.notes_perso = [res.note, ...(d.notes_perso || []).filter(x => x.id !== res.note.id)];
       state.editingNoteId = null;
-      sensory.playEarcon('success');
+      if (ctx.sensory) ctx.sensory.playEarcon('success');
       showToast('Note enregistrée dans ta bibliothèque.');
       renderPersonalNotesEditor(box, d, ctx);
     }
@@ -600,6 +717,7 @@ async function renderFlashcardsCenterModule(box, d, ctx) {
     state.flashcards = res.cartes_seance || [];
     state.fcIndex = 0;
     state.fcFlipped = false;
+    state.fcConfidence = null;
   }
   const card = state.flashcards[state.fcIndex];
   const fsrs = card ? computeFsrsMetrics(card) : null;
@@ -609,7 +727,7 @@ async function renderFlashcardsCenterModule(box, d, ctx) {
       <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:12px; flex-wrap:wrap; gap:8px;">
         <div style="display:flex; gap:6px; align-items:center;">
           <span style="font-weight:600; font-size:13px;">Carte ${state.flashcards.length ? state.fcIndex + 1 : 0} / ${state.flashcards.length}</span>
-          ${fsrs ? `<span class="subtle-badge">FSRS • D:${fsrs.difficulty} • S:${fsrs.stability}j • R:${fsrs.retrievability}%</span>` : ''}
+          ${fsrs ? `<span class="subtle-badge">FSRS-6 • D:${fsrs.difficulty} • S:${fsrs.stability}j • R:${fsrs.retrievability}%</span>` : ''}
         </div>
         <button type="button" class="btn-outline btn-sm" id="fc-gen-ai">${icon('plus', 13)} Générer 10 cartes</button>
       </div>
@@ -617,28 +735,51 @@ async function renderFlashcardsCenterModule(box, d, ctx) {
         ? `<div class="card"><div style="color:var(--text-muted);">Aucune carte en attente pour cette séance.</div></div>`
         : `
           <div class="flashcard-box" id="fc-card-click">
-            <span class="subtle-badge blue" style="margin-bottom:12px;">${state.fcFlipped ? 'Réponse' : 'Rappel actif'} • Page ${card.page_source || 1}</span>
-            <div style="font-size:16px; font-weight:${state.fcFlipped ? '400' : '600'}; line-height:1.6;">
-              ${cleanText(state.fcFlipped ? card.verso : card.recto)}
+            <span class="subtle-badge blue" style="margin-bottom:12px;">${state.fcFlipped ? 'Réponse &amp; Explication' : 'Rappel actif'} • Page ${card.page_source || 1}</span>
+            <div style="font-size:16px; font-weight:${state.fcFlipped ? '400' : '600'}; line-height:1.62;">
+              ${formatRichSheetText(state.fcFlipped ? card.verso : card.recto, cleanText)}
             </div>
           </div>
           ${state.fcFlipped
-            ? `<div class="rating-grid">
+            ? `
+              ${state.fcConfidence ? `<div style="text-align:center; margin-top:8px; font-size:12px; color:var(--text-muted);">Confiance déclarée avant réponse : <strong>${cleanText(state.fcConfidence)}</strong></div>` : ''}
+              <div class="rating-grid">
                 <button type="button" class="btn-danger" data-rate="a_revoir">Oublié (10m)</button>
                 <button type="button" class="btn-outline" data-rate="difficile">Difficile (1j)</button>
                 <button type="button" class="btn-outline" data-rate="bien">Consolidé (3j+)</button>
                 <button type="button" class="btn-primary" data-rate="facile">Stable (7j+)</button>
-              </div>`
-            : `<div style="text-align:center; margin-top:12px;"><button type="button" class="btn-primary" id="fc-flip-btn">Vérifier la réponse</button></div>`
+              </div>
+            `
+            : `
+              <div style="text-align:center; margin-top:12px;">
+                <div style="font-size:12px; color:var(--text-muted); margin-bottom:7px;">Évalue ta certitude avant de retourner la carte :</div>
+                <div class="confidence-row">
+                  <button type="button" class="btn-outline btn-sm" data-fc-conf="Je ne sais pas">Je ne sais pas</button>
+                  <button type="button" class="btn-outline btn-sm" data-fc-conf="Je crois savoir">Je crois savoir</button>
+                  <button type="button" class="btn-primary btn-sm" data-fc-conf="Je sais">Je sais</button>
+                </div>
+              </div>
+            `
           }
         `
       }
     </div>
   `;
 
-  box.querySelector('#fc-card-click')?.addEventListener('click', () => { state.fcFlipped = !state.fcFlipped; renderFlashcardsCenterModule(box, d, ctx); });
-  box.querySelector('#fc-flip-btn')?.addEventListener('click', () => { state.fcFlipped = true; renderFlashcardsCenterModule(box, d, ctx); });
+  box.querySelector('#fc-card-click')?.addEventListener('click', () => {
+    state.fcFlipped = !state.fcFlipped;
+    renderFlashcardsCenterModule(box, d, ctx);
+  });
+  box.querySelectorAll('[data-fc-conf]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      state.fcConfidence = btn.dataset.fcConf;
+      state.fcFlipped = true;
+      renderFlashcardsCenterModule(box, d, ctx);
+    });
+  });
+
   renderMathInElementSafe(box);
+
   box.querySelector('#fc-gen-ai')?.addEventListener('click', async e => {
     e.currentTarget.disabled = true;
     await api(`/api/cours/${d.cours.id}/cartes`, { method: 'POST', body: JSON.stringify({ notion_id: state.activeNotionId }) });
@@ -646,16 +787,22 @@ async function renderFlashcardsCenterModule(box, d, ctx) {
     state.flashcards = res.cartes_seance || [];
     state.fcIndex = 0;
     state.fcFlipped = false;
+    state.fcConfidence = null;
     renderFlashcardsCenterModule(box, d, ctx);
     showToast('Nouvelles cartes FSRS créées.');
   });
+
   box.querySelectorAll('[data-rate]').forEach(btn => {
     btn.addEventListener('click', async () => {
-      await api('/api/cartes/revision', { method: 'POST', body: JSON.stringify({ carte_id: card.id, choix: btn.dataset.rate, duree_minutes: 1 }) });
-      if (btn.dataset.rate === 'a_revoir') state.flashcards.push(card);
+      const rate = btn.dataset.rate;
+      const hadIllusion = (state.fcConfidence === 'Je sais' || state.fcConfidence === 'Je crois savoir') && rate === 'a_revoir';
+      await api('/api/cartes/revision', { method: 'POST', body: JSON.stringify({ carte_id: card.id, choix: rate, duree_minutes: 1 }) });
+      if (rate === 'a_revoir') state.flashcards.push(card);
       state.fcIndex = (state.fcIndex + 1) % Math.max(1, state.flashcards.length);
       state.fcFlipped = false;
-      sensory.playEarcon('success');
+      state.fcConfidence = null;
+      if (ctx.sensory) ctx.sensory.playEarcon('success');
+      if (hadIllusion) showToast('Illusion de maîtrise détectée : carte reprogrammée pour aujourd’hui.');
       refreshCoreData().catch(() => {});
       renderFlashcardsCenterModule(box, d, ctx);
     });

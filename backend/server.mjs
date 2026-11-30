@@ -52,7 +52,8 @@ import {
   upsertDeepDossier,
   savePersonalNote,
   deletePersonalNote,
-  buildCourseMarkdownExport
+  buildCourseMarkdownExport,
+  generateMasterStudySummary
 } from './modules/sheets-engine.mjs';
 import {
   validateMultiFormatQuestions,
@@ -1807,7 +1808,7 @@ ${prisme_prompt ? `Focus demandé : ${prisme_prompt}` : ''}`,
       return sendJson(res, 201, { ok: true });
     }
 
-    // Résumés structurés (Section 4.2)
+    // Résumés structurés haute densité (Phase 6)
     if (pathname === '/api/resumes' && req.method === 'POST') {
       const { cours_id, notion_id = null, longueur = 'detaille', regenerer = false, langue = user.langue || 'fr' } = await readBody(req);
       const cours = store.data.cours.find(c => c.id === Number(cours_id) && c.utilisateur_id === user.id);
@@ -1816,35 +1817,19 @@ ${prisme_prompt ? `Focus demandé : ${prisme_prompt}` : ''}`,
 
       if (!regenerer) {
         const cached = store.data.resumes.find(
-          r => r.cours_id === cours.id && r.notion_id === (notion?.id || null) && r.longueur === longueur && r.empreinte_source === cours.empreinte && (r.langue || 'fr') === langue
+          r => r.cours_id === cours.id && r.notion_id === (notion?.id || null) && r.longueur === longueur && r.empreinte_source === cours.empreinte && (r.langue || 'fr') === langue && r.plan_structure
         );
         if (cached) return sendJson(res, 200, { resume: cached, cache: true });
       }
 
-      const targetPages = notion
-        ? cours.pages.filter(p => p.page >= notion.page_debut && p.page <= notion.page_fin)
-        : cours.pages;
-      const ctx = targetPages.map(p => `[Page ${p.page}]\n${p.text}`).join('\n\n').slice(0, 45000);
-
-      const iaRes = await appelerServiceIA({
-        utilisateur: user,
-        fonction: 'generation_resume',
-        roleSysteme: `Tu rédiges des fiches de révision rigoureuses basées EXCLUSIVEMENT sur le cours fourni. Chaque point indique sa référence (Page X).\n${buildBackendLanguageRule(langue)}`,
-        contexte: ctx,
-        tache: `Produis un résumé ${longueur === 'court' ? 'court et synthétique (10 lignes max)' : 'détaillé et complet'} pour ${notion ? `la notion « ${notion.titre} »` : `le cours entier « ${cours.titre} »`}.`,
-        jsonSchema: {
-          type: 'OBJECT',
-          properties: {
-            titre: { type: 'STRING' },
-            idees_cles: { type: 'ARRAY', items: { type: 'STRING' } },
-            definitions: { type: 'ARRAY', items: { type: 'STRING' } },
-            formules_ou_dates: { type: 'ARRAY', items: { type: 'STRING' } },
-            exemple_resolu: { type: 'STRING' },
-            pieges_frequents: { type: 'ARRAY', items: { type: 'STRING' } }
-          },
-          required: ['titre', 'idees_cles', 'definitions', 'formules_ou_dates', 'exemple_resolu', 'pieges_frequents']
-        },
-        fallbackFn: () => localGenerateSummary(cours, notion, longueur)
+      const gen = await generateMasterStudySummary({
+        user,
+        cours,
+        notion,
+        mode: 'resume_cours',
+        longueur,
+        forcer: Boolean(regenerer),
+        langue
       });
 
       const saved = {
@@ -1854,7 +1839,7 @@ ${prisme_prompt ? `Focus demandé : ${prisme_prompt}` : ''}`,
         longueur,
         langue,
         empreinte_source: cours.empreinte,
-        ...iaRes.data,
+        ...gen.fiche,
         cree_le: new Date().toISOString()
       };
       store.data.resumes = store.data.resumes.filter(
@@ -1862,7 +1847,47 @@ ${prisme_prompt ? `Focus demandé : ${prisme_prompt}` : ''}`,
       );
       store.data.resumes.unshift(saved);
       store.save();
-      return sendJson(res, 200, { resume: saved, cache: false });
+      return sendJson(res, 200, { resume: saved, cache: Boolean(gen.cache) });
+    }
+
+    // Génération unifiée Fiches de Révision & Résumés de Cours (Phase 6 — zéro sommaire + KaTeX + schéma SVG)
+    if (pathname === '/api/fiches-studio/generer-fiche' && req.method === 'POST') {
+      const {
+        cours_id,
+        notion_id = null,
+        mode = 'fiche_revision',
+        longueur = 'detaille',
+        tier = 2,
+        forcer = false,
+        langue = user.langue || 'fr'
+      } = await readBody(req);
+      const cours = store.data.cours.find(c => c.id === Number(cours_id) && c.utilisateur_id === user.id);
+      if (!cours) return sendJson(res, 404, { erreur: 'Cours introuvable.' });
+      const notion = notion_id ? store.data.notions.find(n => n.id === Number(notion_id) && n.cours_id === cours.id) : null;
+
+      const gen = await generateMasterStudySummary({
+        user,
+        cours,
+        notion,
+        mode: mode === 'resume_cours' ? 'resume_cours' : 'fiche_revision',
+        longueur,
+        forcer: Boolean(forcer),
+        langue
+      });
+
+      if (mode === 'resume_cours') {
+        upsertDeepDossier({ userId: user.id, coursId: cours.id, notionId: notion?.id || null, tier, data: gen.fiche });
+      } else {
+        upsertVisualSheet({ userId: user.id, coursId: cours.id, notionId: notion?.id || null, tier, data: gen.fiche });
+      }
+
+      return sendJson(res, 201, {
+        ok: true,
+        fiche: gen.fiche,
+        cache: gen.cache,
+        pages_sources: gen.pages_sources,
+        excluded_toc_pages: gen.excluded_toc_pages
+      });
     }
 
     // Studio Fiches & Dossiers persisté en SQLite + Notes personnelles + Export Markdown

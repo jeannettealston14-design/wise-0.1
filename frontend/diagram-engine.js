@@ -57,12 +57,13 @@ function sanitizeSafeColor(color, fallbackIdx = 0) {
 
 function renderVectorsForcesSvg(cfg = {}, uid = 'v1') {
   const angleDeg = Math.max(-45, Math.min(45, Number(cfg.angle_deg) || 0));
+  const hasSurface = cfg.show_surface === true || angleDeg !== 0;
   const rad = (angleDeg * Math.PI) / 180;
   const cx = 320;
   const cy = 152;
   const sysLabel = escapeSvgText(cfg.system_label || 'S');
 
-  // Ligne de plan horizontal ou incliné passant près de (cx, cy+26)
+  // Ligne de plan horizontal ou incliné affichée uniquement si un support réel existe
   const pLen = 190;
   const gx1 = cx - pLen * Math.cos(rad);
   const gy1 = (cy + 26) + pLen * Math.sin(rad);
@@ -108,17 +109,19 @@ function renderVectorsForcesSvg(cfg = {}, uid = 'v1') {
       <line x1="56" y1="240" x2="56" y2="165" stroke="#64748b" stroke-width="1.4" stroke-dasharray="4 3" marker-end="url(#axis-${uid})" />
       <text x="53" y="156" fill="#64748b" font-size="11.5" font-weight="600">y</text>
 
-      <!-- Support / Plan -->
-      <line x1="${gx1.toFixed(1)}" y1="${gy1.toFixed(1)}" x2="${gx2.toFixed(1)}" y2="${gy2.toFixed(1)}" stroke="#475569" stroke-width="3" stroke-linecap="round" />
-      ${angleDeg !== 0 ? `
-        <line x1="${gx1.toFixed(1)}" y1="${gy1.toFixed(1)}" x2="${(gx1 + 140).toFixed(1)}" y2="${gy1.toFixed(1)}" stroke="#94a3b8" stroke-width="1.4" stroke-dasharray="3 3" />
-        <text x="${(gx1 + 64).toFixed(1)}" y="${(gy1 - 8).toFixed(1)}" fill="#475569" font-size="11.5" font-weight="600">alpha = ${Math.abs(angleDeg)}°</text>
-      ` : ''}
-
-      <!-- Système étudié -->
-      <g transform="rotate(${-angleDeg} ${cx} ${cy})">
-        <rect x="${cx - 24}" y="${cy - 18}" width="48" height="36" rx="6" fill="rgba(37, 99, 235, 0.14)" stroke="#2563eb" stroke-width="2" />
-      </g>
+      <!-- Support / Plan uniquement si nécessaire -->
+      ${hasSurface ? `
+        <line x1="${gx1.toFixed(1)}" y1="${gy1.toFixed(1)}" x2="${gx2.toFixed(1)}" y2="${gy2.toFixed(1)}" stroke="#475569" stroke-width="3" stroke-linecap="round" />
+        ${angleDeg !== 0 ? `
+          <line x1="${gx1.toFixed(1)}" y1="${gy1.toFixed(1)}" x2="${(gx1 + 140).toFixed(1)}" y2="${gy1.toFixed(1)}" stroke="#94a3b8" stroke-width="1.4" stroke-dasharray="3 3" />
+          <text x="${(gx1 + 64).toFixed(1)}" y="${(gy1 - 8).toFixed(1)}" fill="#475569" font-size="11.5" font-weight="600">alpha = ${Math.abs(angleDeg)}°</text>
+        ` : ''}
+        <g transform="rotate(${-angleDeg} ${cx} ${cy})">
+          <rect x="${cx - 24}" y="${cy - 18}" width="48" height="36" rx="6" fill="rgba(37, 99, 235, 0.14)" stroke="#2563eb" stroke-width="2" />
+        </g>
+      ` : `
+        <circle cx="${cx}" cy="${cy}" r="14" fill="rgba(37, 99, 235, 0.14)" stroke="#2563eb" stroke-width="2" />
+      `}
       <circle cx="${cx}" cy="${cy}" r="4" fill="#0f172a" />
       <text x="${cx + 12}" y="${cy - 10}" fill="#334155" font-size="11" font-weight="600">${sysLabel}</text>
 
