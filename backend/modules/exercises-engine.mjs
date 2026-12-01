@@ -4,6 +4,33 @@ import { appelerServiceIA, normForMatch, tokenizeFr, evaluateCompositionLocally 
 import { ensureBrainCollections, recordLearningEvent, assessOpenAnswerLocally } from '../brain-engine.mjs';
 import { areAlgebraicallyEquivalent } from './cas-engine.mjs';
 
+export function cleanExerciseText(raw = '') {
+  return String(raw || '')
+    .replace(/\u0304/g, '')
+    .replace(/\u2212/g, '-')
+    .replace(/\u00a0/g, ' ')
+    .replace(/^[Ñ•\-\s]+/, '')
+    .replace(/\s+([,.;:!?])/g, '$1')
+    .replace(/[ \t]{2,}/g, ' ')
+    .trim();
+}
+
+function trimSentenceCleanly(raw = '', maxLen = 180) {
+  const s = cleanExerciseText(raw);
+  if (s.length <= maxLen) return s;
+  const cut = s.slice(0, maxLen);
+  const lastSpace = cut.lastIndexOf(' ');
+  const base = lastSpace > Math.floor(maxLen * 0.55) ? cut.slice(0, lastSpace) : cut;
+  return `${base.replace(/[,;:\s]+$/, '')}…`;
+}
+
+export function resolveQuizLevelMeta(niveauRaw, type = 'qcm', fallbackDiff = 1) {
+  const n = Number(niveauRaw) || (type === 'qcm' ? 1 : Number(fallbackDiff) >= 3 ? 3 : 2);
+  if (n <= 1) return { niveau_quiz: 1, niveau_label: 'Niveau 1 • Compréhension & Notions' };
+  if (n === 2) return { niveau_quiz: 2, niveau_label: 'Niveau 2 • Formules & Calculs guidés' };
+  return { niveau_quiz: 3, niveau_label: 'Niveau 3 • Calculs & Problèmes' };
+}
+
 function pickSentenceForNotion(cours, notion, indexOffset = 0) {
   const pageObj = (cours.pages || []).find(p => p.page === (notion?.page_debut || 1))
     || cours.pages?.[indexOffset % Math.max(1, cours.pages?.length || 1)]
@@ -11,39 +38,41 @@ function pickSentenceForNotion(cours, notion, indexOffset = 0) {
 
   const sentences = String(pageObj.text || '')
     .split(/(?<=[.!?])\s+|\n+/)
-    .map(s => s.trim().replace(/^Ñ\s*/, ''))
-    .filter(s => s.length > 28 && s.length < 220 && !/^(chapitre|table des mati|sommaire|\d+\s+\d+$)/i.test(s));
+    .map(s => cleanExerciseText(s))
+    .filter(s => s.length > 28 && s.length < 240 && !/^(chapitre|table des mati|sommaire|\d+\s+\d+$)/i.test(s) && !/(?:\.\s*){4,}\d+/.test(s));
 
   return { page: pageObj.page, sentences };
 }
 
-function buildLocalQrcQuestion(idx, n, page, sentences) {
-  const target = sentences[idx % Math.max(1, sentences.length)] || n.resume || n.titre;
+function buildLocalQrcQuestion(idx, n, page, sentences, niveauQuiz = 2) {
+  const target = sentences[idx % Math.max(1, sentences.length)] || cleanExerciseText(n.resume || n.titre);
   const keyTokens = tokenizeFr(target).filter(w => w.length >= 4).slice(0, 5);
   const formulaHint = sentences.find(s => /[=∑Δ²∧]|cos|sin|→/i.test(s));
   const unitMatch = target.match(/\b(m\/s²|m\/s|kg|newton|joule|tesla|volt|ohm|watt|hertz|mol|kelvin|bar|pascal)\b/i);
+  const lvl = resolveQuizLevelMeta(niveauQuiz, 'qrc', 2);
 
   return {
     id: idx + 1,
     type: 'qrc',
-    format_label: 'QRC • Réponse courte rédigée',
-    enonce: `Explique avec tes propres mots et en 1 à 2 phrases précises le mécanisme ou la loi établie dans « ${n.titre} » (Page ${page}) en précisant les grandeurs clés${unitMatch ? ` et son unité (${unitMatch[1]})` : ''}.`,
+    ...lvl,
+    format_label: `${lvl.niveau_label} • QRC rédigée`,
+    enonce: `Explique avec tes propres mots et en 1 à 2 phrases précises le mécanisme ou la relation établie dans « ${cleanExerciseText(n.titre)} » (Page ${page}) en précisant les grandeurs clés${unitMatch ? ` et son unité ($${unitMatch[1]}$)` : ''}.`,
     choix: [],
-    bonne_reponse: target.slice(0, 190),
+    bonne_reponse: trimSentenceCleanly(target, 190),
     mots_cles: keyTokens.length ? keyTokens : tokenizeFr(n.titre).slice(0, 4),
     unite_attendue: unitMatch ? unitMatch[1] : '',
-    indice_1: `Repère d’abord les grandeurs impliquées dans « ${n.titre} » (Page ${page}).`,
-    indice_2: formulaHint ? `Pense à la relation du cours : ${formulaHint.slice(0, 90)}` : `Relie la cause à l’effet dans le passage de la page ${page}.`,
-    explication: `Réponse attendue (Page ${page}) : ${target.slice(0, 190)}`,
+    indice_1: `Repère d’abord les grandeurs impliquées dans « ${cleanExerciseText(n.titre)} » (Page ${page}).`,
+    indice_2: formulaHint ? `Pense à la relation du cours : ${trimSentenceCleanly(formulaHint, 95)}` : `Relie la cause à l’effet dans le passage de la page ${page}.`,
+    explication: `Réponse attendue (Page ${page}) : ${trimSentenceCleanly(target, 190)}`,
     notion_id: n.id || null,
-    notion_titre: n.titre,
+    notion_titre: cleanExerciseText(n.titre),
     page_source: page,
-    difficulte: 2
+    difficulte: lvl.niveau_quiz
   };
 }
 
-function buildLocalClozeQuestion(idx, n, page, sentences) {
-  const sourceLine = sentences.find(s => s.length > 36 && s.length < 185) || n.resume || `${n.titre} relie les grandeurs fondamentales du chapitre.`;
+function buildLocalClozeQuestion(idx, n, page, sentences, niveauQuiz = 2) {
+  const sourceLine = sentences.find(s => s.length > 36 && s.length < 185) || cleanExerciseText(n.resume || `${n.titre} relie les grandeurs fondamentales du chapitre.`);
   const candidates = sourceLine
     .split(/\s+/)
     .map(w => w.replace(/^[^a-zA-ZÀ-ÿ0-9]+|[^a-zA-ZÀ-ÿ0-9]+$/g, ''))
@@ -62,56 +91,60 @@ function buildLocalClozeQuestion(idx, n, page, sentences) {
       ? sourceLine.replace(chosen, '[________]')
       : `${sourceLine} ([________])`;
   }
+  const lvl = resolveQuizLevelMeta(niveauQuiz, 'cloze', 2);
 
   return {
     id: idx + 1,
     type: 'cloze',
-    format_label: 'Texte à trous • Rappel exact',
+    ...lvl,
+    format_label: `${lvl.niveau_label} • Texte à trous`,
     enonce: `Complète exactement l’énoncé du cours (Page ${page}) :\n« ${blanked} »`,
     choix: [],
     bonne_reponse: expectedWord,
     mots_cles: [normForMatch(expectedWord)],
     indice_1: `Le mot manquant comporte ${expectedWord.length} lettres et commence par « ${expectedWord.slice(0, 2)}… ».`,
-    indice_2: `Contexte : notion « ${n.titre} » à la page ${page}.`,
+    indice_2: `Contexte : notion « ${cleanExerciseText(n.titre)} » à la page ${page}.`,
     explication: `Terme exact du document (Page ${page}) : « ${expectedWord} ». Phrase complète : ${sourceLine}`,
     notion_id: n.id || null,
-    notion_titre: n.titre,
+    notion_titre: cleanExerciseText(n.titre),
     page_source: page,
-    difficulte: 1
+    difficulte: lvl.niveau_quiz
   };
 }
 
-function buildLocalQcmQuestion(idx, n, page, sentences, pool) {
-  const truth = sentences[idx % Math.max(1, sentences.length)] || n.resume || `Concept clé étudié à la page ${page}.`;
+function buildLocalQcmQuestion(idx, n, page, sentences, pool, niveauQuiz = 1) {
+  const truth = sentences[idx % Math.max(1, sentences.length)] || cleanExerciseText(n.resume || `Concept clé étudié à la page ${page}.`);
   const otherNotions = pool.filter(x => x.id !== n.id);
   const d1 = otherNotions[0]?.resume
-    ? `Cette propriété est valable sans aucune condition de référentiel ni conservation : ${otherNotions[0].titre}.`
+    ? `Cette propriété est valable sans aucune condition de référentiel ni conservation : ${cleanExerciseText(otherNotions[0].titre)}.`
     : 'La grandeur étudiée reste constante quelle que soit la sollicitation extérieure appliquée.';
   const d2 = 'La relation est toujours indépendante des unités SI, des hypothèses initiales et du signe algébrique.';
   const d3 = 'Le phénomène inverse spontanément son sens de variation sans aucun apport extérieur.';
-  const bonne = truth.slice(0, 155);
-  const choix = [bonne, d1.slice(0, 155), d2, d3].sort((a, b) => a.localeCompare(b));
+  const bonne = trimSentenceCleanly(truth, 155);
+  const choix = [bonne, trimSentenceCleanly(d1, 155), d2, d3].sort((a, b) => a.localeCompare(b));
+  const lvl = resolveQuizLevelMeta(niveauQuiz, 'qcm', 1);
 
   return {
     id: idx + 1,
     type: 'qcm',
-    format_label: 'QCM • Choix diagnostique',
-    enonce: `D'après le cours sur « ${n.titre} » (Page ${page}), quelle affirmation correspond exactement au document ?`,
+    ...lvl,
+    format_label: `${lvl.niveau_label} • QCM`,
+    enonce: `D'après le cours sur « ${cleanExerciseText(n.titre)} » (Page ${page}), quelle affirmation correspond exactement au document ?`,
     choix,
     bonne_reponse: bonne,
     mots_cles: [],
     indice_1: `Élimine les affirmations qui ignorent les conditions de validité ou les unités.`,
     indice_2: `Relis la définition centrale à la page ${page}.`,
-    explication: `Ce point est explicitement établi à la page ${page} dans « ${n.titre} ».`,
+    explication: `Ce point est explicitement établi à la page ${page} dans « ${cleanExerciseText(n.titre)} ».`,
     notion_id: n.id || null,
-    notion_titre: n.titre,
+    notion_titre: cleanExerciseText(n.titre),
     page_source: page,
-    difficulte: (idx % 3) + 1
+    difficulte: lvl.niveau_quiz
   };
 }
 
-/** Génère un quiz local rigoureux respectant le format choisi ('qcm' | 'qrc' | 'cloze' | 'mixte'). */
-export function generateLocalMultiFormatQuestions(cours, notions, count = 6, format = 'qcm') {
+/** Génère un quiz local rigoureux respectant le format choisi ('qcm' | 'qrc' | 'cloze' | 'mixte') et une progression par niveau (1 -> 2 -> 3). */
+export function generateLocalMultiFormatQuestions(cours, notions, count = 6, format = 'qcm', niveauQuiz = null) {
   const pool = notions.length ? notions : [{ id: null, titre: cours.titre, resume: '', page_debut: 1 }];
   const out = [];
   const mixCycle = ['qcm', 'qrc', 'cloze'];
@@ -119,17 +152,33 @@ export function generateLocalMultiFormatQuestions(cours, notions, count = 6, for
   for (let i = 0; i < count; i++) {
     const n = pool[i % pool.length];
     const { page, sentences } = pickSentenceForNotion(cours, n, i);
-    const fmt = format === 'mixte' ? mixCycle[i % mixCycle.length] : format;
+    let fmt = format === 'mixte' ? mixCycle[i % mixCycle.length] : format;
+    let itemLevel = Number(niveauQuiz) || 1;
+    if (!Number(niveauQuiz) && niveauQuiz === 'progressif') {
+      const third = Math.max(1, Math.ceil(count / 3));
+      if (i < third) {
+        itemLevel = 1;
+        if (format === 'mixte') fmt = 'qcm';
+      } else if (i < third * 2) {
+        itemLevel = 2;
+        if (format === 'mixte') fmt = i % 2 === 0 ? 'cloze' : 'qrc';
+      } else {
+        itemLevel = 3;
+        if (format === 'mixte') fmt = 'qrc';
+      }
+    } else if (!niveauQuiz) {
+      itemLevel = fmt === 'qcm' ? 1 : (fmt === 'cloze' ? 2 : 3);
+    }
 
-    if (fmt === 'qrc') out.push(buildLocalQrcQuestion(i, n, page, sentences));
-    else if (fmt === 'cloze') out.push(buildLocalClozeQuestion(i, n, page, sentences));
-    else out.push(buildLocalQcmQuestion(i, n, page, sentences, pool));
+    if (fmt === 'qrc') out.push(buildLocalQrcQuestion(i, n, page, sentences, itemLevel));
+    else if (fmt === 'cloze') out.push(buildLocalClozeQuestion(i, n, page, sentences, itemLevel));
+    else out.push(buildLocalQcmQuestion(i, n, page, sentences, pool, itemLevel));
   }
   return out;
 }
 
-/** Valide et normalise les questions retournées par Gemini sans écraser QRC/Cloze. */
-export function validateMultiFormatQuestions(rawQuestions, cours, notions, count, format = 'qcm') {
+/** Valide et normalise les questions retournées par Gemini sans écraser QRC/Cloze et en nettoyant les artefacts PDF. */
+export function validateMultiFormatQuestions(rawQuestions, cours, notions, count, format = 'qcm', niveauQuiz = null) {
   const maxPage = cours.nb_pages || cours.pages?.length || 1;
   const valid = [];
 
@@ -142,53 +191,57 @@ export function validateMultiFormatQuestions(rawQuestions, cours, notions, count
       || notions.find(n => page >= n.page_debut && page <= n.page_fin)
       || notions[0];
 
+    const lvl = resolveQuizLevelMeta(q.niveau_quiz || (Number(niveauQuiz) || null), type, q.difficulte);
+
     if (type === 'qcm') {
-      const uniqueChoices = [...new Set((q.choix || []).map(c => String(c).trim()).filter(Boolean))];
-      const bonne = String(q.bonne_reponse).trim();
+      const uniqueChoices = [...new Set((q.choix || []).map(c => cleanExerciseText(c)).filter(Boolean))];
+      const bonne = cleanExerciseText(q.bonne_reponse);
       if (uniqueChoices.length !== 4 || !uniqueChoices.includes(bonne)) continue;
       valid.push({
         id: valid.length + 1,
         type: 'qcm',
-        format_label: 'QCM • Choix diagnostique',
-        enonce: String(q.enonce).trim(),
+        ...lvl,
+        format_label: `${lvl.niveau_label} • QCM`,
+        enonce: cleanExerciseText(q.enonce),
         choix: uniqueChoices,
         bonne_reponse: bonne,
         mots_cles: [],
-        indice_1: String(q.indice_1 || `Vérifie les hypothèses à la page ${page}.`).trim(),
-        indice_2: String(q.indice_2 || `Compare chaque option à la loi du cours (Page ${page}).`).trim(),
-        explication: String(q.explication || `Référence : Page ${page}.`).trim(),
+        indice_1: cleanExerciseText(q.indice_1 || `Vérifie les hypothèses à la page ${page}.`),
+        indice_2: cleanExerciseText(q.indice_2 || `Compare chaque option à la loi du cours (Page ${page}).`),
+        explication: cleanExerciseText(q.explication || `Référence : Page ${page}.`),
         notion_id: notion?.id || null,
-        notion_titre: notion?.titre || cours.titre,
+        notion_titre: cleanExerciseText(notion?.titre || cours.titre),
         page_source: page,
-        difficulte: Number(q.difficulte) || 2
+        difficulte: Number(q.difficulte) || lvl.niveau_quiz
       });
     } else {
-      const bonne = String(q.bonne_reponse).trim();
+      const bonne = cleanExerciseText(q.bonne_reponse);
       const kw = Array.isArray(q.mots_cles) && q.mots_cles.length
         ? q.mots_cles.map(k => normForMatch(k)).filter(Boolean)
         : tokenizeFr(bonne).slice(0, 5);
       valid.push({
         id: valid.length + 1,
         type,
-        format_label: type === 'cloze' ? 'Texte à trous • Rappel exact' : 'QRC • Réponse courte rédigée',
-        enonce: String(q.enonce).trim(),
+        ...lvl,
+        format_label: type === 'cloze' ? `${lvl.niveau_label} • Texte à trous` : `${lvl.niveau_label} • Calcul / QRC`,
+        enonce: cleanExerciseText(q.enonce),
         choix: [],
         bonne_reponse: bonne,
         mots_cles: kw,
-        unite_attendue: String(q.unite_attendue || '').trim(),
-        indice_1: String(q.indice_1 || `Repère les grandeurs et lois de « ${notion?.titre || cours.titre} » (p. ${page}).`).trim(),
-        indice_2: String(q.indice_2 || `Réponse attendue liée au passage exact de la page ${page}.`).trim(),
-        explication: String(q.explication || `Réponse de référence (Page ${page}) : ${bonne}`).trim(),
+        unite_attendue: cleanExerciseText(q.unite_attendue || ''),
+        indice_1: cleanExerciseText(q.indice_1 || `Repère les grandeurs et lois de « ${notion?.titre || cours.titre} » (p. ${page}).`),
+        indice_2: cleanExerciseText(q.indice_2 || `Réponse attendue liée au passage exact de la page ${page}.`),
+        explication: cleanExerciseText(q.explication || `Réponse de référence (Page ${page}) : ${bonne}`),
         notion_id: notion?.id || null,
-        notion_titre: notion?.titre || cours.titre,
+        notion_titre: cleanExerciseText(notion?.titre || cours.titre),
         page_source: page,
-        difficulte: Number(q.difficulte) || (type === 'qrc' ? 2 : 1)
+        difficulte: Number(q.difficulte) || lvl.niveau_quiz
       });
     }
   }
 
   if (valid.length < count) {
-    const fallback = generateLocalMultiFormatQuestions(cours, notions, count - valid.length, format);
+    const fallback = generateLocalMultiFormatQuestions(cours, notions, count - valid.length, format, niveauQuiz);
     fallback.forEach(item => valid.push({ ...item, id: valid.length + 1 }));
   }
 

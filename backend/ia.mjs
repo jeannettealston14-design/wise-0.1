@@ -249,12 +249,27 @@ function normalizeSchema(s) {
   return o;
 }
 
+function parseImageInput(imageBase64) {
+  const raw = String(imageBase64 || '').trim();
+  const headerMatch = raw.match(/^data:(image\/[a-zA-Z0-9.+-]+)(?:;[^,]*)?;base64,/i);
+  const cleanB64 = raw.replace(/^data:[^;]+;base64,/i, '').replace(/\s+/g, '');
+  let mimeType = headerMatch ? headerMatch[1].toLowerCase() : '';
+  if (!mimeType) {
+    if (cleanB64.startsWith('iVBORw')) mimeType = 'image/png';
+    else if (cleanB64.startsWith('UklGR')) mimeType = 'image/webp';
+    else if (cleanB64.startsWith('R0lGOD')) mimeType = 'image/gif';
+    else mimeType = 'image/jpeg';
+  }
+  return { mimeType, data: cleanB64 };
+}
+
 function buildInteractionInput(prompt, imageBase64 = null) {
   if (!imageBase64) return prompt;
-  const cleanB64 = String(imageBase64).replace(/^data:image\/[a-zA-Z+]+;base64,/, '');
+  const { mimeType, data } = parseImageInput(imageBase64);
+  if (!data) return prompt;
   return [
     { type: 'text', text: prompt },
-    { type: 'image', mime_type: 'image/jpeg', data: cleanB64 }
+    { type: 'image', mime_type: mimeType, data }
   ];
 }
 
@@ -329,7 +344,8 @@ class GeminiProvider {
 
         for (const url of endpoints) {
           const controller = new AbortController();
-          const timeout = setTimeout(() => controller.abort(), 15000);
+          const timeoutMs = (imageBase64 || useWebSearch) ? 42000 : 18000;
+          const timeout = setTimeout(() => controller.abort(), timeoutMs);
           try {
             const res = await fetch(url, {
               method: 'POST',

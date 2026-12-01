@@ -87,7 +87,10 @@ const state = {
   showNewSubjectInput: false,
   // Studio Exercices & Quiz
   exoMode: 'progression', // 'progression' | 'quiz' | 'erreurs'
+  exoTopicQuery: '',
   quizFormat: 'mixte',
+  quizLevel: 'progressif',
+  quizCount: 6,
   quizHints: {},
   exerciseLaddersCache: {},
   unlockedEchelon: 1,
@@ -96,6 +99,11 @@ const state = {
   brainSnapshot: null,
   bibQuery: '',
   confirmResetAll: false,
+  compPaused: false,
+  compPausedRemainingS: null,
+  confirmStopComp: false,
+  customCompMinutes: 180,
+  onlineSearchMeta: null,
   userPrefs: loadUserOnboardingPrefs(),
   planningExams: [],
   selectedGradedId: null,
@@ -935,6 +943,7 @@ function renderBubble(m) {
   };
   const cits = m.citations || [];
   const sourcesWeb = m.sources_web || [];
+  const schemasWeb = m.schemas_web || [];
 
   return `
     <div class="chat-bubble tuteur" id="tutor-msg-${m.id}">
@@ -945,6 +954,20 @@ function renderBubble(m) {
         </button>
       </div>
       <div style="white-space:pre-wrap;">${formatRichText(m.texte_reponse)}</div>
+      ${schemasWeb.length ? `
+        <div class="web-science-gallery">
+          ${schemasWeb.map(sw => `
+            <figure class="web-science-card">
+              <div class="web-science-card-head">
+                <span>${cleanText(sw.source_nom || 'Schéma scientifique')}</span>
+                ${sw.source_url ? `<a href="${escapeHtml(sw.source_url)}" target="_blank" rel="noopener" class="btn-outline btn-xs">Source</a>` : ''}
+              </div>
+              <img src="${escapeHtml(sw.image_url)}" alt="${escapeHtml(sw.titre || 'Schéma scientifique')}" loading="lazy" onerror="this.closest('.web-science-card').remove()" />
+              <figcaption><strong>${cleanText(sw.titre)}</strong>${sw.legende ? ` — ${cleanText(sw.legende)}` : ''}</figcaption>
+            </figure>
+          `).join('')}
+        </div>
+      ` : ''}
       ${m.question_verification ? `
         <div class="metacog-box">
           <strong>Vérification active :</strong> ${cleanText(m.question_verification)}

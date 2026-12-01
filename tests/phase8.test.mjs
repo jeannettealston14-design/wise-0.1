@@ -193,3 +193,99 @@ test('Phase 8.4 : Schémas 2026, Compagnon articulé 8 états, Crop PDF authenti
   assert.ok(html.includes('btn-preview-dock-voice'));
   assert.ok(workJs.includes('prof-voice-sel') && workJs.includes('btn-preview-profile-voice'));
 });
+
+test('Phase 8.5 : Exercices 3 niveaux + Sujet libre, Composition Pause/Arrêt/Durée/Pays, RBAC Contrôleur & Schémas Web', async () => {
+  const { resolveCountryExamContext } = await import('../backend/epreuves-officielles.mjs');
+  const cmCtx = resolveCountryExamContext('Cameroun');
+  const frCtx = resolveCountryExamContext('France');
+  const customCtx = resolveCountryExamContext('Madagascar');
+  assert.ok(cmCtx.ministere_principal.includes('MINESEC') && cmCtx.ministere_principal.includes('OBC'));
+  assert.ok(frCtx.ministere_principal.includes('Éduscol') || frCtx.examens_nationaux.includes('Baccalauréat'));
+  assert.ok(customCtx.ministere_principal.includes('Madagascar'));
+
+  // 1. UI Fixes : aucun API key / cache sémantique exposé dans Profil cognitif public
+  const workJs = fs.readFileSync(path.join(ROOT, 'frontend/workspace-studios.js'), 'utf8');
+  assert.ok(!workJs.includes('form-key-update'));
+  assert.ok(!workJs.includes('inp-new-key'));
+  assert.ok(!workJs.includes('Cache sémantique'));
+  assert.ok(workJs.includes('prof-pays-input'));
+
+  // 2. Exercices & Quiz : champ sujet libre, 3 niveaux, KaTeX & sélecteurs compacts sans class="field"
+  const exStudio = fs.readFileSync(path.join(ROOT, 'frontend/exercises-studio.js'), 'utf8');
+  assert.ok(exStudio.includes('exo-topic-input') && exStudio.includes('data-qz-level="1"') && exStudio.includes('data-qz-level="2"'));
+  assert.ok(exStudio.includes('formatPedagogicalMathHtml') && exStudio.includes('compact-select'));
+  assert.ok(!exStudio.includes('id="exo-notion-sel" class="field"'));
+  assert.ok(!exStudio.includes('id="qz-scope" class="field"'));
+
+  // 3. Composition : pause, arrêt inline, minuteur libre, pays, fallback officiel + compression photo
+  const coStudio = fs.readFileSync(path.join(ROOT, 'frontend/composition-studio.js'), 'utf8');
+  assert.ok(coStudio.includes('btn-pause-comp') && coStudio.includes('btn-stop-comp') && coStudio.includes('btn-confirm-stop-comp'));
+  assert.ok(coStudio.includes('inp-comp-duree-min') && coStudio.includes('inp-comp-pays') && coStudio.includes('compressImageFileToJpeg'));
+
+  // 4. Backend RBAC : un client standard ne peut PAS accéder aux routes Contrôleur / Config Clé / Journal IA
+  const santeRes = await fetch(`${BASE_URL}/api/sante`);
+  assert.equal(santeRes.status, 200);
+  const santeJson = await santeRes.json();
+  assert.equal('type_cle' in santeJson, false);
+
+  const clientJournalRes = await fetch(`${BASE_URL}/api/journal-ia`);
+  assert.equal(clientJournalRes.status, 403);
+  const clientAdminRes = await fetch(`${BASE_URL}/api/admin/controller`);
+  assert.equal(clientAdminRes.status, 403);
+
+  // 5. Endpoint quiz avec sujet_libre + niveau_quiz + pays, et cycle Composition personnalisée + /arreter
+  const bibRes = await fetch(`${BASE_URL}/api/bibliotheque`);
+  const bib = await bibRes.json();
+  const readyCourse = (bib.cours || []).find(c => c.statut === 'pret');
+  if (readyCourse) {
+    const qzRes = await fetch(`${BASE_URL}/api/quiz/generer`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        cours_id: readyCourse.id,
+        sujet_libre: 'gravitation champ force',
+        niveau_quiz: 1,
+        pays: 'Cameroun',
+        format: 'qcm',
+        nb_questions: 3
+      })
+    });
+    assert.equal(qzRes.status, 201);
+    const qzPayload = await qzRes.json();
+    assert.equal(qzPayload.quiz.questions.length, 3);
+    assert.equal(qzPayload.quiz.pays, 'Cameroun');
+  }
+
+  const epCreate = await fetch(`${BASE_URL}/api/epreuves`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      titre: 'Épreuve Test Phase 8.5',
+      matiere: 'Physique',
+      enonce: 'Exercice 1 (4 pts) : Calculer la force gravitationnelle entre deux masses m1=2 kg et m2=3 kg séparées de d=1 m.'
+    })
+  });
+  assert.equal(epCreate.status, 201);
+  const epJson = await epCreate.json();
+
+  const compStart = await fetch(`${BASE_URL}/api/compositions/demarrer`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ epreuve_id: epJson.epreuve.id, duree_minutes: 45 })
+  });
+  assert.ok([200, 201].includes(compStart.status));
+  const compJson = await compStart.json();
+  const compId = compJson.composition.id;
+  if (!compJson.reprise) {
+    assert.equal(compJson.composition.duree_minutes, 45);
+  }
+
+  const compStop = await fetch(`${BASE_URL}/api/compositions/${compId}/arreter`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ copie_texte: 'Arrêt test' })
+  });
+  assert.equal(compStop.status, 200);
+  const stopJson = await compStop.json();
+  assert.equal(stopJson.composition.statut, 'annulee');
+});

@@ -1,0 +1,155 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>WISE — Console Contrôleur Propriétaire</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body style="padding:24px; max-width:1180px; margin:0 auto;">
+  <header class="card" style="margin-bottom:16px; display:flex; justify-content:space-between; align-items:center; gap:12px; flex-wrap:wrap;">
+    <div>
+      <div style="font-size:11.5px; color:var(--text-muted); text-transform:uppercase; font-weight:600;">Interface strictement privée — Propriétaire / Administrateur</div>
+      <h1 style="margin:2px 0 0; font-size:20px;">Console Contrôleur &amp; Déploiement Clients WISE</h1>
+    </div>
+    <span id="ctrl-status-badge" class="subtle-badge amber">Accès verrouillé</span>
+  </header>
+
+  <section id="ctrl-login-card" class="card" style="max-width:440px; margin:24px auto;">
+    <h2 style="margin:0 0 8px; font-size:16px;">Authentification Contrôleur Propriétaire</h2>
+    <p style="font-size:12.5px; color:var(--text-muted); margin:0 0 12px;">
+      Cette vue n'est jamais exposée aux comptes clients. Connecte-toi avec ton code Propriétaire pour superviser les comptes, erreurs et mises à jour.
+    </p>
+    <form id="ctrl-login-form" style="display:flex; flex-direction:column; gap:10px;">
+      <label class="field">
+        <span>Code d'accès Propriétaire</span>
+        <input id="ctrl-pin" type="password" required placeholder="Code administrateur serveur" />
+      </label>
+      <button type="submit" class="btn-primary">Déverrouiller la Console Contrôleur</button>
+      <div id="ctrl-login-err" style="font-size:12px; color:var(--red);"></div>
+    </form>
+  </section>
+
+  <main id="ctrl-dashboard" class="hidden" style="display:flex; flex-direction:column; gap:16px;">
+    <section class="bento-grid-2">
+      <div class="card">
+        <div class="section-label"><span>Santé système &amp; Moteur IA (.env serveur)</span></div>
+        <div id="ctrl-system-info" style="font-size:13px; line-height:1.65;"></div>
+      </div>
+      <div class="card">
+        <div class="section-label"><span>Pousser une mise à jour vers les comptes clients</span></div>
+        <form id="ctrl-deploy-form" style="display:flex; flex-direction:column; gap:8px;">
+          <div style="display:flex; gap:8px; flex-wrap:wrap;">
+            <label class="field" style="flex:1; min-width:120px;">
+              <span>Version</span>
+              <input id="ctrl-ver" type="text" placeholder="3.4.1" />
+            </label>
+            <label class="field" style="flex:2; min-width:200px;">
+              <span>Note de mise à jour</span>
+              <input id="ctrl-note" type="text" placeholder="Correctif exercices / composition..." />
+            </label>
+          </div>
+          <button type="submit" class="btn-primary btn-sm">Publier la mise à jour vers tous les clients</button>
+          <div id="ctrl-deploy-fb" style="font-size:12px; color:var(--green);"></div>
+        </form>
+      </div>
+    </section>
+
+    <section class="card">
+      <div class="section-label"><span>Comptes clients supervisés</span></div>
+      <div id="ctrl-users-list" style="overflow-x:auto; font-size:12.5px;"></div>
+    </section>
+
+    <section class="bento-grid-2">
+      <div class="card">
+        <div class="section-label"><span>Erreurs détectées sur comptes clients</span></div>
+        <div id="ctrl-errors-list" style="max-height:320px; overflow-y:auto; font-size:12px; line-height:1.5;"></div>
+      </div>
+      <div class="card">
+        <div class="section-label"><span>Journal IA &amp; Tokens récents</span></div>
+        <div id="ctrl-ia-list" style="max-height:320px; overflow-y:auto; font-size:12px; line-height:1.5;"></div>
+      </div>
+    </section>
+  </main>
+
+  <script>
+    let ownerToken = sessionStorage.getItem('wise_owner_token') || '';
+    const $ = id => document.getElementById(id);
+
+    async function ownerApi(url, opts = {}) {
+      const res = await fetch(url, {
+        ...opts,
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${ownerToken}`,
+          ...(opts.headers || {})
+        }
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.erreur || `HTTP ${res.status}`);
+      return data;
+    }
+
+    async function loadControllerDashboard() {
+      try {
+        const d = await ownerApi('/api/admin/controller');
+        $('ctrl-login-card').classList.add('hidden');
+        $('ctrl-dashboard').classList.remove('hidden');
+        $('ctrl-status-badge').textContent = `Connecté : ${d.proprietaire.prenom} (Propriétaire)`;
+        $('ctrl-status-badge').className = 'subtle-badge green';
+        $('ctrl-ver').value = d.app_release?.version || '3.4.0';
+        $('ctrl-note').value = d.app_release?.release_note || '';
+        $('ctrl-system-info').innerHTML = `
+          Modèle actif : <strong>${d.systeme.modele_ia}</strong><br/>
+          Clé serveur : <strong>${d.systeme.type_cle}</strong><br/>
+          Stockage : <code>${d.systeme.storage_engine}</code><br/>
+          Cache sémantique : <strong>${d.systeme.cache_stats?.entries || 0} entrées (${d.systeme.cache_stats?.hit_rate_pct || 0}%)</strong>
+        `;
+        $('ctrl-users-list').innerHTML = `<table style="width:100%; border-collapse:collapse;">
+          <tr><th align="left">ID</th><th align="left">Prénom</th><th align="left">Pays</th><th align="left">Niveau</th><th align="left">Rôle</th><th align="left">Cours / Quiz / Comp</th></tr>
+          ${(d.comptes_clients || []).map(u => `<tr><td>${u.id}</td><td>${u.prenom}</td><td>${u.pays}</td><td>${u.niveau}</td><td>${u.role}</td><td>${u.nb_cours} / ${u.nb_quiz} / ${u.nb_compositions}</td></tr>`).join('')}
+        </table>`;
+        $('ctrl-errors-list').innerHTML = (d.erreurs_clients || []).length
+          ? d.erreurs_clients.map(e => `<div style="padding:6px 0; border-bottom:1px solid var(--border);"><strong>${e.source}</strong> (${e.pays}) : ${e.message}</div>`).join('')
+          : '<span style="color:var(--green);">Aucune erreur client signalée.</span>';
+        $('ctrl-ia-list').innerHTML = (d.journal_cout || []).slice(0, 20).map(j => `<div style="padding:5px 0; border-bottom:1px solid var(--border);"><code>${j.fonction}</code> • ${j.tokens_entree || 0}→${j.tokens_sortie || 0} tok • ${j.duree_ms}ms (${j.statut})</div>`).join('') || 'Aucune requête récente.';
+      } catch (err) {
+        $('ctrl-login-card').classList.remove('hidden');
+        $('ctrl-dashboard').classList.add('hidden');
+        $('ctrl-login-err').textContent = err.message;
+      }
+    }
+
+    $('ctrl-login-form').addEventListener('submit', async e => {
+      e.preventDefault();
+      $('ctrl-login-err').textContent = '';
+      try {
+        const res = await fetch('/api/auth/controleur', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ code_acces: $('ctrl-pin').value })
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.erreur || 'Refusé');
+        ownerToken = data.token;
+        sessionStorage.setItem('wise_owner_token', ownerToken);
+        await loadControllerDashboard();
+      } catch (err) {
+        $('ctrl-login-err').textContent = err.message;
+      }
+    });
+
+    $('ctrl-deploy-form').addEventListener('submit', async e => {
+      e.preventDefault();
+      const res = await ownerApi('/api/admin/deploiement', {
+        method: 'POST',
+        body: JSON.stringify({ version: $('ctrl-ver').value, release_note: $('ctrl-note').value, force_reload: true })
+      });
+      $('ctrl-deploy-fb').textContent = `Version ${res.app_release.version} publiée pour tous les comptes clients.`;
+      await loadControllerDashboard();
+    });
+
+    if (ownerToken) loadControllerDashboard();
+  </script>
+</body>
+</html>

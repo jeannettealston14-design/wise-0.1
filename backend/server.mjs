@@ -19,7 +19,8 @@ import {
   recordDailyActivity,
   buildDailyPlan,
   reindexCourseChunksFTS5,
-  deleteCourseChunkEmbeddings
+  deleteCourseChunkEmbeddings,
+  searchChunksFTS5
 } from './db.mjs';
 import {
   appelerServiceIA,
@@ -30,6 +31,8 @@ import {
   transcribeAndStructureAudioCourse,
   verifyCitationsInCourse,
   tokenizeFr,
+  normForMatch,
+  classifyPageRole,
   evaluateCompositionLocally,
   synthesizeSpeechGemini,
   GEMINI_TTS_VOICES
@@ -39,7 +42,11 @@ import {
   extractDeepCourseHierarchy,
   detectDocumentLanguage
 } from './deep-analyzer.mjs';
-import { MINISTRY_EXAM_PROTOTYPES, EXAM_PROTOTYPES_EXTENDED } from './epreuves-officielles.mjs';
+import {
+  MINISTRY_EXAM_PROTOTYPES,
+  EXAM_PROTOTYPES_EXTENDED,
+  resolveCountryExamContext
+} from './epreuves-officielles.mjs';
 import {
   ensureBrainCollections,
   buildSemanticCacheKey,
@@ -82,6 +89,7 @@ import {
 } from './modules/planning-engine.mjs';
 import { getStorageEngineInfo } from './storage-adapter.mjs';
 import { attachGeminiLiveWebSocket, LIVE_TUTOR_TOOL_DECLARATIONS } from './modules/live-ws-bridge.mjs';
+import { searchScientificVisuals } from './modules/scientific-visuals.mjs';
 
 const SUPPORTED_LANG_NAMES = {
   fr: 'French (Français)',
@@ -153,27 +161,57 @@ function readBody(req, maxBytes = 55 * 1024 * 1024) {
   });
 }
 
-function getStrictAuthUser(req) {
+function getAuthSessionInfo(req) {
   const auth = req.headers.authorization || '';
   const token = auth.startsWith('Bearer ') ? auth.slice(7).trim() : '';
   if (token && store.data.sessions[token]) {
     const sess = store.data.sessions[token];
     if (sess.expiresAt > Date.now()) {
-      return store.data.utilisateurs.find(x => x.id === sess.userId) || null;
+      const user = store.data.utilisateurs.find(x => x.id === sess.userId) || null;
+      if (user) return { user, sess, token };
     }
   }
   return null;
 }
 
+function getStrictAuthUser(req) {
+  return getAuthSessionInfo(req)?.user || null;
+}
+
 function getAuthUser(req) {
   const strict = getStrictAuthUser(req);
   if (strict) return strict;
-  // Pour faciliter la démonstration locale immédiate sur les routes standard, repli sur le profil local n°1
+  // Pour faciliter la démonstration locale immédiate sur les routes standard, repli sur le profil local n°1 (toujours en niveau client)
   return store.data.utilisateurs[0] || null;
 }
 
 function isLoopbackAddress(addr = '') {
   return addr === '127.0.0.1' || addr === '::1' || addr === '::ffff:127.0.0.1';
+}
+
+function getEffectiveUserRole(info) {
+  if (!info) return 'client';
+  if (info.sess?.role === 'proprietaire' || info.user?.role === 'proprietaire') return 'proprietaire';
+  return 'client';
+}
+
+function requireProprietaireAuth(req) {
+  const info = getAuthSessionInfo(req);
+  if (!info) return null;
+  return getEffectiveUserRole(info) === 'proprietaire' ? info.user : null;
+}
+
+function ensureSystemReleaseState() {
+  if (!Array.isArray(store.data.client_errors)) store.data.client_errors = [];
+  if (!store.data.system_release || typeof store.data.system_release !== 'object') {
+    store.data.system_release = {
+      version: '3.4.0',
+      release_note: 'Améliorations Quiz progressifs, Composition & Schémas scientifiques.',
+      updated_at: new Date().toISOString(),
+      force_reload: false
+    };
+  }
+  return store.data.system_release;
 }
 
 // Section 2.3 — Nettoyage intelligent du texte page par page en conservant le numéro de page
@@ -499,16 +537,22 @@ const server = http.createServer(async (req, res) => {
       const cfg = loadEnv();
       const key = cfg.GOOGLE_API_KEY || '';
       const storageInfo = getStorageEngineInfo();
+      const rel = ensureSystemReleaseState();
       return sendJson(res, 200, {
         statut: 'ok',
         heure_serveur: Date.now(),
         modele_ia: cfg.MODELE_IA,
         paiement_mode: cfg.PAIEMENT_MODE,
         cle_configuree: Boolean(key && !key.includes('votre_cle')),
-        type_cle: key.startsWith('AQ.') ? 'Vertex Express (AQ.*)' : key.startsWith('AIza') ? 'Google AI Studio (AIza*)' : (key ? 'Personnalisée' : 'Aucune'),
         storage_engine: storageInfo.engine,
-        live_ws_ready: Boolean(key && !key.includes('votre_cle'))
+        live_ws_ready: Boolean(key && !key.includes('votre_cle')),
+        app_version: rel.version
       });
+    }
+
+    if (pathname === '/api/app/version' && req.method === 'GET') {
+      const rel = ensureSystemReleaseState();
+      return sendJson(res, 200, rel);
     }
 
     if (pathname === '/api/live/status' && req.method === 'GET') {
@@ -522,21 +566,51 @@ const server = http.createServer(async (req, res) => {
       });
     }
 
-    // Configuration sécurisée de la clé API en local (.env uniquement)
+    // Authentification dédiée Propriétaire / Contrôleur (accès strictement séparé des comptes clients)
+    if (pathname === '/api/auth/controleur' && req.method === 'POST') {
+      const { code_acces = '' } = await readBody(req);
+      const cfg = loadEnv();
+      const ownerPin = String(process.env.WISE_OWNER_CODE || cfg.WISE_OWNER_CODE || '').trim();
+      const cleanPin = String(code_acces || '').trim();
+      const ownerUser = store.data.utilisateurs.find(u => u.role === 'proprietaire') || store.data.utilisateurs[0];
+      const remoteAddr = req.socket?.remoteAddress || '';
+      const validCustom = ownerPin && cleanPin === ownerPin;
+      const validSeedLocal = !ownerPin && isLoopbackAddress(remoteAddr) && ownerUser && verifySecret(cleanPin, ownerUser.code_hash);
+      if (!validCustom && !validSeedLocal) {
+        return sendJson(res, 403, { erreur: 'Code d’accès Propriétaire / Contrôleur refusé.' });
+      }
+      const token = crypto.randomBytes(24).toString('hex');
+      store.data.sessions[token] = {
+        userId: ownerUser?.id || 1,
+        role: 'proprietaire',
+        expiresAt: Date.now() + 7 * 86400 * 1000
+      };
+      store.save();
+      return sendJson(res, 200, {
+        token,
+        role: 'proprietaire',
+        proprietaire: { id: ownerUser?.id || 1, prenom: ownerUser?.prenom || 'Propriétaire' }
+      });
+    }
+
+    // Configuration sécurisée de la clé API (.env) — STRICTEMENT RÉSERVÉE AU PROPRIÉTAIRE
     if (pathname === '/api/config/cle' && req.method === 'POST') {
+      const owner = requireProprietaireAuth(req);
+      if (!owner) {
+        return sendJson(res, 403, { erreur: 'Accès interdit : configuration réservée au compte Propriétaire / Contrôleur.' });
+      }
       const body = await readBody(req);
       const cfg = saveApiKeyToEnv(body.api_key, body.modele_ia);
-      const user = getAuthUser(req);
       let testStatut = 'enregistree';
       let detail = 'Clé enregistrée dans .env local.';
       if (body.tester) {
         const testRes = await appelerServiceIA({
-          utilisateur: user,
+          utilisateur: owner,
           fonction: 'test_connexion_cle',
           roleSysteme: 'Réponds uniquement par "Connexion Gemini opérationnelle."',
           contexte: '',
           tache: 'Bonjour, confirme la connexion en une courte phrase.',
-          fallbackFn: () => 'Mode local prêt (vérifiez la clé AI Studio commençant par AIza... si vous souhaitez les appels cloud directs).'
+          fallbackFn: () => 'Mode local prêt.'
         });
         testStatut = testRes.mode === 'gemini' ? 'gemini_actif' : 'secours_local';
         detail = testRes.mode === 'gemini' ? testRes.data : `Mode local actif (${testRes.avertissement || 'clé non reconnue par endpoint standard'})`;
@@ -568,6 +642,7 @@ const server = http.createServer(async (req, res) => {
         telephone: cleanPhone,
         pays,
         niveau,
+        role: 'client',
         annee_naissance: Number(annee_naissance),
         code_hash: hashSecret(code_secret),
         formule: 'gratuite',
@@ -578,9 +653,9 @@ const server = http.createServer(async (req, res) => {
       store.data.dossiers.push({ id: dossierId, utilisateur_id: user.id, parent_id: null, nom: 'Physique', type: 'dossier' });
       store.data.cahiers.push({ id: store.nextId('cahier'), utilisateur_id: user.id, dossier_id: dossierId, nom: 'Cours principaux' });
       const token = crypto.randomBytes(24).toString('hex');
-      store.data.sessions[token] = { userId: user.id, expiresAt: Date.now() + 30 * 86400 * 1000 };
+      store.data.sessions[token] = { userId: user.id, role: 'client', expiresAt: Date.now() + 30 * 86400 * 1000 };
       store.save();
-      return sendJson(res, 201, { token, utilisateur: { id: user.id, prenom: user.prenom, telephone: user.telephone, pays: user.pays, niveau: user.niveau, formule: user.formule } });
+      return sendJson(res, 201, { token, utilisateur: { id: user.id, prenom: user.prenom, telephone: user.telephone, pays: user.pays, niveau: user.niveau, role: 'client', formule: user.formule } });
     }
 
     if (pathname === '/api/auth/connexion' && req.method === 'POST') {
@@ -603,12 +678,13 @@ const server = http.createServer(async (req, res) => {
       }
       delete store.data.login_attempts[cleanPhone];
       const token = crypto.randomBytes(24).toString('hex');
-      store.data.sessions[token] = { userId: user.id, expiresAt: Date.now() + 30 * 86400 * 1000 };
+      const userRole = user.role === 'proprietaire' ? 'proprietaire' : 'client';
+      store.data.sessions[token] = { userId: user.id, role: userRole, expiresAt: Date.now() + 30 * 86400 * 1000 };
       store.save();
-      return sendJson(res, 200, { token, utilisateur: { id: user.id, prenom: user.prenom, telephone: user.telephone, pays: user.pays, niveau: user.niveau, formule: user.formule } });
+      return sendJson(res, 200, { token, utilisateur: { id: user.id, prenom: user.prenom, telephone: user.telephone, pays: user.pays, niveau: user.niveau, role: userRole, formule: user.formule } });
     }
 
-    // Session locale sécurisée (opaque Bearer token en mode dev loopback, sans jamais exposer de clé API)
+    // Session locale sécurisée (niveau client standard sur l'interface publique)
     if (pathname === '/api/auth/session-locale' && req.method === 'POST') {
       const cfg = loadEnv();
       const remoteAddr = req.socket?.remoteAddress || '';
@@ -618,11 +694,11 @@ const server = http.createServer(async (req, res) => {
       const userLocal = store.data.utilisateurs[0];
       if (!userLocal) return sendJson(res, 404, { erreur: 'Aucun profil utilisateur local.' });
       const token = crypto.randomBytes(24).toString('hex');
-      store.data.sessions[token] = { userId: userLocal.id, expiresAt: Date.now() + 30 * 86400 * 1000 };
+      store.data.sessions[token] = { userId: userLocal.id, role: 'client', expiresAt: Date.now() + 30 * 86400 * 1000 };
       store.save();
       return sendJson(res, 200, {
         token,
-        utilisateur: { id: userLocal.id, prenom: userLocal.prenom, niveau: userLocal.niveau, pays: userLocal.pays, formule: userLocal.formule }
+        utilisateur: { id: userLocal.id, prenom: userLocal.prenom, niveau: userLocal.niveau, pays: userLocal.pays, role: 'client', formule: userLocal.formule }
       });
     }
 
@@ -945,8 +1021,10 @@ const server = http.createServer(async (req, res) => {
           objectif: user.objectif || '',
           onboarded: Boolean(user.onboarded),
           formule: user.formule,
+          role: 'client',
           langue: user.langue || 'fr'
         },
+        app_release: ensureSystemReleaseState(),
         serie: streak,
         sept_derniers_jours: septDerniersJours,
         activite_aujourdhui: actToday,
@@ -1853,6 +1931,7 @@ INTERDICTION ABSOLUE : ne découpe JAMAIS mécaniquement ta réponse en étapes 
    - **Sens réel & ancrage PDF** : explique d'abord clairement le phénomène ou le concept (pourquoi il existe, ce qui se passe concrètement dans la discipline) en partant du document avec une citation exacte \`D'après votre cours (Page X) : « extrait exact de 6 à 14 mots »\` où X est STRICTEMENT le numéro de la balise \`[PAGE_PDF X]\` (jamais le numéro imprimé dans la marge du livre ni le sommaire), puis **va plus loin que le PDF** avec toute la richesse scientifique ou technique utile — sans jamais couper artificiellement avec un tic « Complément scientifique : ».
    - **Formules exactes & Mode d'emploi complet** : écris chaque formule clé en LaTeX propre (\`$$...$$\`), nomme chaque variable avec son **unité SI** et son **mode d'emploi concret** (quand l'utiliser, comment l'appliquer en exercice, conditions de validité et pièges à éviter).
    - **Schéma / Carte visuelle intégrée** : dès qu'une visualisation éclaire le phénomène ou résume les liens clés (toutes matières : physique, mécanique, biologie, chimie, maths, économie, info...), insère un bloc \`\`\`wise-diagram contenant un JSON valide sur 1 type parmi \`motion_trajectory\`, \`vectors_forces\`, \`circuit\`, \`graph_curve\`, \`geometry\`, \`formula_triangle\`, \`comparison_matrix\`, \`timeline_cycle\`, \`concept_map\`, \`process_flow\` ou \`scene_canvas\` (ex: \`\`\`wise-diagram\n{"type":"scene_canvas","titre":"...","config":{"shapes":[{"kind":"ellipse","cx":200,"cy":145,"rx":85,"ry":50,"label":"..."},{"kind":"arrow","x1":290,"y1":145,"x2":410,"y2":145,"label":"..."}]}}\n\`\`\`).
+   - **Schéma anatomique / biologique / scientifique réel en ligne (SVT, biologie, géologie, montage expérimental)** : lorsque la notion exige un véritable schéma annoté précis issu de sources académiques (cellule, mitose, synapse, cœur, néphron, appareil, coupe géologique, spectre, circuit expérimental...), ajoute \`[SCHEMA_WEB: 2 à 5 mots-clés scientifiques précis]\` pour que WISE récupère et affiche une figure scientifique vérifiée en appui de ton explication.
    - **Mise en contexte immédiate** : termine par un mini-exercice concret chiffré ou cas pratique tiré de la réalité pour ancrer aussitôt l'utilisation de la formule/notion.
 
 2. **Si l'apprenant pose une question brève ou ponctuelle** (vérification, hésitation, calcul partiel), réponds avec précision sans lourdeur inutile.
@@ -1906,10 +1985,34 @@ ${prisme_prompt ? `Focus demandé : ${prisme_prompt}` : ''}`,
 
       const verifMatch = fullReply.match(/Vérification active\s*:\s*(.+)$/im);
       const qVerif = verifMatch ? verifMatch[1].trim().slice(0, 220) : '';
-      const cleanBody = qVerif ? fullReply.replace(/\n*Vérification active\s*:\s*.+$/im, '').trim() : fullReply;
+      const schemaTagMatch = fullReply.match(/\[SCHEMA_WEB\s*:\s*([^\]]{2,80})\]/i);
+      let cleanBody = qVerif ? fullReply.replace(/\n*Vérification active\s*:\s*.+$/im, '').trim() : fullReply;
+      cleanBody = cleanBody.replace(/\n?\[SCHEMA_WEB\s*:[^\]]+\]/gi, '').trim();
+
+      let schemasWeb = [];
+      let extraWebSources = [];
+      const wantsVisualOnline = Boolean(schemaTagMatch)
+        || /(sch[eé]ma|illustration|anatom|svt|biologie|cellule|mitose|méiose|meiose|synapse|néphron|nephron|coeur|cœur|photosynth|adn|arn|coupe|organisme|appareil)/i.test(texte);
+      if (wantsVisualOnline) {
+        const searchHint = schemaTagMatch?.[1]?.trim()
+          || (activeNotion?.titre && !/introduction/i.test(activeNotion.titre) ? `${texte} ${activeNotion.titre}`.slice(0, 90) : texte.slice(0, 90));
+        try {
+          const vis = await searchScientificVisuals({
+            user,
+            query: searchHint,
+            matiere: cours?.matiere_detectee || '',
+            langue,
+            limit: 2
+          });
+          schemasWeb = Array.isArray(vis?.visuels) ? vis.visuels : [];
+          extraWebSources = Array.isArray(vis?.sources_academiques) ? vis.sources_academiques : [];
+        } catch {
+          schemasWeb = [];
+        }
+      }
 
       const hasExt = /complément scientifique|hors cours|en ligne/i.test(fullReply);
-      const provenance = verifiedCitations.length > 0 ? (hasExt ? 'mixte' : 'cours') : 'connaissance_generale';
+      const provenance = verifiedCitations.length > 0 ? (hasExt || schemasWeb.length ? 'mixte' : 'cours') : (schemasWeb.length ? 'web' : 'connaissance_generale');
 
       const tutorMsg = {
         id: store.nextId('message'),
@@ -1926,7 +2029,8 @@ ${prisme_prompt ? `Focus demandé : ${prisme_prompt}` : ''}`,
           'Résume l’essentiel en 3 points clés'
         ],
         question_verification: qVerif,
-        sources_web: [],
+        sources_web: extraWebSources,
+        schemas_web: schemasWeb,
         mode_ia: streamRes.mode,
         modele: streamRes.modele,
         cree_le: new Date().toISOString()
@@ -2286,6 +2390,15 @@ ${prisme_prompt ? `Focus demandé : ${prisme_prompt}` : ''}`,
       return sendJson(res, 200, { schema: schemaObj });
     }
 
+    if (pathname === '/api/schemas/rechercher-image' && req.method === 'POST') {
+      const { query = '', matiere = '', langue = user.langue || 'fr', limit = 3 } = await readBody(req);
+      if (!String(query).trim()) {
+        return sendJson(res, 400, { erreur: 'Saisis une notion ou un schéma scientifique à rechercher.' });
+      }
+      const vis = await searchScientificVisuals({ user, query, matiere, langue, limit });
+      return sendJson(res, 200, vis);
+    }
+
     // Cartes mémoire / Flashcards (Section 4.4)
     const matchCartes = pathname.match(/^\/api\/cours\/(\d+)\/cartes$/);
     if (matchCartes && req.method === 'GET') {
@@ -2375,26 +2488,86 @@ ${prisme_prompt ? `Focus demandé : ${prisme_prompt}` : ''}`,
       return sendJson(res, 200, { carte });
     }
 
-    // Génération et correction d'évaluations multi-formats (QCM vs QRC vs Texte à trous) + Exercices 1->5
+    // Génération et correction d'évaluations multi-formats (QCM vs QRC vs Texte à trous) + Progression niveau par niveau + Thème saisi
     if (pathname === '/api/quiz/generer' && req.method === 'POST') {
-      const { cours_id, notion_id = null, nb_questions = 6, difficulte = 'mixte', format = 'mixte', mode = 'entrainement', langue = user.langue || 'fr' } = await readBody(req);
+      const {
+        cours_id,
+        notion_id = null,
+        sujet_libre = '',
+        niveau_quiz = null,
+        pays = user.pays || 'Cameroun',
+        nb_questions = 6,
+        difficulte = 'mixte',
+        format = 'mixte',
+        mode = 'entrainement',
+        langue = user.langue || 'fr'
+      } = await readBody(req);
       const cours = store.data.cours.find(c => c.id === Number(cours_id) && c.utilisateur_id === user.id);
       if (!cours) return sendJson(res, 404, { erreur: 'Cours introuvable.' });
-      const notions = notion_id
+
+      const cleanTopic = String(sujet_libre || '').trim();
+      const countryCtx = resolveCountryExamContext(pays || user.pays || 'Cameroun');
+      let notions = notion_id
         ? store.data.notions.filter(n => n.id === Number(notion_id) && n.cours_id === cours.id)
         : store.data.notions.filter(n => n.cours_id === cours.id);
 
+      let quizContextSlice = '';
+      if (cleanTopic) {
+        const topicNorm = normForMatch(cleanTopic);
+        const matchingNotions = store.data.notions.filter(n => {
+          if (n.cours_id !== cours.id) return false;
+          const hay = normForMatch(`${n.titre} ${n.resume || ''}`);
+          return hay.includes(topicNorm) || topicNorm.split(/\s+/).filter(w => w.length >= 4).some(w => hay.includes(w));
+        });
+        if (matchingNotions.length) notions = matchingNotions;
+
+        const ftsChunks = searchChunksFTS5(cours.id, cleanTopic, 14)
+          .filter(ch => classifyPageRole(ch.texte || '', ch.page) !== 'toc');
+        if (ftsChunks.length) {
+          quizContextSlice = ftsChunks.map(c => `[PAGE_PDF ${c.page}]\n${c.texte}`).join('\n\n---\n\n').slice(0, 28000);
+        }
+      }
+      if (!quizContextSlice) {
+        const lessonPages = (cours.pages || []).filter(p => classifyPageRole(p.text || '', p.page) !== 'toc');
+        quizContextSlice = (lessonPages.length ? lessonPages : (cours.pages || []))
+          .map(p => `[PAGE_PDF ${p.page}]\n${p.text}`)
+          .join('\n\n---\n\n')
+          .slice(0, 38000) || cours.texte_nettoye.slice(0, 38000);
+      }
+
       const count = Math.min(20, Math.max(3, Number(nb_questions) || 6));
       const fmt = ['qcm', 'qrc', 'cloze', 'mixte'].includes(format) ? format : 'mixte';
+      const levelStr = String(niveau_quiz || '').trim();
+      let levelDirective = '';
+      if (levelStr === '1') {
+        levelDirective = 'NIVEAU 1 (COMPRÉHENSION & NOTIONS) : Cible uniquement les concepts fondamentaux, définitions, lois et principes à comprendre avant tout calcul (niveau_quiz=1).';
+      } else if (levelStr === '2') {
+        levelDirective = 'NIVEAU 2 (FORMULES, UNITÉS SI & CALCULS GUIDÉS) : Cible l’expression littérale exacte des formules, les conversions d’unités SI et des calculs directs à 1–2 étapes (niveau_quiz=2).';
+      } else if (levelStr === '3') {
+        levelDirective = `NIVEAU 3 (CALCULS APPROFONDIS & PROBLÈMES TYPE EXAMEN — ${countryCtx.pays} : ${countryCtx.examens_nationaux}) : Cible les calculs multi-étapes complets avec toutes les valeurs numériques fournies et justification scientifique (niveau_quiz=3).`;
+      } else if (levelStr === 'progressif') {
+        levelDirective = 'PARCOURS PROGRESSIF PAR NIVEAU : Classe impérativement les questions dans l’ordre Niveau 1 (Compréhension & QCM sur les notions) -> Niveau 2 (Formules & Calculs guidés en QRC/Trous) -> Niveau 3 (Calculs appliqués & Problèmes).';
+      }
+
       const formatDirective = fmt === 'qrc'
-        ? 'Produis UNIQUEMENT des questions QRC (type="qrc", choix=[] vide) exigeant une réponse rédigée courte précise (mots_cles scientifiques + unite_attendue).'
+        ? 'Produis UNIQUEMENT des questions QRC (type="qrc", choix=[] vide) exigeant une réponse rédigée ou un calcul avec unite_attendue.'
         : fmt === 'cloze'
           ? 'Produis UNIQUEMENT des textes à trous (type="cloze", choix=[] vide) contenant [________] dans une phrase réelle du cours et bonne_reponse = le mot/symbole exact manquant.'
           : fmt === 'qcm'
             ? 'Produis UNIQUEMENT des QCM diagnostiques (type="qcm", exactement 4 choix distincts, bonne_reponse identique à l’un des 4 choix).'
-            : 'Alterne intelligemment QCM diagnostiques (type="qcm", 4 choix), QRC rédigées courtes (type="qrc", choix=[]) et Textes à trous (type="cloze", choix=[]).';
+            : 'Alterne intelligemment QCM diagnostiques (type="qcm", 4 choix) pour la compréhension et QRC / Textes à trous (type="qrc" / "cloze", choix=[]) pour les formules et calculs.';
 
-      const cacheKey = buildSemanticCacheKey('quiz_v4', [cours.empreinte, notion_id || 'all', count, difficulte, fmt, langue]);
+      const cacheKey = buildSemanticCacheKey('quiz_v5', [
+        cours.empreinte,
+        notion_id || 'all',
+        normForMatch(cleanTopic) || 'no_topic',
+        levelStr || 'std',
+        normForMatch(countryCtx.pays),
+        count,
+        difficulte,
+        fmt,
+        langue
+      ]);
       const cachedQuiz = getSemanticCacheEntry(cacheKey);
       let validatedQuestions;
       if (cachedQuiz) {
@@ -2403,15 +2576,16 @@ ${prisme_prompt ? `Focus demandé : ${prisme_prompt}` : ''}`,
         const iaRes = await appelerServiceIA({
           utilisateur: user,
           fonction: `generation_quiz_${fmt}`,
-          roleSysteme: `Crée une évaluation rigoureuse ancrée exclusivement dans le cours. ${formatDirective} Chaque item inclut indice_1, indice_2, explication (2 phrases) et page_source exacte.\n${buildBackendLanguageRule(langue)}`,
-          contexte: cours.texte_nettoye.slice(0, 40000),
-          tache: `Génère ${count} questions au format "${fmt}" (difficulté: ${difficulte}) sur : ${notions.map(n => `${n.titre} (id=${n.id}, p.${n.page_debut})`).join(', ')}.`,
+          roleSysteme: `Crée une évaluation rigoureuse ancrée exclusivement dans les vraies pages de cours (ZÉRO table des matières/sommaire). ${formatDirective} ${levelDirective} Utilise du LaTeX propre ($...$) pour toute formule/grandeur et n'affiche jamais de caractères Unicode cassés. Chaque item inclut niveau_quiz (1, 2 ou 3), indice_1, indice_2, explication (2 phrases) et page_source exacte.\n${buildBackendLanguageRule(langue)}`,
+          contexte: quizContextSlice,
+          tache: `Génère ${count} questions au format "${fmt}" (difficulté: ${difficulte}, programme ${countryCtx.pays}) sur : ${cleanTopic ? `Chapitre/Leçon demandée « ${cleanTopic} »` : notions.map(n => `${n.titre} (id=${n.id}, p.${n.page_debut})`).join(', ')}.`,
           jsonSchema: {
             type: 'ARRAY',
             items: {
               type: 'OBJECT',
               properties: {
                 type: { type: 'STRING', enum: ['qcm', 'qrc', 'cloze'] },
+                niveau_quiz: { type: 'INTEGER' },
                 enonce: { type: 'STRING' },
                 choix: { type: 'ARRAY', items: { type: 'STRING' } },
                 bonne_reponse: { type: 'STRING' },
@@ -2427,9 +2601,9 @@ ${prisme_prompt ? `Focus demandé : ${prisme_prompt}` : ''}`,
               required: ['type', 'enonce', 'bonne_reponse', 'explication', 'page_source']
             }
           },
-          fallbackFn: () => validateMultiFormatQuestions([], cours, notions, count, fmt)
+          fallbackFn: () => validateMultiFormatQuestions([], cours, notions, count, fmt, levelStr || null)
         });
-        validatedQuestions = validateMultiFormatQuestions(iaRes.data, cours, notions, count, fmt);
+        validatedQuestions = validateMultiFormatQuestions(iaRes.data, cours, notions, count, fmt, levelStr || null);
         if (iaRes.mode === 'gemini') {
           setSemanticCacheEntry(cacheKey, validatedQuestions, 1800);
         }
@@ -2439,6 +2613,9 @@ ${prisme_prompt ? `Focus demandé : ${prisme_prompt}` : ''}`,
         id: store.nextId('quiz'),
         utilisateur_id: user.id,
         cours_id: cours.id,
+        sujet_libre: cleanTopic || null,
+        niveau_quiz: levelStr || null,
+        pays: countryCtx.pays,
         mode,
         format: fmt,
         difficulte,
@@ -2626,6 +2803,7 @@ ${prisme_prompt ? `Focus demandé : ${prisme_prompt}` : ''}`,
         notion_ids = [],
         mode_ciblage = 'faibles',
         classe_niveau = '',
+        pays = user.pays || 'Cameroun',
         langue = user.langue || 'fr'
       } = await readBody(req);
       const cours = store.data.cours.find(c => c.id === Number(cours_id) && c.utilisateur_id === user.id);
@@ -2638,6 +2816,7 @@ ${prisme_prompt ? `Focus demandé : ${prisme_prompt}` : ''}`,
         notionIds: notion_ids,
         modeCiblage: mode_ciblage,
         classeNiveau: classe_niveau,
+        pays,
         langue
       });
       return sendJson(res, 201, result);
@@ -2648,10 +2827,11 @@ ${prisme_prompt ? `Focus demandé : ${prisme_prompt}` : ''}`,
         matiere = 'Physique',
         niveau = user.niveau || 'Terminale',
         theme = '',
-        norme = 'APC / LMD',
+        norme = '',
+        pays = user.pays || 'Cameroun',
         langue = user.langue || 'fr'
       } = await readBody(req);
-      const result = await searchOnlineRealExams({ user, matiere, niveau, theme, norme, langue });
+      const result = await searchOnlineRealExams({ user, matiere, niveau, theme, norme, pays, langue });
       return sendJson(res, 200, result);
     }
 
@@ -2734,6 +2914,7 @@ ${prisme_prompt ? `Focus demandé : ${prisme_prompt}` : ''}`,
       const { epreuve_id, duree_minutes = 120 } = await readBody(req);
       const ep = store.data.epreuves.find(e => e.id === Number(epreuve_id) && e.utilisateur_id === user.id) || store.data.epreuves[0];
       if (!ep) return sendJson(res, 404, { erreur: "Aucune épreuve trouvée. Importe d'abord un sujet réel en PDF." });
+      const cleanDuree = Math.min(300, Math.max(5, Math.round(Number(duree_minutes) || 120)));
       const now = Date.now();
       const comp = {
         id: store.nextId('composition'),
@@ -2744,8 +2925,8 @@ ${prisme_prompt ? `Focus demandé : ${prisme_prompt}` : ''}`,
         enonce: ep.enonce,
         statut: 'en_cours',
         debut_ms: now,
-        duree_minutes: Number(duree_minutes) || 120,
-        fin_prevue_ms: now + (Number(duree_minutes) || 120) * 60000,
+        duree_minutes: cleanDuree,
+        fin_prevue_ms: now + cleanDuree * 60000,
         copie_texte: '',
         correction: null,
         cree_le: new Date(now).toISOString()
@@ -2765,6 +2946,20 @@ ${prisme_prompt ? `Focus demandé : ${prisme_prompt}` : ''}`,
         store.save();
       }
       return sendJson(res, 200, { composition: comp, heure_serveur: now, restant_s: Math.max(0, Math.floor((comp.fin_prevue_ms - now) / 1000)) });
+    }
+
+    const matchCompStop = pathname.match(/^\/api\/compositions\/(\d+)\/arreter$/);
+    if (matchCompStop && req.method === 'POST') {
+      const comp = store.data.compositions.find(c => c.id === Number(matchCompStop[1]) && c.utilisateur_id === user.id);
+      if (!comp) return sendJson(res, 404, { erreur: 'Composition introuvable.' });
+      const body = await readBody(req).catch(() => ({}));
+      if (typeof body?.copie_texte === 'string' && body.copie_texte.trim()) {
+        comp.copie_texte = body.copie_texte;
+      }
+      comp.statut = 'annulee';
+      comp.arrete_le = new Date().toISOString();
+      store.save();
+      return sendJson(res, 200, { ok: true, composition: comp });
     }
 
     const matchCompBrouillon = pathname.match(/^\/api\/compositions\/(\d+)\/brouillon$/);
@@ -2848,8 +3043,96 @@ ${prisme_prompt ? `Focus demandé : ${prisme_prompt}` : ''}`,
       return sendJson(res, 200, { paiement: p, formule_actuelle: user.formule });
     }
 
-    // Journal IA & Coûts + Export / Suppression RGPD (Sections 0.5, 9.3, 9.7)
+    // Télémétrie silencieuse d'erreurs clients pour la supervision Contrôleur Propriétaire
+    if (pathname === '/api/telemetry/erreur' && req.method === 'POST') {
+      ensureSystemReleaseState();
+      const body = await readBody(req).catch(() => ({}));
+      const entry = {
+        id: Date.now(),
+        utilisateur_id: user.id,
+        prenom: user.prenom,
+        pays: user.pays || 'Cameroun',
+        source: String(body?.source || 'frontend').slice(0, 48),
+        message: String(body?.message || 'Erreur inconnue').slice(0, 320),
+        vue: String(body?.vue || '').slice(0, 40),
+        cree_le: new Date().toISOString()
+      };
+      store.data.client_errors.unshift(entry);
+      if (store.data.client_errors.length > 120) store.data.client_errors.length = 120;
+      store.save();
+      return sendJson(res, 201, { ok: true });
+    }
+
+    // Routes strictement réservées au compte PROPRIÉTAIRE / CONTRÔLEUR (zéro accès client)
+    if (pathname === '/api/admin/controller' && req.method === 'GET') {
+      const owner = requireProprietaireAuth(req);
+      if (!owner) {
+        return sendJson(res, 403, { erreur: 'Accès refusé : interface réservée au Contrôleur Propriétaire.' });
+      }
+      ensureBrainCollections();
+      const rel = ensureSystemReleaseState();
+      const cfg = loadEnv();
+      const key = cfg.GOOGLE_API_KEY || '';
+      const usersSummary = store.data.utilisateurs.map(u => {
+        const nbCourses = store.data.cours.filter(c => c.utilisateur_id === u.id).length;
+        const nbComps = store.data.compositions.filter(c => c.utilisateur_id === u.id).length;
+        const nbQuiz = store.data.tentatives_quiz.filter(q => q.utilisateur_id === u.id).length;
+        return {
+          id: u.id,
+          prenom: u.prenom,
+          pays: u.pays || 'Cameroun',
+          niveau: u.niveau || '',
+          role: u.role === 'proprietaire' ? 'proprietaire' : 'client',
+          formule: u.formule || 'gratuite',
+          nb_cours: nbCourses,
+          nb_compositions: nbComps,
+          nb_quiz: nbQuiz,
+          cree_le: u.cree_le
+        };
+      });
+      return sendJson(res, 200, {
+        proprietaire: { id: owner.id, prenom: owner.prenom },
+        systeme: {
+          modele_ia: cfg.MODELE_IA,
+          cle_configuree: Boolean(key && !key.includes('votre_cle')),
+          type_cle: key.startsWith('AQ.') ? 'Vertex Express (AQ.*)' : key.startsWith('AIza') ? 'Google AI Studio (AIza*)' : 'Non configurée',
+          storage_engine: getStorageEngineInfo().engine,
+          cache_stats: getBrainDashboardSnapshot(owner.id)?.cache_stats || { entries: 0, hit_rate_pct: 0 }
+        },
+        app_release: rel,
+        comptes_clients: usersSummary,
+        erreurs_clients: store.data.client_errors.slice(0, 60),
+        journal_ia: store.data.journal_ia.slice(0, 50),
+        journal_cout: store.data.journal_cout.slice(0, 50)
+      });
+    }
+
+    if (pathname === '/api/admin/deploiement' && req.method === 'POST') {
+      const owner = requireProprietaireAuth(req);
+      if (!owner) {
+        return sendJson(res, 403, { erreur: 'Accès refusé : publication réservée au Contrôleur Propriétaire.' });
+      }
+      const rel = ensureSystemReleaseState();
+      const body = await readBody(req);
+      if (body.version && String(body.version).trim()) {
+        rel.version = String(body.version).trim().slice(0, 24);
+      } else {
+        const parts = String(rel.version || '3.4.0').split('.').map(n => Number(n) || 0);
+        rel.version = `${parts[0] || 3}.${parts[1] || 4}.${(parts[2] || 0) + 1}`;
+      }
+      if (body.release_note !== undefined) rel.release_note = String(body.release_note || '').trim().slice(0, 240);
+      rel.force_reload = Boolean(body.force_reload);
+      rel.updated_at = new Date().toISOString();
+      store.save();
+      return sendJson(res, 200, { ok: true, app_release: rel });
+    }
+
+    // Journal IA & Coûts — STRICTEMENT RÉSERVÉ AU PROPRIÉTAIRE
     if (pathname === '/api/journal-ia' && req.method === 'GET') {
+      const owner = requireProprietaireAuth(req);
+      if (!owner) {
+        return sendJson(res, 403, { erreur: 'Accès refusé : journaux techniques réservés au Contrôleur Propriétaire.' });
+      }
       return sendJson(res, 200, {
         journal_ia: store.data.journal_ia.slice(0, 30),
         journal_cout: store.data.journal_cout.slice(0, 30)

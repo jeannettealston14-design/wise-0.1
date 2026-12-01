@@ -271,11 +271,39 @@ export function buildLocalDeepCognitiveDossier(coursData, notion, calibration) {
   };
 }
 
-// Génère une échelle progressive de 3 exercices calibrés en excluant sommaire, crédits et pages de garde
-export function buildProgressiveExerciseLadder(coursData, notion, calibration) {
+function cleanLadderText(raw = '') {
+  return String(raw || '')
+    .replace(/\u0304/g, '')
+    .replace(/\u2212/g, '-')
+    .replace(/\u00a0/g, ' ')
+    .replace(/^[Ñ•\-\s]+/, '')
+    .replace(/\s+([,.;:!?])/g, '$1')
+    .replace(/[ \t]{2,}/g, ' ')
+    .trim();
+}
+
+function clipCleanWords(raw = '', maxLen = 120) {
+  const s = cleanLadderText(raw);
+  if (s.length <= maxLen) return s;
+  const sub = s.slice(0, maxLen);
+  const sp = sub.lastIndexOf(' ');
+  const base = sp > Math.floor(maxLen * 0.55) ? sub.slice(0, sp) : sub;
+  return `${base.replace(/[,;:\s]+$/, '')}…`;
+}
+
+// Génère une échelle progressive de 3 types d'exercices (Secondaire Cameroun / OBC / APC ou pays actif) sans sommaire
+export function buildProgressiveExerciseLadder(coursData, notion, calibration, options = {}) {
+  const typedTopic = String(options?.typedTopic || '').trim();
+  const pays = String(options?.pays || 'Cameroun').trim() || 'Cameroun';
   const startP = notion?.page_debut || 1;
   const endP = Math.max(startP + 8, Number(notion?.page_fin) || startP + 8);
   const frontMatterRe = /table des mati[eè]res|\bsommaire\b|avant[- ]propos|pr[eé]face|remerciement|d[eé]p[oô]t l[eé]gal|imprim[eé]|isbn|sch[eé]mas d.illustration|nouveaux programmes|emmanuel simo|maurice noumbissi|(?:\.\s*){4,}\d+/i;
+  const topicWords = typedTopic
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .split(/\s+/)
+    .filter(w => w.length >= 3);
 
   const scoreLessonPage = p => {
     const raw = String(p?.text || '');
@@ -285,6 +313,11 @@ export function buildProgressiveExerciseLadder(coursData, notion, calibration) {
     let sc = Math.min(30, cleanLen / 40);
     if (/[=∑Δ²∧]|\\frac|cos|sin|→/.test(raw)) sc += 35;
     if (/\b(?:loi|th[eé]or[eè]me|principe|d[eé]finition|vecteur|champ|force|vitesse|[eé]nergie|relation)\b/i.test(raw)) sc += 25;
+    if (topicWords.length) {
+      const pNorm = raw.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+      const hits = topicWords.filter(w => pNorm.includes(w)).length;
+      sc += hits * 28;
+    }
     if (p.page >= startP && p.page <= endP) sc += 15;
     if (p.page <= 12 && !/[=∑Δ²]/.test(raw)) sc -= 30;
     return sc;
@@ -302,43 +335,46 @@ export function buildProgressiveExerciseLadder(coursData, notion, calibration) {
 
   const lines = String(pageObj.text || '')
     .split(/\n+/)
-    .map(l => l.trim().replace(/^Ñ\s*/, ''))
+    .map(l => cleanLadderText(l))
     .filter(l => l.length > 26 && !frontMatterRe.test(l) && !/^(?:terminales?|premi[èe]re|seconde|edition|collection|chapitre\s+\d+|page\s+\d+)/i.test(l));
 
-  const excerpt = lines[0] || notion?.titre || coursData.cours.titre;
-  const formula = lines.find(l => /[=∑Δ²∧]|cos|sin/.test(l)) || lines[1] || excerpt;
+  const targetTitle = typedTopic || cleanLadderText(notion?.titre || coursData.cours.titre);
+  const excerpt = clipCleanWords(lines[0] || targetTitle, 130);
+  const formula = clipCleanWords(lines.find(l => /[=∑Δ²∧]|cos|sin/.test(l)) || lines[1] || excerpt, 105);
   const baseTier = calibration.currentTier;
+  const isCameroun = /cameroun|cameroon|\bcm\b/i.test(pays);
+  const examTag = isCameroun ? 'OBC / MINESEC (Type Bac & Séquentiel)' : `Standard Ministère & Examen National (${pays})`;
 
   return [
     {
       echelon: 1,
       palier_cible: Math.max(1, baseTier),
-      type: 'Fondation médiatisée (Exemple guidé — accessible à tous)',
+      type: `Compréhension & Ressources • ${examTag}`,
       page_source: pageObj.page,
-      enonce: `À partir du passage de la page ${pageObj.page} (« ${excerpt.slice(0, 120)} »), identifie les grandeurs mises en jeu et explique dans quel sens évolue le système lorsqu'on augmente la cause principale.`,
-      indice_mediation: 'Procède en deux temps : 1) Nomme ce qui agit et ce qui subit l’action ; 2) Relie chaque mot du texte à son symbole.',
-      critere_reussite: `Distinguer clairement les grandeurs d'entrée, le cadre d'application et le sens de variation décrit page ${pageObj.page}.`,
-      solution_detaillee: `1. On repère le système étudié à la page ${pageObj.page}.\n2. La relation repérée est : ${formula.slice(0, 110)}.\n3. Chaque terme doit être exprimé en unités SI avant toute conclusion.`
+      enonce: `1) Vérification des savoirs sur « ${targetTitle} » (Page ${pageObj.page}) :\nÀ partir du passage (« ${excerpt} »), définis les grandeurs physiques ou concepts mis en jeu, précise leurs unités SI et indique le sens d’évolution lorsqu’on augmente la grandeur motrice.`,
+      indice_mediation: 'Procède en deux temps : 1) Nomme ce qui agit et ce qui subit l’action ; 2) Relie chaque mot du cours à son symbole et son unité.',
+      critere_reussite: `Distinguer clairement les définitions, hypothèses d'application et grandeurs SI de la page ${pageObj.page}.`,
+      solution_detaillee: `1. Identification du système étudié à la page ${pageObj.page} (« ${targetTitle} »).\n2. Expression / relation clé repérée : ${formula}.\n3. Précision systématique des unités SI et du cadre de validité.`
     },
     {
       echelon: 2,
       palier_cible: Math.min(5, baseTier + 1),
-      type: 'Estompage partiel & Élimination de piège (Sweller + Heuer ACH)',
+      type: `Approfondissement & Calculs • Type ${isCameroun ? 'Probatoire / Baccalauréat' : `Examen (${pays})`}`,
       page_source: pageObj.page,
-      enonce: `Un élève applique directement « ${formula.slice(0, 90)} » sans préciser ses hypothèses ni vérifier ses unités, et affirme que doubler un paramètre divise toujours le résultat par deux. Analyse cette affirmation et rédige la démarche exacte.`,
-      indice_mediation: 'Teste l’hypothèse de l’élève en remplaçant une valeur simple (1 puis 2) dans l’expression littérale.',
-      critere_reussite: 'Réfuter rigoureusement l’affirmation erronée par le calcul littéral et énoncer la condition de validité.',
-      solution_detaillee: `1. Vérification des hypothèses implicites de la page ${pageObj.page}.\n2. En substituant x → 2x dans la relation littérale, on observe le facteur exact de variation au lieu de se fier à l'intuition.\n3. On conclut avec l'unité exacte.`
+      enonce: `2) Utilisation approfondie des savoirs sur « ${targetTitle} » (Page ${pageObj.page}) :\nUn élève applique la relation « ${formula} » sans vérifier ses hypothèses ni homogénéiser ses unités, puis affirme qu’en doublant la grandeur au numérateur et en doublant la distance/paramètre caractéristique, le résultat reste inchangé. Analyse rigoureusement cette affirmation par calcul littéral et détaille la résolution correcte.`,
+      indice_mediation: 'Pose l’expression littérale complète $R_1$, remplace ensuite les paramètres par $2x$ pour calculer $R_2$, puis calcule le rapport $R_2 / R_1$.',
+      critere_reussite: 'Réfuter ou nuancer par calcul littéral rigoureux, vérifier l’homogénéité des unités SI et formuler la méthode exacte.',
+      solution_detaillee: `1. Rappel de la loi exacte (Page ${pageObj.page}) : ${formula}.\n2. Calcul littéral du facteur de variation avec puissances et signes exacts.\n3. Conclusion chiffrée et vérification d'homogénéité dimensionnelle.`
     },
     {
       echelon: 3,
       palier_cible: Math.min(5, Math.max(baseTier + 2, calibration.targetTier)),
-      type: 'Synthèse abstraite & Transfert de haut niveau (Élévation Gf)',
+      type: `Situation-Problème Compétences (APC ${pays})`,
       page_source: pageObj.page,
-      enonce: `Problème de transfert sur « ${notion?.titre || coursData.cours.titre} » : modélise une situation où deux effets antagonistes issus du chapitre agissent simultanément jusqu'à atteindre un état d'équilibre ou un régime limite. Détermine la condition littérale d'équilibre et discute sa stabilité.`,
-      indice_mediation: 'Pose l’égalité des effets opposés sous forme littérale pure avant d’analyser ce qui se passe pour un léger écart autour de l’équilibre.',
-      critere_reussite: 'Établir l’équation littérale complète sans aide intermédiaire et analyser correctement le cas limite.',
-      solution_detaillee: `1. Modélisation abstraite : mise en équation simultanée des interactions décrites autour de la page ${pageObj.page}.\n2. Condition critique obtenue par annulation de la variation nette.\n3. Analyse de stabilité : si l'écart ramène le système vers l'équilibre, celui-ci est stable.`
+      enonce: `3) Situation-problème par compétences sur « ${targetTitle} » :\nUn laboratoire technique de ton établissement doit dimensionner un dispositif s’appuyant sur deux phénomènes antagonistes de la leçon « ${targetTitle} ». Propose un protocole complet : identifie les grandeurs à mesurer, établis la condition littérale d’équilibre ou de fonctionnement optimal et justifie ton arbitrage de sécurité.`,
+      indice_mediation: 'Grille APC : pose d’abord la problématique (Pertinence), choisis la bonne loi du cours (Utilisation des outils) puis vérifie l’ordre de grandeur final (Cohérence).',
+      critere_reussite: 'Pertinence du choix de modèle, exactitude de la mise en équation et cohérence argumentée de la décision.',
+      solution_detaillee: `1. Pertinence : reformulation de l’objectif technique et inventaire des contraintes.\n2. Utilisation des outils : mise en équation simultanée issue du chapitre (p. ${pageObj.page}).\n3. Cohérence : validation des unités, cas limite et décision finale argumentée.`
     }
   ];
 }

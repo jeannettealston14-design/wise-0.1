@@ -36,8 +36,51 @@ function bindMathSymbolButtons(container, onModified) {
   });
 }
 
+function formatChapterOptionLabel(title, index) {
+  const clean = String(title || '').replace(/\u0304/g, '').trim();
+  if (/^(chapitre|module|partie|le[çc]on|unit[ée]|th[eè]me)\b/i.test(clean)) return clean;
+  return `Chapitre ${index + 1} — ${clean}`;
+}
+
+/** Formate du texte pédagogique/scientifique au niveau de la Causerie (KaTeX + nettoyage PDF + gras). */
+function formatPedagogicalMathHtml(rawText, ctx) {
+  const cleaned = sanitizeLatexText(
+    String(rawText ?? '')
+      .replace(/\u0304/g, '')
+      .replace(/\u2212/g, '-')
+  );
+
+  // Protège les expressions déjà délimitées ($...$ / $$...$$), puis convertit en LaTeX les exposants/indices/unités bruts (ex: 10^-11, m_A, N m^2 kg^-2)
+  const stash = [];
+  let masked = cleaned.replace(/\$\$[\s\S]*?\$\$|\$[^$\n]+\$/g, m => {
+    const k = `@@MATHSEG_${stash.length}@@`;
+    stash.push(m);
+    return k;
+  });
+
+  masked = masked
+    .replace(/\b(\d+(?:[.,]\d+)?)\s*(?:\*|×|x)?\s*10\^\{?(-?\d+)\}?/gi, (_, a, exp) => `$${a}\\times 10^{${exp}}$`)
+    .replace(/\b(10)\^\{?(-?\d+)\}?/g, (_, b, exp) => `$${b}^{${exp}}$`)
+    .replace(/\b([a-zA-Z]{1,3})\^\{?(-?\d+)\}?/g, (_, u, exp) => `$${u}^{${exp}}$`)
+    .replace(/\b([A-Za-z])_([A-Za-z0-9]{1,3})\b/g, (_, s, sub) => `$${s}_{${sub}}$`)
+    .replace(/\b([A-Z])\s*=\s*([A-Za-z0-9_.\s/*^+-]{3,28})(?=[,;.\s)]|$)/g, (full, lhs, rhs) => {
+      if (rhs.includes('@@') || !/[/*^_+-]|\s[A-Za-z]\b/.test(rhs)) return full;
+      const texRhs = rhs.replace(/\*/g, '\\cdot ');
+      return `$${lhs} = ${texRhs}$`;
+    });
+
+  stash.forEach((orig, idx) => {
+    masked = masked.replace(`@@MATHSEG_${idx}@@`, orig);
+  });
+
+  return ctx.cleanText(masked)
+    .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
+    .replace(/`([^`]+)`/g, '<code style="background:var(--bg-muted); padding:1px 5px; border-radius:4px; border:1px solid var(--border);">$1</code>')
+    .replace(/\n/g, '<br/>');
+}
+
 export async function renderExercisesAndQuizHubModule(root, ctx) {
-  const { state, cleanText, openUploadModal } = ctx;
+  const { state, cleanText, escapeHtml, openUploadModal } = ctx;
   const d = await ctx.ensureActiveCourseLoaded();
   if (!d) {
     root.innerHTML = `<div class="page-wrap"><div class="card" style="text-align:center; padding:40px;"><button type="button" class="btn-primary" id="ex-up">${icon('plus', 14)} Importer un PDF</button></div></div>`;
@@ -45,24 +88,39 @@ export async function renderExercisesAndQuizHubModule(root, ctx) {
     return;
   }
   const allReady = state.bibliotheque.cours.filter(c => c.statut === 'pret');
+  const activePays = state.accueil?.utilisateur?.pays || state.sante?.pays || 'Cameroun';
+  const typedTopic = state.exoTopicQuery || '';
 
   root.innerHTML = `
     <div class="page-wrap">
-      <div class="card" style="margin-bottom:14px; padding:12px 16px; display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap;">
-        <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
-          ${icon('listChecks', 15)}
-          <select id="exo-course-sel" class="course-select-clean">
-            ${allReady.map(c => `<option value="${c.id}" ${c.id === d.cours.id ? 'selected' : ''}>${cleanText(c.titre)}</option>`).join('')}
-          </select>
-          <select id="exo-notion-sel" class="field" style="padding:5px 10px; border-radius:6px; background:var(--bg-muted); border:1px solid var(--border); font-size:12.5px;">
-            ${d.notions.map((n, i) => `<option value="${n.id}" ${n.id === state.activeNotionId ? 'selected' : ''}>Chapitre ${i + 1} — ${cleanText(n.titre)} (p. ${n.page_debut})</option>`).join('')}
-          </select>
+      <div class="card" style="margin-bottom:14px; padding:12px 16px; display:flex; flex-direction:column; gap:10px;">
+        <div style="display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap;">
+          <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap; flex:1; min-width:260px;">
+            ${icon('listChecks', 15)}
+            <select id="exo-course-sel" class="course-select-clean">
+              ${allReady.map(c => `<option value="${c.id}" ${c.id === d.cours.id ? 'selected' : ''}>${cleanText(c.titre)}</option>`).join('')}
+            </select>
+            <select id="exo-notion-sel" class="compact-select">
+              ${d.notions.map((n, i) => `<option value="${n.id}" ${n.id === state.activeNotionId ? 'selected' : ''}>${cleanText(formatChapterOptionLabel(n.titre, i))} (p. ${n.page_debut})</option>`).join('')}
+            </select>
+          </div>
+
+          <div class="toolbar-segments">
+            <button type="button" class="seg-item ${state.exoMode === 'progression' ? 'active' : ''}" data-emode="progression">${icon('activity', 13)} 3 Exercices</button>
+            <button type="button" class="seg-item ${state.exoMode === 'quiz' ? 'active' : ''}" data-emode="quiz">${icon('checkCircle', 13)} Quiz progressif</button>
+            <button type="button" class="seg-item ${state.exoMode === 'erreurs' ? 'active' : ''}" data-emode="erreurs">${icon('alertTriangle', 13)} Erreurs</button>
+          </div>
         </div>
 
-        <div class="toolbar-segments">
-          <button type="button" class="seg-item ${state.exoMode === 'progression' ? 'active' : ''}" data-emode="progression">${icon('activity', 13)} Échelons (${state.calibration.currentTier} → ${state.calibration.targetTier})</button>
-          <button type="button" class="seg-item ${state.exoMode === 'quiz' ? 'active' : ''}" data-emode="quiz">${icon('checkCircle', 13)} Évaluation QCM / QRC / Trous</button>
-          <button type="button" class="seg-item ${state.exoMode === 'erreurs' ? 'active' : ''}" data-emode="erreurs">${icon('alertTriangle', 13)} Carnet d'erreurs</button>
+        <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
+          <div style="position:relative; flex:2; min-width:240px;">
+            <input type="text" id="exo-topic-input" list="exo-topic-datalist" value="${escapeHtml(typedTopic)}" placeholder="Tape directement ta leçon, ton chapitre ou une notion (ex: Force gravitationnelle, Cinématique, Mitose)…" style="width:100%; height:36px; padding:6px 12px; border-radius:8px; background:var(--bg-input); border:1px solid var(--border-strong); font-size:12.5px;" />
+            <datalist id="exo-topic-datalist">
+              ${d.notions.map(n => `<option value="${escapeHtml(String(n.titre || '').replace(/\u0304/g, ''))}"></option>`).join('')}
+            </datalist>
+          </div>
+          <button type="button" class="btn-primary btn-sm" id="exo-apply-topic-btn">${icon('sparkles', 13)} Cibler cette leçon</button>
+          <span class="subtle-badge blue">${cleanText(activePays)} • Exercices d'accompagnement</span>
         </div>
       </div>
 
@@ -74,12 +132,39 @@ export async function renderExercisesAndQuizHubModule(root, ctx) {
     state.activeCoursId = Number(e.target.value);
     state.activeCoursData = null;
     state.activeNotionId = null;
+    state.exoTopicQuery = '';
     await renderExercisesAndQuizHubModule(root, ctx);
   });
 
   root.querySelector('#exo-notion-sel')?.addEventListener('change', e => {
     state.activeNotionId = Number(e.target.value);
     renderExoStageModule(root.querySelector('#exo-hub-stage'), d, ctx);
+  });
+
+  const topicInput = root.querySelector('#exo-topic-input');
+  topicInput?.addEventListener('input', e => {
+    state.exoTopicQuery = e.target.value;
+    const matched = d.notions.find(n => String(n.titre || '').toLowerCase().includes(String(e.target.value || '').trim().toLowerCase()));
+    if (matched && String(e.target.value || '').trim().length >= 3) {
+      state.activeNotionId = matched.id;
+    }
+  });
+  topicInput?.addEventListener('keydown', e => {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      root.querySelector('#exo-apply-topic-btn')?.click();
+    }
+  });
+
+  root.querySelector('#exo-apply-topic-btn')?.addEventListener('click', () => {
+    state.exoTopicQuery = topicInput?.value?.trim() || '';
+    if (state.exoMode === 'quiz') {
+      renderMultiFormatQuizModule(root.querySelector('#exo-hub-stage'), d, ctx);
+      root.querySelector('#qz-start-btn')?.click();
+    } else {
+      state.exoMode = 'progression';
+      renderExoStageModule(root.querySelector('#exo-hub-stage'), d, ctx);
+    }
   });
 
   root.querySelectorAll('[data-emode]').forEach(btn => {
@@ -106,30 +191,33 @@ async function renderExoStageModule(stageEl, d, ctx) {
   }
 
   const activeNotion = d.notions.find(n => n.id === state.activeNotionId) || d.notions[0];
-  const ladderKey = `${d.cours.id}_${activeNotion?.id || 0}_p${state.calibration.currentTier}`;
-  const ladder = state.exerciseLaddersCache[ladderKey] || buildProgressiveExerciseLadder(d, activeNotion, state.calibration);
+  const typedTopic = String(state.exoTopicQuery || '').trim();
+  const activePays = state.accueil?.utilisateur?.pays || state.sante?.pays || 'Cameroun';
+  const ladderKey = `${d.cours.id}_${activeNotion?.id || 0}_${typedTopic.slice(0, 32)}_p${state.calibration.currentTier}`;
+  const ladder = state.exerciseLaddersCache[ladderKey] || buildProgressiveExerciseLadder(d, activeNotion, state.calibration, { typedTopic, pays: activePays });
 
   stageEl.innerHTML = `
     <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:12px; flex-wrap:wrap; gap:8px;">
       <div style="font-size:12.5px; color:var(--text-muted);">
-        Entraînement progressif par paliers : chaque réponse est vérifiée strictement, archivée en base et ajuste votre maîtrise réelle.
+        3 types d'exercices d'accompagnement (${cleanText(activePays)}) : <strong>1. Compréhension</strong> → <strong>2. Approfondissement &amp; Calculs</strong> → <strong>3. Situation-Problème Compétences</strong>.
       </div>
-      <button type="button" class="btn-outline btn-sm" id="btn-gen-custom-ladder">${icon('sparkles', 13)} Générer 3 échelons via Gemini</button>
+      <button type="button" class="btn-outline btn-sm" id="btn-gen-custom-ladder">${icon('sparkles', 13)} Générer 3 exercices (${cleanText(activePays)})</button>
     </div>
 
     <div style="display:flex; flex-direction:column; gap:12px;">
       ${ladder.map(ex => {
         const key = `${ladderKey}_e${ex.echelon}`;
         const fb = state.exoFeedback[key];
+        const toneBadge = ex.echelon === 3 ? 'amber' : ex.echelon === 2 ? 'blue' : 'green';
         return `
           <section class="card">
             <div class="section-label">
-              <span>Échelon ${ex.echelon} / 3 • ${cleanText(ex.type)} (Palier ${ex.palier_cible})</span>
+              <span class="subtle-badge ${toneBadge}">Type ${ex.echelon} / 3 • ${cleanText(ex.type)}</span>
               <button type="button" class="btn-outline btn-xs" data-exo-pdf="${ex.page_source}">${icon('crosshair', 12)} Page ${ex.page_source}</button>
             </div>
-            <p style="font-weight:500; font-size:13.5px; margin:0 0 10px;">${cleanText(sanitizeLatexText(ex.enonce))}</p>
-            <div style="padding:7px 10px; border-radius:6px; background:var(--bg-muted); font-size:12px; color:var(--text-muted); margin-bottom:10px;">
-              <strong>Médiation cognitive :</strong> ${cleanText(sanitizeLatexText(ex.indice_mediation))}
+            <div style="font-weight:500; font-size:13.5px; line-height:1.65; margin:0 0 10px;">${formatPedagogicalMathHtml(ex.enonce, ctx)}</div>
+            <div style="padding:7px 10px; border-radius:6px; background:var(--bg-muted); font-size:12px; line-height:1.55; color:var(--text-muted); margin-bottom:10px;">
+              <strong>Médiation pédagogique :</strong> ${formatPedagogicalMathHtml(ex.indice_mediation, ctx)}
             </div>
             ${renderMathToolbarHtml(key)}
             <textarea class="exo-ans-input exam-answer-pad" style="min-height:92px; margin-bottom:8px;" data-exo-key="${key}" rows="3" placeholder="Rédige ton raisonnement étape par étape…">${escapeHtml(state.exoDrafts[key] || '')}</textarea>
@@ -138,7 +226,7 @@ async function renderExoStageModule(stageEl, d, ctx) {
               <button type="button" class="btn-outline btn-sm" data-show-sol="${key}">Voir le corrigé structuré</button>
             </div>
             ${fb ? `
-              <div style="margin-top:10px; padding:10px 12px; border-radius:6px; background:${fb.ok ? 'var(--green-soft)' : 'var(--amber-soft)'}; border:1px solid var(--border); font-size:12.5px; white-space:pre-wrap;">${cleanText(sanitizeLatexText(fb.text))}</div>
+              <div style="margin-top:10px; padding:10px 12px; border-radius:6px; background:${fb.ok ? 'var(--green-soft)' : 'var(--amber-soft)'}; border:1px solid var(--border); font-size:12.5px; line-height:1.6;">${formatPedagogicalMathHtml(fb.text, ctx)}</div>
             ` : ''}
           </section>
         `;
@@ -234,10 +322,15 @@ async function renderExoStageModule(stageEl, d, ctx) {
     btn.textContent = 'Création…';
     try {
       const startP = activeNotion?.page_debut || 1;
-      const slice = d.cours.pages.filter(p => p.page >= startP && p.page <= startP + 3).map(p => p.text).join('\n').slice(0, 14000);
+      const slice = d.cours.pages.filter(p => p.page >= startP && p.page <= startP + 4).map(p => p.text).join('\n').slice(0, 15000);
+      const topicFocus = typedTopic || activeNotion?.titre || d.cours.titre;
       const gem = await callGeminiFromBrowser({
-        systemInstruction: `Crée exactement 3 exercices progressifs (Échelon 1 guidé, Échelon 2 semi-guidé, Échelon 3 transfert) ancrés sur cet extrait, sans emoji.\n${buildCognitiveAdaptationDirective(state.calibration)}\n${buildLanguageDirective(state.lang)}`,
-        userPrompt: `Chapitre : ${activeNotion?.titre || d.cours.titre} (Page ${startP})\nContenu :\n${slice}`,
+        systemInstruction: `Crée exactement 3 exercices d'accompagnement conformes aux standards du secondaire (${activePays}) :
+- Echelon 1 : Compréhension & Ressources (définitions, lois, savoirs simples type épreuve séquentielle / ministère).
+- Echelon 2 : Approfondissement & Calculs guidés puis poussés (type Probatoire / Baccalauréat / Examen national).
+- Echelon 3 : Situation-Problème Compétences (APC : contexte réel chiffré + tâches complexes + critères Pertinence / Outils / Cohérence).
+Utilise du LaTeX propre ($...$) pour toute équation et zéro emoji.\n${buildCognitiveAdaptationDirective(state.calibration)}\n${buildLanguageDirective(state.lang)}`,
+        userPrompt: `Pays / Cadre : ${activePays}\nLeçon / Chapitre ciblé : ${topicFocus} (Page ${startP})\nContenu du cours :\n${slice}`,
         jsonSchema: {
           type: 'OBJECT',
           properties: {
@@ -264,13 +357,13 @@ async function renderExoStageModule(stageEl, d, ctx) {
       if (gem.data.exercices?.length) {
         state.exerciseLaddersCache[ladderKey] = gem.data.exercices.map(x => ({ ...x, page_source: startP }));
         renderExoStageModule(stageEl, d, ctx);
-        showToast('Nouvelle échelle progressive générée.');
+        showToast(`3 types d'exercices (${activePays}) générés.`);
       }
     } catch {
-      showToast('Échelle calibrée sur le chapitre actif.');
+      showToast('Échelle calibrée sur la leçon active.');
     } finally {
       btn.disabled = false;
-      btn.innerHTML = `${icon('sparkles', 13)} Générer 3 échelons via Gemini`;
+      btn.innerHTML = `${icon('sparkles', 13)} Générer 3 exercices (${cleanText(activePays)})`;
     }
   });
 
@@ -282,43 +375,65 @@ function renderMultiFormatQuizModule(box, d, ctx) {
   const qz = state.currentQuiz;
   const sub = state.quizSubmitted;
   const fmt = state.quizFormat || 'mixte';
+  const activeLvl = state.quizLevel || 'progressif';
+  const activePays = state.accueil?.utilisateur?.pays || state.sante?.pays || 'Cameroun';
+  const typedTopic = state.exoTopicQuery || '';
+
+  const levelDescriptions = {
+    progressif: 'Parcours progressif (Niveau 1 Notions QCM → Niveau 2 Formules & Calculs → Niveau 3 Problèmes d’examen).',
+    '1': 'Niveau 1 : Compréhension des notions fondamentales & QCM diagnostiques avant de passer aux calculs.',
+    '2': 'Niveau 2 : Formules exactes, unités SI et premiers calculs guidés (QRC / complétion).',
+    '3': `Niveau 3 : Calculs approfondis & problèmes complets (${activePays}).`
+  };
   const formatDescriptions = {
-    mixte: 'Alterne QCM (reconnaître), QRC rédigée (justifier) et Texte à trous (mémorisation exacte).',
-    qcm: 'QCM Diagnostique : 4 propositions avec pièges réalistes pour tester la précision conceptuelle.',
-    qrc: 'QRC (Réponse Courte Rédigée) : aucun choix proposé, tu formules la loi ou le calcul avec ses unités.',
-    cloze: 'Texte à trous actif : complète le mot ou la relation exacte manquante issue de la leçon.'
+    mixte: 'Alterne QCM (comprendre les notions) et QRC / Trous (écrire les formules & calculer).',
+    qcm: 'QCM avec rendu mathématique clair pour valider la compréhension des notions.',
+    qrc: 'QRC (Calcul / Réponse courte) : formule la loi, les calculs et unités SI.',
+    cloze: 'Texte à trous actif : complète la relation ou le terme exact du cours.'
   };
 
   box.innerHTML = `
     <div class="card" style="margin-bottom:14px;">
-      <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center; margin-bottom:8px;">
-        <select id="qz-scope" class="field" style="padding:6px 10px; border-radius:6px; background:var(--bg-input); border:1px solid var(--border-strong);">
-          <option value="">Document entier</option>
-          ${d.notions.map(n => `<option value="${n.id}" ${n.id === state.activeNotionId ? 'selected' : ''}>${cleanText(n.titre)}</option>`).join('')}
-        </select>
-        <select id="qz-format" class="field" style="padding:6px 10px; border-radius:6px; background:var(--bg-input); border:1px solid var(--border-strong);">
-          <option value="mixte" ${fmt === 'mixte' ? 'selected' : ''}>Mixte (QCM + QRC + Trous)</option>
-          <option value="qcm" ${fmt === 'qcm' ? 'selected' : ''}>QCM uniquement (Choix multiples)</option>
-          <option value="qrc" ${fmt === 'qrc' ? 'selected' : ''}>QRC uniquement (Réponse courte rédigée)</option>
-          <option value="cloze" ${fmt === 'cloze' ? 'selected' : ''}>Texte à trous (Rappel formule/mot clé)</option>
-        </select>
-        <select id="qz-nb" class="field" style="padding:6px 10px; border-radius:6px; background:var(--bg-input); border:1px solid var(--border-strong);">
-          <option value="6">6 questions</option>
-          <option value="9">9 questions</option>
-          <option value="12">12 questions</option>
-        </select>
-        <button type="button" class="btn-primary btn-sm" id="qz-start-btn">${icon('play', 13)} Générer & Démarrer</button>
+      <div class="quiz-level-bar" style="display:flex; gap:6px; flex-wrap:wrap; margin-bottom:10px;">
+        <button type="button" class="seg-item ${activeLvl === '1' ? 'active' : ''}" data-qz-level="1">1. Notions &amp; QCM</button>
+        <button type="button" class="seg-item ${activeLvl === '2' ? 'active' : ''}" data-qz-level="2">2. Formules &amp; Calculs</button>
+        <button type="button" class="seg-item ${activeLvl === '3' ? 'active' : ''}" data-qz-level="3">3. Problèmes complets</button>
+        <button type="button" class="seg-item ${activeLvl === 'progressif' ? 'active' : ''}" data-qz-level="progressif">Parcours Progressif (1→2→3)</button>
       </div>
-      <div id="qz-format-desc" style="font-size:12px; color:var(--text-muted);">${cleanText(formatDescriptions[fmt] || formatDescriptions.mixte)}</div>
+
+      <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center; margin-bottom:8px;">
+        <select id="qz-scope" class="compact-select" style="flex:1.2; min-width:170px;">
+          <option value="">Document entier</option>
+          ${d.notions.map((n, i) => `<option value="${n.id}" ${n.id === state.activeNotionId ? 'selected' : ''}>${cleanText(formatChapterOptionLabel(n.titre, i))}</option>`).join('')}
+        </select>
+        <select id="qz-format" class="compact-select" style="flex:1; min-width:170px;">
+          <option value="mixte" ${fmt === 'mixte' ? 'selected' : ''}>Mixte (QCM → QRC → Trous)</option>
+          <option value="qcm" ${fmt === 'qcm' ? 'selected' : ''}>QCM uniquement (Choix multiples)</option>
+          <option value="qrc" ${fmt === 'qrc' ? 'selected' : ''}>QRC uniquement (Calculs &amp; Réponse)</option>
+          <option value="cloze" ${fmt === 'cloze' ? 'selected' : ''}>Texte à trous (Formules/mots)</option>
+        </select>
+        <select id="qz-nb" class="compact-select" style="width:125px;">
+          <option value="6" ${Number(state.quizCount) === 6 || !state.quizCount ? 'selected' : ''}>6 questions</option>
+          <option value="9" ${Number(state.quizCount) === 9 ? 'selected' : ''}>9 questions</option>
+          <option value="12" ${Number(state.quizCount) === 12 ? 'selected' : ''}>12 questions</option>
+        </select>
+        <button type="button" class="btn-primary btn-sm" id="qz-start-btn">${icon('play', 13)} Générer &amp; Démarrer</button>
+      </div>
+      <div id="qz-format-desc" style="font-size:12px; color:var(--text-muted);">${cleanText(levelDescriptions[activeLvl] || formatDescriptions[fmt] || formatDescriptions.mixte)} ${typedTopic ? `• Leçon ciblée : « ${cleanText(typedTopic)} »` : ''}</div>
     </div>
 
     ${!qz
-      ? `<div class="card"><div style="color:var(--text-muted); font-size:13px;">Choisis le format ci-dessus pour distinguer l'entraînement par choix (QCM), par rédaction courte (QRC) ou par complétion exacte (Texte à trous).</div></div>`
+      ? `<div class="card"><div style="color:var(--text-muted); font-size:13px;">Tape ta leçon ci-dessus, choisis un palier (<strong>1. Notions QCM</strong> → <strong>2. Formules &amp; Calculs</strong> → <strong>3. Problèmes</strong>) puis lance le quiz.</div></div>`
       : `
         ${sub ? `
-          <div class="card tone-blue" style="margin-bottom:12px;">
-            <div style="font-weight:600; font-size:15px;">Score : ${sub.tentative.score_sur_20} / 20 (${sub.tentative.bonnes}/${sub.tentative.total} validées)</div>
-            <div style="color:var(--text-muted); font-size:12.5px; margin-top:4px;">${cleanText(sub.recommandations.join(' • ') || 'Maîtrise et FSRS mis à jour.')}</div>
+          <div class="card tone-blue" style="margin-bottom:12px; display:flex; justify-content:space-between; align-items:center; gap:12px; flex-wrap:wrap;">
+            <div>
+              <div style="font-weight:600; font-size:15px;">Score : ${sub.tentative.score_sur_20} / 20 (${sub.tentative.bonnes}/${sub.tentative.total} validées)</div>
+              <div style="color:var(--text-muted); font-size:12.5px; margin-top:4px;">${cleanText(sub.recommandations.join(' • ') || 'Maîtrise et FSRS mis à jour.')}</div>
+            </div>
+            ${activeLvl === '1' || activeLvl === '2' ? `
+              <button type="button" class="btn-primary btn-sm" id="qz-next-level-btn">${icon('arrowUpRight', 13)} Passer au Niveau ${Number(activeLvl) + 1} (${activeLvl === '1' ? 'Calculs guidés' : 'Problèmes'})</button>
+            ` : ''}
           </div>
         ` : ''}
         ${qz.questions.map((q, i) => {
@@ -331,7 +446,7 @@ function renderMultiFormatQuizModule(box, d, ctx) {
           return `
             <div class="card" style="margin-bottom:10px;">
               <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px; gap:8px; flex-wrap:wrap;">
-                <div style="display:flex; gap:6px; align-items:center;">
+                <div style="display:flex; gap:6px; align-items:center; flex-wrap:wrap;">
                   <span class="subtle-badge ${qBadge}">${cleanText(q.format_label || qType.toUpperCase())}</span>
                   <span class="subtle-badge">Question ${i + 1} • Page ${q.page_source}</span>
                 </div>
@@ -340,10 +455,10 @@ function renderMultiFormatQuizModule(box, d, ctx) {
                   <button type="button" class="btn-outline btn-xs" data-qz-jump="${q.page_source}">${icon('crosshair', 12)} Page ${q.page_source}</button>
                 </div>
               </div>
-              <p style="font-weight:500; margin:0 0 10px; white-space:pre-wrap;">${cleanText(sanitizeLatexText(q.enonce))}</p>
+              <div class="quiz-stem-math" style="font-weight:500; font-size:13.5px; line-height:1.65; margin:0 0 10px;">${formatPedagogicalMathHtml(q.enonce, ctx)}</div>
 
-              ${hintLevel >= 1 && q.indice_1 ? `<div style="font-size:12px; padding:6px 10px; border-radius:6px; background:var(--bg-muted); margin-bottom:6px;"><strong>Indice 1 :</strong> ${cleanText(sanitizeLatexText(q.indice_1))}</div>` : ''}
-              ${hintLevel >= 2 && q.indice_2 ? `<div style="font-size:12px; padding:6px 10px; border-radius:6px; background:var(--bg-muted); margin-bottom:8px;"><strong>Indice 2 :</strong> ${cleanText(sanitizeLatexText(q.indice_2))}</div>` : ''}
+              ${hintLevel >= 1 && q.indice_1 ? `<div style="font-size:12px; line-height:1.55; padding:6px 10px; border-radius:6px; background:var(--bg-muted); margin-bottom:6px;"><strong>Indice 1 :</strong> ${formatPedagogicalMathHtml(q.indice_1, ctx)}</div>` : ''}
+              ${hintLevel >= 2 && q.indice_2 ? `<div style="font-size:12px; line-height:1.55; padding:6px 10px; border-radius:6px; background:var(--bg-muted); margin-bottom:8px;"><strong>Indice 2 :</strong> ${formatPedagogicalMathHtml(q.indice_2, ctx)}</div>` : ''}
 
               ${qType === 'qcm' ? `
                 ${(q.choix || []).map(ch => {
@@ -352,29 +467,40 @@ function renderMultiFormatQuizModule(box, d, ctx) {
                     if (ch === q.bonne_reponse) cls = 'correct';
                     else if (chosen === ch) cls = 'wrong';
                   }
-                  return `<button type="button" class="quiz-choice ${cls}" data-qid="${q.id}" data-ch="${escapeHtml(ch)}" ${sub ? 'disabled' : ''}>${cleanText(sanitizeLatexText(ch))}</button>`;
+                  return `<button type="button" class="quiz-choice ${cls}" data-qid="${q.id}" data-ch="${escapeHtml(ch)}" ${sub ? 'disabled' : ''}>${formatPedagogicalMathHtml(ch, ctx)}</button>`;
                 }).join('')}
               ` : qType === 'cloze' ? `
                 ${!sub ? renderMathToolbarHtml(String(q.id)) : ''}
-                <input type="text" class="qz-text-input" data-qtext="${q.id}" value="${escapeHtml(chosen)}" placeholder="Saisis le mot ou terme exact manquant…" ${sub ? 'disabled' : ''} style="width:100%; padding:9px 12px; border-radius:8px; background:var(--bg-input); border:1px solid var(--border-strong);" />
+                <input type="text" class="qz-text-input" data-qtext="${q.id}" value="${escapeHtml(chosen)}" placeholder="Saisis le mot ou la relation exacte manquante…" ${sub ? 'disabled' : ''} style="width:100%; height:38px; padding:7px 12px; border-radius:8px; background:var(--bg-input); border:1px solid var(--border-strong);" />
               ` : `
                 ${!sub ? renderMathToolbarHtml(String(q.id)) : ''}
-                <textarea class="qz-text-input exam-answer-pad" style="min-height:86px;" data-qtext="${q.id}" rows="3" placeholder="Rédige ta réponse courte en précisant la loi, les grandeurs et l'unité attendue…" ${sub ? 'disabled' : ''}>${escapeHtml(chosen)}</textarea>
+                <textarea class="qz-text-input exam-answer-pad" style="min-height:86px;" data-qtext="${q.id}" rows="3" placeholder="Rédige ton raisonnement ou ton calcul étape par étape avec unités SI…" ${sub ? 'disabled' : ''}>${escapeHtml(chosen)}</textarea>
               `}
 
               ${sub && detailRow ? `
-                <div style="margin-top:8px; padding:8px 10px; border-radius:8px; background:${detailRow.correct ? 'var(--green-soft)' : 'var(--amber-soft)'}; font-size:12px;">
-                  <strong>${detailRow.correct ? 'Validé' : 'À consolider'} :</strong> ${cleanText(sanitizeLatexText(detailRow.feedback))}<br/>
-                  <span style="color:var(--text-muted);">${cleanText(sanitizeLatexText(q.explication))}</span>
+                <div style="margin-top:8px; padding:9px 11px; border-radius:8px; background:${detailRow.correct ? 'var(--green-soft)' : 'var(--amber-soft)'}; font-size:12.5px; line-height:1.6;">
+                  <strong>${detailRow.correct ? 'Validé' : 'À consolider'} :</strong> ${formatPedagogicalMathHtml(detailRow.feedback, ctx)}<br/>
+                  <span style="color:var(--text-muted);">${formatPedagogicalMathHtml(q.explication, ctx)}</span>
                 </div>
               ` : ''}
             </div>
           `;
         }).join('')}
-        ${!sub ? `<button type="button" class="btn-primary" id="qz-finish-btn">${icon('checkCircle', 14)} Corriger & Enregistrer dans le Cerveau</button>` : ''}
+        ${!sub ? `<button type="button" class="btn-primary" id="qz-finish-btn">${icon('checkCircle', 14)} Corriger &amp; Enregistrer dans le Cerveau</button>` : ''}
       `
     }
   `;
+
+  box.querySelectorAll('[data-qz-level]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      state.quizLevel = btn.dataset.qzLevel;
+      if (state.quizLevel === '1') state.quizFormat = 'qcm';
+      else if (state.quizLevel === '2') state.quizFormat = 'qrc';
+      else if (state.quizLevel === '3') state.quizFormat = 'qrc';
+      else state.quizFormat = 'mixte';
+      renderMultiFormatQuizModule(box, d, ctx);
+    });
+  });
 
   box.querySelector('#qz-format')?.addEventListener('change', e => {
     state.quizFormat = e.target.value;
@@ -386,11 +512,22 @@ function renderMultiFormatQuizModule(box, d, ctx) {
     e.currentTarget.disabled = true;
     const notion_id = box.querySelector('#qz-scope').value || null;
     const nb_questions = Number(box.querySelector('#qz-nb').value);
+    state.quizCount = nb_questions;
     const format = box.querySelector('#qz-format').value || 'mixte';
     state.quizFormat = format;
     const res = await api('/api/quiz/generer', {
       method: 'POST',
-      body: JSON.stringify({ cours_id: d.cours.id, notion_id, nb_questions, format, mode: 'entrainement', langue: state.lang })
+      body: JSON.stringify({
+        cours_id: d.cours.id,
+        notion_id,
+        sujet_libre: String(state.exoTopicQuery || '').trim(),
+        niveau_quiz: state.quizLevel || 'progressif',
+        pays: activePays,
+        nb_questions,
+        format,
+        mode: 'entrainement',
+        langue: state.lang
+      })
     });
     state.currentQuiz = res.quiz;
     state.quizAnswers = {};
@@ -398,6 +535,14 @@ function renderMultiFormatQuizModule(box, d, ctx) {
     state.quizSubmitted = null;
     state.quizStartMs = Date.now();
     renderMultiFormatQuizModule(box, d, ctx);
+  });
+
+  box.querySelector('#qz-next-level-btn')?.addEventListener('click', () => {
+    const nextLvl = String(Math.min(3, (Number(activeLvl) || 1) + 1));
+    state.quizLevel = nextLvl;
+    state.quizFormat = nextLvl === '1' ? 'qcm' : 'qrc';
+    renderMultiFormatQuizModule(box, d, ctx);
+    box.querySelector('#qz-start-btn')?.click();
   });
 
   box.querySelectorAll('.quiz-choice').forEach(b => b.addEventListener('click', () => {
@@ -479,10 +624,10 @@ async function renderErrorNotebookModule(box, _d, ctx) {
                 <button type="button" class="btn-primary btn-xs" data-err-resolve="${err.id}">${icon('checkCircle', 12)} J'ai compris</button>
               </div>
             </div>
-            <div style="font-weight:500; font-size:13px; margin-bottom:6px;">${cleanText(err.enonce)}</div>
-            <div style="font-size:12px; color:var(--amber); margin-bottom:4px;"><strong>Votre réponse :</strong> ${cleanText(err.votre_reponse)}</div>
-            <div style="font-size:12px; color:var(--green); margin-bottom:4px;"><strong>Référence attendue :</strong> ${cleanText(err.bonne_reponse)}</div>
-            ${err.explication ? `<div style="font-size:12px; color:var(--text-muted);">${cleanText(err.explication)}</div>` : ''}
+            <div style="font-weight:500; font-size:13px; line-height:1.55; margin-bottom:6px;">${formatPedagogicalMathHtml(err.enonce, ctx)}</div>
+            <div style="font-size:12px; color:var(--amber); margin-bottom:4px;"><strong>Votre réponse :</strong> ${formatPedagogicalMathHtml(err.votre_reponse, ctx)}</div>
+            <div style="font-size:12px; color:var(--green); margin-bottom:4px;"><strong>Référence attendue :</strong> ${formatPedagogicalMathHtml(err.bonne_reponse, ctx)}</div>
+            ${err.explication ? `<div style="font-size:12px; color:var(--text-muted);">${formatPedagogicalMathHtml(err.explication, ctx)}</div>` : ''}
           </section>
         `).join('')
     }

@@ -385,9 +385,9 @@ export async function renderCognitiveAndSettings(root, ctx = _workCtx) {
 
         <div class="form-row-2" style="margin-bottom:14px;">
           <label class="field">
-            <span>Tranche d'âge (adapte le vocabulaire et la taille des blocs en mémoire de travail)</span>
+            <span>Tranche d'âge (adapte le vocabulaire et la densité des explications)</span>
             <select id="cal-age-sel">
-              ${AGE_BRACKETS.map(a => `<option value="${a.id}" ${a.id === state.calibration.ageId ? 'selected' : ''}>${escapeHtml(a.label)} — ${escapeHtml(a.vocab)}</option>`).join('')}
+              ${AGE_BRACKETS.map(a => `<option value="${a.id}" ${a.id === state.calibration.ageId ? 'selected' : ''}>${escapeHtml(a.label)}</option>`).join('')}
             </select>
           </label>
           <label class="field">
@@ -422,14 +422,26 @@ export async function renderCognitiveAndSettings(root, ctx = _workCtx) {
       </section>
 
       <section class="card" style="margin-bottom:16px;">
-        <div class="section-label"><span>${icon('globe', 13)} ${cleanText(t('profile_lang_title'))}</span></div>
-        <div style="font-size:12.5px; color:var(--text-muted); margin-bottom:10px;">${cleanText(t('profile_lang_hint'))}</div>
-        <label class="field" style="max-width:340px;">
-          <span>${cleanText(t('lang_label'))}</span>
-          <select id="prof-lang-sel">
-            ${SUPPORTED_LANGUAGES.map(l => `<option value="${escapeHtml(l.code)}" ${l.code === state.lang ? 'selected' : ''}>${cleanText(l.label)}</option>`).join('')}
-          </select>
-        </label>
+        <div class="section-label"><span>${icon('globe', 13)} Pays, Programme National &amp; ${cleanText(t('profile_lang_title'))}</span></div>
+        <div style="font-size:12.5px; color:var(--text-muted); margin-bottom:10px;">
+          Choisis ton pays pour orienter automatiquement la recherche d'annales officielles et le style des exercices vers ton ministère national (${cleanText(t('profile_lang_hint'))}).
+        </div>
+        <div style="display:flex; gap:10px; align-items:flex-end; flex-wrap:wrap;">
+          <label class="field" style="flex:1; min-width:210px; max-width:300px;">
+            <span>Pays / Système éducatif</span>
+            <input id="prof-pays-input" type="text" list="prof-pays-list" value="${escapeHtml(state.accueil?.utilisateur?.pays || state.sante?.pays || 'Cameroun')}" placeholder="Ex: Cameroun, France, Sénégal…" />
+            <datalist id="prof-pays-list">
+              ${['Cameroun', 'France', "Côte d'Ivoire", 'Sénégal', 'Maroc', 'Gabon', 'Togo', 'Bénin', 'RDC', 'Tunisie', 'Algérie', 'Belgique', 'Suisse', 'Canada'].map(p => `<option value="${escapeHtml(p)}"></option>`).join('')}
+            </datalist>
+          </label>
+          <button type="button" class="btn-primary btn-sm" id="btn-save-prof-pays">${icon('checkCircle', 13)} Enregistrer le pays</button>
+          <label class="field" style="min-width:210px; max-width:290px;">
+            <span>${cleanText(t('lang_label'))}</span>
+            <select id="prof-lang-sel">
+              ${SUPPORTED_LANGUAGES.map(l => `<option value="${escapeHtml(l.code)}" ${l.code === state.lang ? 'selected' : ''}>${cleanText(l.label)}</option>`).join('')}
+            </select>
+          </label>
+        </div>
       </section>
 
       <section class="card" style="margin-bottom:16px;">
@@ -459,52 +471,28 @@ export async function renderCognitiveAndSettings(root, ctx = _workCtx) {
         </section>
 
         <section class="card">
-          <div class="section-label"><span>${icon('sliders', 13)} Cerveau Central WISE & Cache Cloud</span></div>
+          <div class="section-label"><span>${icon('sliders', 13)} Comprendre tes paliers (1 à 5) &amp; Gestion de ton espace</span></div>
           <p style="font-size:12.5px; color:var(--text-muted); line-height:1.6; margin:0 0 12px;">
-            Tes réglages d’âge, de palier (1 à 5) et de langue pilotent en direct le tuteur, les fiches et les épreuves. Tous les modules alimentent le Cerveau Central.
+            Les paliers 1 à 5 mesurent ton autonomie sur chaque leçon : du Palier 1 (bases et définitions claires) jusqu'au Palier 5 (résolution autonome de sujets complets d'examen). Tes succès aux quiz et exercices font évoluer automatiquement ce niveau.
           </p>
-          ${state.brainSnapshot ? `
-            <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(120px, 1fr)); gap:8px; margin-bottom:14px;">
-              <div class="formula-item">
-                <div style="font-size:11px; color:var(--text-muted);">Préparation</div>
-                <div style="font-size:16px; font-weight:700;">${state.brainSnapshot.readiness_score}%</div>
-              </div>
-              <div class="formula-item">
-                <div style="font-size:11px; color:var(--text-muted);">Erreurs actives</div>
-                <div style="font-size:16px; font-weight:700;">${state.brainSnapshot.open_errors_count}</div>
-              </div>
-              <div class="formula-item">
-                <div style="font-size:11px; color:var(--text-muted);">Cache sémantique</div>
-                <div style="font-size:16px; font-weight:700;">${state.brainSnapshot.cache_stats?.entries || 0} • ${state.brainSnapshot.cache_stats?.hit_rate_pct || 0}%</div>
-              </div>
-            </div>
-          ` : ''}
-          <details class="dev-accordion">
-            <summary>Paramètres avancés (Développeur • Moteur IA local)</summary>
-            <div style="font-size:12px; color:var(--text-muted); margin:10px 0;">
-              Moteur actif : <strong>${cleanText(sante.type_cle)}</strong> • Modèle par défaut : <code>${cleanText(sante.modele_ia)}</code>
-            </div>
-            <form id="form-key-update" style="display:flex; flex-direction:column; gap:10px;">
-              <label class="field">
-                <span>Clé API (.env local — optionnelle si déjà configurée)</span>
-                <input id="inp-new-key" type="password" placeholder="AIzaSy... ou AQ.Ab8..." />
-              </label>
-              <label class="field">
-                <span>Modèle IA préféré</span>
-                <input id="inp-new-model" type="text" value="${escapeHtml(sante.modele_ia)}" />
-              </label>
-              <div style="display:flex; gap:8px; flex-wrap:wrap;">
-                <button type="submit" class="btn-outline btn-sm">${icon('key', 13)} Enregistrer et vérifier</button>
-                <button type="button" id="btn-reopen-onboarding" class="btn-outline btn-sm">${icon('sliders', 13)} Relancer l’assistant d’accueil (5 étapes)</button>
-                <button type="button" id="btn-prof-reset-courses" class="btn-outline btn-sm" style="color:var(--red,#dc2626);">${icon('x', 13)} Réinitialiser mes cours</button>
-              </div>
-              <div id="key-test-feedback" style="font-size:12px;"></div>
-            </form>
-          </details>
+          <div style="display:flex; gap:8px; flex-wrap:wrap;">
+            <button type="button" id="btn-reopen-onboarding" class="btn-outline btn-sm">${icon('sliders', 13)} Relancer l’assistant d’accueil (5 étapes)</button>
+            <button type="button" id="btn-prof-reset-courses" class="btn-outline btn-sm" style="color:var(--red,#dc2626);">${icon('x', 13)} Réinitialiser mes cours</button>
+          </div>
         </section>
       </div>
     </div>
   `;
+
+  root.querySelector('#btn-save-prof-pays')?.addEventListener('click', async () => {
+    const newPays = root.querySelector('#prof-pays-input')?.value?.trim() || 'Cameroun';
+    await api('/api/utilisateur/profil', {
+      method: 'POST',
+      body: JSON.stringify({ pays: newPays })
+    });
+    if (state.accueil?.utilisateur) state.accueil.utilisateur.pays = newPays;
+    showToast(`Pays configuré : ${newPays} (épreuves & exercices adaptés).`);
+  });
 
   root.querySelector('#cal-age-sel')?.addEventListener('change', e => {
     state.calibration.ageId = e.target.value;
@@ -578,30 +566,5 @@ export async function renderCognitiveAndSettings(root, ctx = _workCtx) {
     state.confirmResetAll = true;
     state.view = 'bibliotheque';
     renderApp();
-  });
-
-  root.querySelector('#form-key-update')?.addEventListener('submit', async e => {
-    e.preventDefault();
-    const api_key = root.querySelector('#inp-new-key').value.trim();
-    const modele_ia = root.querySelector('#inp-new-model').value.trim();
-    const fb = root.querySelector('#key-test-feedback');
-    fb.textContent = 'Vérification auprès de Gemini…';
-    const payload = { modele_ia, tester: false };
-    if (api_key) payload.api_key = api_key;
-    await api('/api/config/cle', { method: 'POST', body: JSON.stringify(payload) });
-    clearCachedKeyConfig();
-    try {
-      const live = await callGeminiFromBrowser({
-        systemInstruction: `Réponds en une courte phrase sobre.\n${buildLanguageDirective(state.lang)}`,
-        userPrompt: 'Confirme la connexion.'
-      });
-      fb.style.color = 'var(--green)';
-      fb.textContent = `Connecté (${live.modele}, ${live.duree_ms} ms) : ${stripKeyboardEmojis(live.rawText)}`;
-      sensory.playEarcon('success');
-    } catch (err) {
-      fb.style.color = 'var(--amber)';
-      fb.textContent = `Réponse : ${err.message}`;
-    }
-    await refreshCoreData();
   });
 }

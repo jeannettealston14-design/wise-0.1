@@ -1,8 +1,49 @@
-// Studio Composition Chronométrée (1h-4h), Annales APC & Corrigé Tableau Humain
+// Studio Composition Chronométrée (Durée libre), Annales Officielles par Pays & Corrigé Tableau Humain
 import { triggerWiseReaction } from './ui-polish.js';
 const _compCtx = {};
 
-// ================= 5. COMPOSITION CHRONOMÉTRÉE (1H À 4H) + ANNALES EN LIGNE + TABLEAU HUMAIN =================
+/** Normalise et compresse toute photo (PNG/JPEG/WEBP) en JPEG haute lisibilité pour Gemini Vision. */
+async function compressImageFileToJpeg(file, maxDim = 1600, quality = 0.86) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error('Impossible de lire le fichier image.'));
+    reader.onload = () => {
+      const img = new Image();
+      img.onerror = () => {
+        const fallbackDataUrl = String(reader.result || '');
+        resolve({
+          dataUrl: fallbackDataUrl,
+          base64: fallbackDataUrl.replace(/^data:[^;]+;base64,/i, '')
+        });
+      };
+      img.onload = () => {
+        let w = img.naturalWidth || img.width || 1200;
+        let h = img.naturalHeight || img.height || 1600;
+        if (Math.max(w, h) > maxDim) {
+          const ratio = maxDim / Math.max(w, h);
+          w = Math.max(1, Math.round(w * ratio));
+          h = Math.max(1, Math.round(h * ratio));
+        }
+        const canvas = document.createElement('canvas');
+        canvas.width = w;
+        canvas.height = h;
+        const ctx2d = canvas.getContext('2d');
+        ctx2d.fillStyle = '#ffffff';
+        ctx2d.fillRect(0, 0, w, h);
+        ctx2d.drawImage(img, 0, 0, w, h);
+        const dataUrl = canvas.toDataURL('image/jpeg', quality);
+        resolve({
+          dataUrl,
+          base64: dataUrl.split(',')[1] || ''
+        });
+      };
+      img.src = String(reader.result || '');
+    };
+    reader.readAsDataURL(file);
+  });
+}
+
+// ================= 5. COMPOSITION CHRONOMÉTRÉE (DURÉE LIBRE) + ÉPREUVES OFFICIELLES + TABLEAU HUMAIN =================
 export async function loadAndRenderComposition(root, ctx = _compCtx) {
   if (ctx) Object.assign(_compCtx, ctx);
   const { state, api, icon, cleanText, escapeHtml, showToast, t, renderMathInElementSafe, sanitizeLatexText, renderScientificDiagramSvg, renderHumanCorrectionBoard, hydrateCorrectionBoard, extractFilePages, callGeminiFromBrowser, buildLanguageDirective, askNeuroCognitiveTutor, refreshCoreData, renderApp, sensory } = _compCtx;
@@ -17,7 +58,7 @@ export async function loadAndRenderComposition(root, ctx = _compCtx) {
   state.examNotionsList = Array.isArray(courseDetails?.notions) ? courseDetails.notions : [];
   state.serverClockOffsetMs = data.heure_serveur - Date.now();
   const ongoing = data.compositions.find(c => c.statut === 'en_cours' || c.statut === 'a_rendre');
-  if (ongoing) state.activeComp = ongoing;
+  state.activeComp = ongoing || null;
   renderCompositionStudio(root);
 }
 
@@ -55,12 +96,22 @@ export function renderCompositionStudio(root, ctx = _compCtx) {
       <div class="page-wrap">
         <div class="exam-bar">
           <div style="display:flex; align-items:center; gap:12px; flex-wrap:wrap;">
-            <div id="comp-clock" class="exam-clock">04:00:00</div>
-            <span class="subtle-badge amber">Conditions d'examen</span>
+            <div id="comp-clock" class="exam-clock">${state.compPaused ? 'EN PAUSE' : '04:00:00'}</div>
+            <span class="subtle-badge ${state.compPaused ? 'blue' : 'amber'}">${state.compPaused ? 'Minuteur en pause' : "Conditions d'examen"}</span>
             <span class="subtle-badge blue">${cleanText(active.titre_epreuve)}</span>
           </div>
-          <div style="display:flex; gap:8px; align-items:center;">
+          <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
             <span id="exam-word-count" class="subtle-badge">${countWords(draftVal)} mot(s)</span>
+            <button type="button" class="btn-outline btn-sm" id="btn-pause-comp">${icon(state.compPaused ? 'play' : 'pause', 13)} ${state.compPaused ? 'Reprendre' : 'Pause'}</button>
+            ${state.confirmStopComp ? `
+              <span id="comp-stop-confirm" class="inline-confirm-pill">
+                <span>Arrêter l'épreuve ?</span>
+                <button type="button" class="btn-primary btn-xs" id="btn-confirm-stop-comp">Oui, arrêter</button>
+                <button type="button" class="btn-outline btn-xs" id="btn-cancel-stop-comp">Annuler</button>
+              </span>
+            ` : `
+              <button type="button" class="btn-outline btn-sm" id="btn-stop-comp" style="color:var(--red,#dc2626); border-color:rgba(220,38,38,0.35);">${icon('x', 13)} Arrêter</button>
+            `}
             <button type="button" class="btn-primary" id="btn-submit-exam-top">Remettre la copie</button>
           </div>
         </div>
@@ -81,18 +132,29 @@ export function renderCompositionStudio(root, ctx = _compCtx) {
 
           <div class="card">
             <div class="section-label">
-              <span>Rédaction & remise de la copie</span>
+              <span>Rédaction &amp; remise de la copie</span>
               <span id="exam-draft-saved-lbl" class="subtle-badge">Brouillon auto-sauvé</span>
             </div>
             <textarea id="exam-live-answer" class="exam-answer-pad" rows="13" placeholder="Rédige clairement tes réponses exercice par exercice (données, formule, raisonnement, unités) ou joins une photo de ta feuille manuscrite…">${escapeHtml(draftVal)}</textarea>
 
-            <div style="display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap;">
+            <div style="display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap; margin-top:8px;">
               <label class="btn-outline btn-sm" style="cursor:pointer;">
-                ${icon('camera', 14)} Joindre un scan / photo manuscrite (OCR Vision)
+                ${icon('camera', 14)} Joindre photo / scan manuscrit (OCR Vision)
                 <input type="file" id="input-copy-photo" accept="image/*" capture="environment" style="display:none;" />
               </label>
-              <span id="copy-photo-status" style="font-size:12px; color:var(--green);">${state.stagedCopyImage ? 'Image jointe (analyse Vision prête)' : ''}</span>
+              <span id="copy-photo-status" style="font-size:12px; color:var(--green);">${state.stagedCopyImage ? 'Photo jointe prête pour Gemini Vision' : ''}</span>
             </div>
+            ${state.stagedCopyImage ? `
+              <div id="copy-photo-preview-box" style="margin-top:10px; display:flex; align-items:flex-start; gap:10px; padding:8px; border-radius:8px; background:var(--bg-muted); border:1px solid var(--border);">
+                <img id="copy-photo-thumb" src="${state.stagedCopyImage}" alt="Copie photographiée" style="max-height:92px; max-width:140px; border-radius:6px; object-fit:contain; background:#fff;" />
+                <div style="flex:1; font-size:12px; color:var(--text-muted);">
+                  Image compressée en JPEG haute lisibilité pour OCR Vision.
+                  <div style="margin-top:6px;">
+                    <button type="button" class="btn-outline btn-xs" id="btn-clear-copy-photo">${icon('x', 12)} Retirer la photo</button>
+                  </div>
+                </div>
+              </div>
+            ` : ''}
           </div>
         </div>
       </div>
@@ -116,16 +178,63 @@ export function renderCompositionStudio(root, ctx = _compCtx) {
       }, 900);
     });
 
-    const tick = () => {
-      const rem = Math.max(0, Math.floor((active.fin_prevue_ms - (Date.now() + state.serverClockOffsetMs)) / 1000));
+    const formatClock = sec => {
+      const rem = Math.max(0, Math.floor(sec));
       const h = String(Math.floor(rem / 3600)).padStart(2, '0');
       const m = String(Math.floor((rem % 3600) / 60)).padStart(2, '0');
       const s = String(rem % 60).padStart(2, '0');
+      return `${h}:${m}:${s}`;
+    };
+
+    const tick = () => {
       const el = document.getElementById('comp-clock');
-      if (el) el.textContent = `${h}:${m}:${s}`;
+      if (state.compPaused) {
+        if (el) el.textContent = formatClock(state.compPausedRemainingS ?? 0);
+        return;
+      }
+      const rem = Math.max(0, Math.floor((active.fin_prevue_ms - (Date.now() + state.serverClockOffsetMs)) / 1000));
+      if (el) el.textContent = formatClock(rem);
     };
     tick();
-    state.compInterval = setInterval(tick, 1000);
+    if (!state.compPaused) {
+      state.compInterval = setInterval(tick, 1000);
+    }
+
+    root.querySelector('#btn-pause-comp')?.addEventListener('click', () => {
+      if (!state.compPaused) {
+        state.compPausedRemainingS = Math.max(0, Math.floor((active.fin_prevue_ms - (Date.now() + state.serverClockOffsetMs)) / 1000));
+        state.compPaused = true;
+      } else {
+        const remMs = (state.compPausedRemainingS || 60) * 1000;
+        active.fin_prevue_ms = Date.now() + state.serverClockOffsetMs + remMs;
+        state.compPaused = false;
+      }
+      renderCompositionStudio(root);
+    });
+
+    root.querySelector('#btn-stop-comp')?.addEventListener('click', () => {
+      state.confirmStopComp = true;
+      renderCompositionStudio(root);
+    });
+    root.querySelector('#btn-cancel-stop-comp')?.addEventListener('click', () => {
+      state.confirmStopComp = false;
+      renderCompositionStudio(root);
+    });
+    root.querySelector('#btn-confirm-stop-comp')?.addEventListener('click', async () => {
+      const currentDraft = root.querySelector('#exam-live-answer')?.value || '';
+      await api(`/api/compositions/${active.id}/arreter`, {
+        method: 'POST',
+        body: JSON.stringify({ copie_texte: currentDraft })
+      });
+      clearInterval(state.compInterval);
+      state.compPaused = false;
+      state.compPausedRemainingS = null;
+      state.confirmStopComp = false;
+      state.activeComp = null;
+      state.stagedCopyImage = null;
+      showToast('Composition arrêtée proprement.');
+      await loadAndRenderComposition(root);
+    });
 
     root.querySelector('#exam-zoom-in')?.addEventListener('click', () => {
       state.examZoom = Math.min(135, state.examZoom + 10);
@@ -137,15 +246,23 @@ export function renderCompositionStudio(root, ctx = _compCtx) {
       const bodyEl = root.querySelector('#exam-enonce-body');
       if (bodyEl) bodyEl.style.fontSize = `${state.examZoom}%`;
     });
-    root.querySelector('#input-copy-photo')?.addEventListener('change', e => {
+    root.querySelector('#input-copy-photo')?.addEventListener('change', async e => {
       const f = e.target.files?.[0];
+      e.target.value = '';
       if (!f) return;
-      const reader = new FileReader();
-      reader.onload = () => {
-        state.stagedCopyImage = reader.result;
-        document.getElementById('copy-photo-status').textContent = `Joint : ${f.name} (sera lu par Gemini Vision)`;
-      };
-      reader.readAsDataURL(f);
+      try {
+        showToast('Préparation haute lisibilité de ta photo de copie…');
+        const { dataUrl } = await compressImageFileToJpeg(f, 1600, 0.86);
+        state.stagedCopyImage = dataUrl;
+        renderCompositionStudio(root);
+        showToast(`Photo « ${f.name} » prête pour la correction Vision.`);
+      } catch (err) {
+        showToast(err.message || 'Impossible de charger la photo.');
+      }
+    });
+    root.querySelector('#btn-clear-copy-photo')?.addEventListener('click', () => {
+      state.stagedCopyImage = null;
+      renderCompositionStudio(root);
     });
 
     root.querySelector('#btn-submit-exam-top')?.addEventListener('click', async e => {
@@ -219,16 +336,18 @@ export function renderCompositionStudio(root, ctx = _compCtx) {
   const previewEp = state.generatedPreviewExam;
   const activeCourse = state.bibliotheque.cours.find(c => c.id === state.activeCoursId) || state.bibliotheque.cours[0] || null;
   const notionsList = state.examNotionsList || [];
+  const activePays = state.accueil?.utilisateur?.pays || state.sante?.pays || 'Cameroun';
+  const defaultMinutes = Number(state.customCompMinutes || previewEp?.duree_recommandee_min || selectedProto?.duree_recommandee_min || 180);
 
   root.innerHTML = `
     <div class="page-wrap">
-      <!-- 1. LANCER UNE COMPOSITION OU ENVOYER MON ÉPREUVE -->
+      <!-- 1. LANCER UNE COMPOSITION OU ENVOYER MON ÉPREUVE / CORRIGÉ PHOTO -->
       <section class="card" style="margin-bottom:18px;">
-        <div class="section-label">
+        <div class="section-label" style="flex-wrap:wrap; gap:8px;">
           <span>${icon('clock', 13)} ${cleanText(t('exam_realtime'))}</span>
           <div style="display:flex; gap:6px; flex-wrap:wrap;">
-            <label class="btn-outline btn-xs" style="cursor:pointer;" title="PDF, Texte ou Photo d'épreuve papier">
-              ${icon('uploadCloud', 12)} Envoyer mon épreuve (PDF / Photo)
+            <label class="btn-outline btn-xs" style="cursor:pointer; text-transform:none;" title="PDF, Texte ou Photo d'épreuve / corrigé papier">
+              ${icon('uploadCloud', 12)} Photo / PDF (épreuve ou corrigé)
               <input type="file" id="comp-import-pdf" accept=".pdf,.txt,.png,.jpg,.jpeg,.webp,image/*" style="display:none;" />
             </label>
             <button type="button" class="btn-outline btn-xs" id="btn-toggle-manual-exam">${icon('fileText', 12)} Coller texte / URL</button>
@@ -257,41 +376,102 @@ export function renderCompositionStudio(root, ctx = _compCtx) {
           <label class="field" style="flex:2; min-width:220px;">
             <span>Épreuve disponible</span>
             <select id="sel-epreuve">
-              ${epreuves.map(ep => `<option value="${ep.id}" ${previewEp?.id === ep.id ? 'selected' : ''}>${cleanText(ep.matiere)} — ${cleanText(ep.titre)}</option>`).join('')}
+              ${epreuves.length
+                ? epreuves.map(ep => `<option value="${ep.id}" ${previewEp?.id === ep.id ? 'selected' : ''}>${cleanText(ep.matiere)} — ${cleanText(ep.titre)}</option>`).join('')
+                : '<option value="" disabled selected>Aucune épreuve importée — cherche une épreuve officielle ou génère ci-dessous</option>'
+              }
             </select>
           </label>
-          <label class="field" style="flex:1; min-width:150px;">
-            <span>Durée</span>
-            <select id="sel-duree">
-              <option value="240" selected>4 heures (04:00:00)</option>
-              <option value="180">3 heures (03:00:00)</option>
-              <option value="120">2 heures (02:00:00)</option>
-              <option value="60">1 heure (01:00:00)</option>
-              <option value="20">20 min (Contrôle rapide)</option>
-            </select>
-          </label>
-          <button type="submit" class="btn-primary">${icon('play', 13)} ${cleanText(t('exam_start'))}</button>
-          <button type="button" class="btn-accent" id="btn-explain-selected-exam">${icon('sparkles', 13)} Corriger &amp; Expliquer étape par étape</button>
+          <div class="field" style="flex:1.25; min-width:255px;">
+            <span>Minuteur personnalisé (minutes)</span>
+            <div style="display:flex; gap:6px; align-items:center; flex-wrap:wrap;">
+              <input type="number" id="inp-comp-duree-min" min="5" max="300" step="5" value="${defaultMinutes}" style="width:76px;" />
+              <div class="duration-chip-row" style="margin-top:0;">
+                ${[20, 60, 120, 180, 240].map(m => `<button type="button" class="duration-chip ${defaultMinutes === m ? 'active' : ''}" data-preset-min="${m}">${m >= 60 ? `${m / 60}h` : `${m}m`}</button>`).join('')}
+              </div>
+            </div>
+          </div>
+          <button type="submit" class="btn-primary" id="btn-start-comp-main" ${epreuves.length ? '' : 'disabled'}>${icon('play', 13)} ${cleanText(t('exam_start'))}</button>
+          <button type="button" class="btn-accent" id="btn-explain-selected-exam" ${epreuves.length ? '' : 'disabled'}>${icon('sparkles', 13)} Corriger &amp; Expliquer étape par étape</button>
         </form>
 
-        <!-- 2. GÉNÉRATEUR NORMÉ MULTI-SYSTÈMES AVEC AUDIT DE CONFORMITÉ -->
-        ${protos.length && state.bibliotheque.cours.length ? `
-          <div style="margin-top:16px; padding-top:14px; border-top:1px solid var(--border);">
-            <div style="font-size:12.5px; font-weight:600; color:var(--text-main); margin-bottom:8px;">
-              ${icon('sparkles', 13)} Générateur d'Épreuves Conformes aux Programmes (APC, GCE, Université LMD, Domaines libres)
+        <!-- 2. RECHERCHE PRIORITAIRE D'ÉPREUVES OFFICIELLES VERIFIÉES SELON LE PAYS -->
+        <div style="margin-top:16px; padding-top:14px; border-top:1px solid var(--border);">
+          <div style="font-size:12.5px; font-weight:600; color:var(--text-main); margin-bottom:8px;">
+            ${icon('compass', 13)} Épreuves officielles &amp; corrigés du pays sélectionné (énoncés officiels exacts en priorité)
+          </div>
+          <div style="display:flex; gap:8px; align-items:flex-end; flex-wrap:wrap;">
+            <label class="field" style="flex:1; min-width:155px;">
+              <span>Pays / Institutions</span>
+              <input type="text" id="inp-comp-pays" list="comp-pays-datalist" value="${escapeHtml(activePays)}" placeholder="Cameroun, France, Sénégal…" />
+              <datalist id="comp-pays-datalist">
+                ${['Cameroun', 'France', "Côte d'Ivoire", 'Sénégal', 'Maroc', 'Gabon', 'Togo', 'Bénin', 'RDC', 'Tunisie', 'Algérie', 'Belgique', 'Suisse', 'Canada'].map(p => `<option value="${escapeHtml(p)}"></option>`).join('')}
+              </datalist>
+            </label>
+            <label class="field" style="flex:1; min-width:130px;">
+              <span>Matière</span>
+              <input type="text" id="inp-online-matiere" value="${cleanText(activeCourse?.matiere_detectee || 'Physique')}" />
+            </label>
+            <label class="field" style="flex:1; min-width:130px;">
+              <span>Niveau / Examen</span>
+              <input type="text" id="inp-online-niveau" value="${escapeHtml(state.accueil?.utilisateur?.niveau || state.sante?.niveau || 'Terminale C/D')}" />
+            </label>
+            <label class="field" style="flex:1.4; min-width:180px;">
+              <span>Chapitre / Thème</span>
+              <input type="text" id="inp-online-theme" placeholder="Ex: Force gravitationnelle, Mitose, Cinématique…" />
+            </label>
+            <button type="button" class="btn-primary" id="btn-search-online-exams">${icon('search', 13)} Chercher épreuve officielle</button>
+          </div>
+
+          ${state.onlineSearchMeta && state.onlineSearchMeta.fallback_recommended ? `
+            <div style="margin-top:10px; padding:10px 12px; border-radius:8px; background:var(--amber-soft); border:1px solid var(--amber); display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap; font-size:12.5px;">
+              <span>Aucune épreuve officielle exacte trouvée sur le web pour ce thème en <strong>${cleanText(activePays)}</strong>. Tu peux lancer la génération de secours conforme au programme :</span>
+              ${state.bibliotheque.cours.length ? `<button type="button" class="btn-accent btn-sm" id="btn-fallback-generate-exam">${icon('sparkles', 13)} Générer une épreuve conforme de secours</button>` : ''}
             </div>
-            <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
-              <select id="sel-apc-proto" class="field" style="flex:2; min-width:240px; padding:7px 10px; border-radius:8px; background:var(--bg-input); border:1px solid var(--border-strong); font-size:12px;">
+          ` : ''}
+
+          ${state.onlineExamResults.length ? `
+            <div class="online-exam-grid">
+              ${state.onlineExamResults.map((ex, idx) => `
+                <div class="online-exam-card">
+                  <div>
+                    <div style="display:flex; justify-content:space-between; gap:6px; align-items:center; flex-wrap:wrap; margin-bottom:4px;">
+                      <span class="subtle-badge blue">${cleanText(ex.source_nom)}</span>
+                      <span class="subtle-badge green">${cleanText(ex.pays || activePays)} • ${cleanText(ex.annee_session)}</span>
+                    </div>
+                    <strong style="font-size:13px; display:block; margin-bottom:4px;">${cleanText(ex.titre)}</strong>
+                    <div style="font-size:12px; color:var(--text-muted); line-height:1.5;">${cleanText(ex.resume || ex.enonce_complet.slice(0, 150))}</div>
+                    ${ex.corrige_pro_apercu ? `<div style="margin-top:6px; font-size:11.5px; color:var(--green);"><strong>Barème / Corrigé pro :</strong> ${cleanText(ex.corrige_pro_apercu)}</div>` : ''}
+                  </div>
+                  <div style="display:flex; gap:6px; flex-wrap:wrap; margin-top:6px;">
+                    ${ex.enonce_complet ? `<button type="button" class="btn-primary btn-xs" data-online-compose="${idx}">Composer</button>` : ''}
+                    ${ex.enonce_complet ? `<button type="button" class="btn-accent btn-xs" data-online-explain="${idx}">Corriger étape par étape</button>` : ''}
+                    ${ex.lien_source ? `<a href="${escapeHtml(ex.lien_source)}" target="_blank" rel="noopener" class="btn-outline btn-xs">Ouvrir source</a>` : ''}
+                  </div>
+                </div>
+              `).join('')}
+            </div>
+          ` : ''}
+        </div>
+
+        <!-- 3. GÉNÉRATEUR DE SECOURS CONFORME AUX PROGRAMMES DU PAYS -->
+        ${protos.length && state.bibliotheque.cours.length ? `
+          <details style="margin-top:16px; padding-top:12px; border-top:1px solid var(--border);" ${state.onlineSearchMeta?.fallback_recommended || !epreuves.length ? 'open' : ''}>
+            <summary style="cursor:pointer; font-size:12.5px; font-weight:600; color:var(--text-main);">
+              ${icon('sparkles', 13)} Générateur de secours conforme (${cleanText(activePays)} : APC, GCE, LMD) — utilisé si aucune épreuve officielle n'est importée
+            </summary>
+            <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap; margin-top:10px;">
+              <select id="sel-apc-proto" class="compact-select" style="flex:2; min-width:240px;">
                 ${protos.map(p => `<option value="${escapeHtml(p.id)}" ${p.id === selectedProto?.id ? 'selected' : ''}>${cleanText(p.code_officiel)} — ${cleanText(p.titre)}</option>`).join('')}
               </select>
-              <input type="text" id="inp-apc-niveau" placeholder="Classe / Filière (ex: Tle D, L2)" value="${cleanText(state.accueil?.utilisateur?.niveau || state.sante?.niveau || '')}" style="flex:1; min-width:130px; padding:7px 10px; border-radius:8px; background:var(--bg-input); border:1px solid var(--border-strong); font-size:12px;" />
-              <select id="sel-apc-ciblage" style="flex:1; min-width:165px; padding:7px 10px; border-radius:8px; background:var(--bg-input); border:1px solid var(--border-strong); font-size:12px;">
-                <option value="faibles">Cibler mes notions fragiles (Cerveau)</option>
+              <input type="text" id="inp-apc-niveau" placeholder="Classe / Filière (ex: Tle D, L2)" value="${cleanText(state.accueil?.utilisateur?.niveau || state.sante?.niveau || '')}" style="flex:1; height:36px; min-width:130px; padding:7px 10px; border-radius:8px; background:var(--bg-input); border:1px solid var(--border-strong); font-size:12px;" />
+              <select id="sel-apc-ciblage" class="compact-select" style="flex:1; min-width:165px;">
+                <option value="faibles">Cibler mes notions fragiles</option>
                 <option value="tout">Tout le cours (hors sommaire)</option>
                 ${notionsList.length ? '<option value="chapitres">Chapitre spécifique</option>' : ''}
               </select>
               ${notionsList.length ? `
-                <select id="sel-apc-chapter" class="hidden" style="flex:1; min-width:180px; padding:7px 10px; border-radius:8px; background:var(--bg-input); border:1px solid var(--border-strong); font-size:12px;">
+                <select id="sel-apc-chapter" class="compact-select hidden" style="flex:1; min-width:180px;">
                   ${notionsList.map(n => `<option value="${n.id}">${cleanText(n.titre)} (p.${n.page_debut})</option>`).join('')}
                 </select>
               ` : ''}
@@ -305,52 +485,7 @@ export function renderCompositionStudio(root, ctx = _compCtx) {
                 </ul>
               ` : ''}
             </div>
-          </div>
-        ` : ''}
-      </section>
-
-      <!-- 3. RECHERCHE D'ÉPREUVES OFFICIELLES & ANNALES EN LIGNE -->
-      <section class="card" style="margin-bottom:18px;">
-        <div class="section-label">
-          <span>${icon('compass', 13)} Trouver de vraies épreuves officielles &amp; corrigés professionnels en ligne (BEPC, Probatoire, Bac, LMD, GCE)</span>
-        </div>
-        <div style="display:flex; gap:8px; align-items:flex-end; flex-wrap:wrap;">
-          <label class="field" style="flex:1; min-width:140px;">
-            <span>Matière</span>
-            <input type="text" id="inp-online-matiere" value="${cleanText(activeCourse?.matiere_detectee || 'Physique')}" />
-          </label>
-          <label class="field" style="flex:1; min-width:140px;">
-            <span>Niveau / Examen</span>
-            <input type="text" id="inp-online-niveau" value="Terminale C/D / Licence" />
-          </label>
-          <label class="field" style="flex:1.4; min-width:180px;">
-            <span>Thème ou chapitre (optionnel)</span>
-            <input type="text" id="inp-online-theme" placeholder="Ex: Force de Lorentz, Cinématique, Thermodynamique…" />
-          </label>
-          <button type="button" class="btn-outline" id="btn-search-online-exams">${icon('search', 13)} Chercher annales en ligne</button>
-        </div>
-
-        ${state.onlineExamResults.length ? `
-          <div class="online-exam-grid">
-            ${state.onlineExamResults.map((ex, idx) => `
-              <div class="online-exam-card">
-                <div>
-                  <div style="display:flex; justify-content:space-between; gap:6px; align-items:center; flex-wrap:wrap; margin-bottom:4px;">
-                    <span class="subtle-badge blue">${cleanText(ex.source_nom)}</span>
-                    <span class="subtle-badge">${cleanText(ex.annee_session)}</span>
-                  </div>
-                  <strong style="font-size:13px; display:block; margin-bottom:4px;">${cleanText(ex.titre)}</strong>
-                  <div style="font-size:12px; color:var(--text-muted); line-height:1.5;">${cleanText(ex.resume || ex.enonce_complet.slice(0, 150))}</div>
-                  ${ex.corrige_pro_apercu ? `<div style="margin-top:6px; font-size:11.5px; color:var(--green);"><strong>Barème / Corrigé pro :</strong> ${cleanText(ex.corrige_pro_apercu)}</div>` : ''}
-                </div>
-                <div style="display:flex; gap:6px; flex-wrap:wrap; margin-top:6px;">
-                  ${ex.enonce_complet ? `<button type="button" class="btn-primary btn-xs" data-online-compose="${idx}">Composer</button>` : ''}
-                  ${ex.enonce_complet ? `<button type="button" class="btn-accent btn-xs" data-online-explain="${idx}">Corriger étape par étape</button>` : ''}
-                  ${ex.lien_source ? `<a href="${escapeHtml(ex.lien_source)}" target="_blank" rel="noopener" class="btn-outline btn-xs">Ouvrir source</a>` : ''}
-                </div>
-              </div>
-            `).join('')}
-          </div>
+          </details>
         ` : ''}
       </section>
 
@@ -528,12 +663,43 @@ export function renderCompositionStudio(root, ctx = _compCtx) {
     }
   });
 
+  root.querySelectorAll('[data-preset-min]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const m = Number(btn.dataset.presetMin) || 120;
+      state.customCompMinutes = m;
+      const inp = root.querySelector('#inp-comp-duree-min');
+      if (inp) inp.value = String(m);
+      root.querySelectorAll('[data-preset-min]').forEach(b => b.classList.toggle('active', b === btn));
+    });
+  });
+
+  root.querySelector('#inp-comp-duree-min')?.addEventListener('input', e => {
+    const val = Math.min(300, Math.max(5, Number(e.target.value) || 60));
+    state.customCompMinutes = val;
+    root.querySelectorAll('[data-preset-min]').forEach(b => b.classList.toggle('active', Number(b.dataset.presetMin) === val));
+  });
+
+  root.querySelector('#inp-comp-pays')?.addEventListener('change', async e => {
+    const pVal = String(e.target.value || '').trim() || 'Cameroun';
+    await api('/api/utilisateur/profil', { method: 'POST', body: JSON.stringify({ pays: pVal }) });
+    if (state.accueil?.utilisateur) state.accueil.utilisateur.pays = pVal;
+    showToast(`Pays sélectionné : ${pVal}`);
+    renderCompositionStudio(root);
+  });
+
+  root.querySelector('#btn-fallback-generate-exam')?.addEventListener('click', () => {
+    root.querySelector('#btn-gen-apc-epreuve')?.click();
+  });
+
   root.querySelector('#btn-start-generated-now')?.addEventListener('click', async () => {
     if (!previewEp) return;
+    const customMin = Number(root.querySelector('#inp-comp-duree-min')?.value || state.customCompMinutes || previewEp.duree_recommandee_min || 120);
     const res = await api('/api/compositions/demarrer', {
       method: 'POST',
-      body: JSON.stringify({ epreuve_id: previewEp.id, duree_minutes: previewEp.duree_recommandee_min || 120 })
+      body: JSON.stringify({ epreuve_id: previewEp.id, duree_minutes: customMin })
     });
+    state.compPaused = false;
+    state.compPausedRemainingS = null;
     state.generatedPreviewExam = null;
     state.activeComp = res.composition;
     await loadAndRenderComposition(root);
@@ -542,8 +708,11 @@ export function renderCompositionStudio(root, ctx = _compCtx) {
   root.querySelector('#form-launch-4h')?.addEventListener('submit', async e => {
     e.preventDefault();
     const epreuve_id = Number(root.querySelector('#sel-epreuve').value);
-    const duree_minutes = Number(root.querySelector('#sel-duree').value);
+    if (!epreuve_id) return showToast('Importe ou génère d’abord une épreuve.');
+    const duree_minutes = Math.min(300, Math.max(5, Number(root.querySelector('#inp-comp-duree-min')?.value || 180)));
     const res = await api('/api/compositions/demarrer', { method: 'POST', body: JSON.stringify({ epreuve_id, duree_minutes }) });
+    state.compPaused = false;
+    state.compPausedRemainingS = null;
     state.generatedPreviewExam = null;
     state.activeComp = res.composition;
     await loadAndRenderComposition(root);
@@ -555,6 +724,7 @@ export function renderCompositionStudio(root, ctx = _compCtx) {
     const modeCiblage = root.querySelector('#sel-apc-ciblage')?.value || 'faibles';
     const chVal = root.querySelector('#sel-apc-chapter')?.value;
     const classeNiveau = root.querySelector('#inp-apc-niveau')?.value?.trim() || '';
+    const pays = root.querySelector('#inp-comp-pays')?.value?.trim() || state.accueil?.utilisateur?.pays || 'Cameroun';
     const targetCoursId = state.activeCoursId || state.bibliotheque.cours[0]?.id;
     if (!targetCoursId) return showToast('Importe d’abord un document de cours.');
     btn.disabled = true;
@@ -568,6 +738,7 @@ export function renderCompositionStudio(root, ctx = _compCtx) {
           mode_ciblage: modeCiblage,
           notion_ids: modeCiblage === 'chapitres' && chVal ? [Number(chVal)] : [],
           classe_niveau: classeNiveau,
+          pays,
           langue: state.lang
         })
       });
@@ -585,7 +756,8 @@ export function renderCompositionStudio(root, ctx = _compCtx) {
   root.querySelector('#btn-search-online-exams')?.addEventListener('click', async e => {
     const btn = e.currentTarget;
     btn.disabled = true;
-    btn.textContent = 'Recherche en ligne…';
+    btn.textContent = 'Recherche officielle…';
+    const pays = root.querySelector('#inp-comp-pays')?.value?.trim() || state.accueil?.utilisateur?.pays || 'Cameroun';
     try {
       const res = await api('/api/epreuves/rechercher-en-ligne', {
         method: 'POST',
@@ -593,10 +765,16 @@ export function renderCompositionStudio(root, ctx = _compCtx) {
           matiere: root.querySelector('#inp-online-matiere')?.value || 'Physique',
           niveau: root.querySelector('#inp-online-niveau')?.value || 'Terminale',
           theme: root.querySelector('#inp-online-theme')?.value || '',
+          pays,
           langue: state.lang
         })
       });
       state.onlineExamResults = res.epreuves_en_ligne || [];
+      state.onlineSearchMeta = {
+        official_found: Boolean(res.official_found),
+        fallback_recommended: Boolean(res.fallback_recommended),
+        pays
+      };
       renderCompositionStudio(root);
     } catch (err) {
       showToast(err.message);
@@ -635,19 +813,20 @@ export function renderCompositionStudio(root, ctx = _compCtx) {
 
   root.querySelector('#comp-import-pdf')?.addEventListener('change', async e => {
     const f = e.target.files?.[0];
+    e.target.value = '';
     if (!f) return;
-    const isImg = /\.(png|jpe?g|webp)$/i.test(f.name) || f.type.startsWith('image/');
+    const isImg = /\.(png|jpe?g|webp|gif|bmp)$/i.test(f.name) || f.type.startsWith('image/');
     try {
       let imp;
       if (isImg) {
-        showToast('Lecture OCR Vision de ta photo d’épreuve…');
-        const { imageBase64 } = await extractFilePages(f);
+        showToast('Lecture Vision OCR de ta photo d’épreuve / corrigé…');
+        const { base64 } = await compressImageFileToJpeg(f, 1600, 0.86);
         imp = await api('/api/epreuves/importer-photo', {
           method: 'POST',
           body: JSON.stringify({
             titre: f.name.replace(/\.[^.]+$/, ''),
             matiere: 'Épreuve photo élève',
-            image_base64: imageBase64,
+            image_base64: base64,
             langue: state.lang
           })
         });

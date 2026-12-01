@@ -5,7 +5,7 @@ import dns from 'node:dns/promises';
 import net from 'node:net';
 import { store } from '../db.mjs';
 import { appelerServiceIA, classifyPageRole, normForMatch } from '../ia.mjs';
-import { findExamPrototype } from '../epreuves-officielles.mjs';
+import { findExamPrototype, resolveCountryExamContext } from '../epreuves-officielles.mjs';
 import {
   ensureBrainCollections,
   buildSemanticCacheKey,
@@ -349,9 +349,11 @@ export async function generateCompliantExam({
   notionIds = [],
   modeCiblage = 'faibles',
   classeNiveau = '',
+  pays = '',
   langue = 'fr'
 }) {
   const proto = findExamPrototype(prototypeId);
+  const countryCtx = resolveCountryExamContext(pays || user?.pays || 'Cameroun');
   const { chosenNotions, selectedPages, sliceText, excludedTocPages } = selectCompliantCourseContext({
     userId: user.id,
     cours,
@@ -390,8 +392,8 @@ export async function generateCompliantExam({
     required: ['entete_officiel', 'titre', 'duree_minutes', 'sections', 'bareme_detaille', 'enonce_complet']
   };
 
-  const baseRole = `Tu es président de jury et inspecteur pédagogique officiel (${proto.ministere}).
-TA MISSION : Rédiger une VRAIE épreuve d'examen 100 % conforme aux standards du programme officiel demandé, directement utilisable par un enseignant en classe — JAMAIS une suite floue de questions génériques.
+  const baseRole = `Tu es président de jury et inspecteur pédagogique officiel (${countryCtx.pays} : ${countryCtx.ministere_principal} | Norme : ${proto.ministere}).
+TA MISSION : Rédiger une VRAIE épreuve d'examen 100 % conforme aux standards du programme officiel de ${countryCtx.pays} (${countryCtx.approche_pedagogique}), directement utilisable par un enseignant en classe — JAMAIS une suite floue de questions génériques.
 EXIGENCES NON NÉGOCIABLES :
 ${rulesList}
 - La somme des \`points_partie\` dans \`sections\` doit valoir STRICTEMENT ${proto.total_points || 20} points.
@@ -401,7 +403,8 @@ ${rulesList}
 - Formules propres en LaTeX ($...$ ou $$...$$). ZÉRO emoji. Ne recopie jamais un sommaire.
 - Si un schéma d'énoncé aide (forces, circuit, repère géométrique, graphe, comparaison, cycle, triangle de formule), renseigne \`schema_type\` parmi [vectors_forces, circuit, graph_curve, geometry, process_flow, comparison_matrix, timeline_cycle, formula_triangle] et \`schema_config_json\` (JSON valide compact ancré sur les grandeurs EXACTES de l'énoncé). Sinon laisse vide.`;
 
-  const baseTask = `Norme cible : ${proto.titre} (${proto.code_officiel}, ${proto.duree_recommandee_min} min)
+  const baseTask = `Pays / Système éducatif : ${countryCtx.pays} (${countryCtx.examens_nationaux})
+Norme cible : ${proto.titre} (${proto.code_officiel}, ${proto.duree_recommandee_min} min)
 En-tête attendu : ${proto.en_tete_modele}
 Niveau / Classe / Filière : ${classeNiveau || user.niveau || proto.cycle}
 Matière : ${cours.matiere_detectee || 'Disciplinaire'}
@@ -492,35 +495,44 @@ Langue impérative de rédaction : ${langue}.`;
   return { epreuve: ep, prototype: proto, audit, mode_ia: iaRes.mode };
 }
 
-/** Recherche de vraies épreuves officielles et annales en ligne (Sujetexa, Grandprof, Camerecole, OBC, Universités). */
+/** Recherche PRIORITAIRE de vraies épreuves officielles vérifiées en ligne selon le pays choisi (institutions nationales, Google / Google Scholar / archives officielles). */
 export async function searchOnlineRealExams({
   user,
   matiere = 'Physique',
   niveau = 'Terminale C/D',
   theme = '',
-  norme = 'APC Cameroun',
+  norme = '',
+  pays = '',
   langue = 'fr'
 }) {
+  const countryCtx = resolveCountryExamContext(pays || user?.pays || 'Cameroun');
+  const normLabel = norme || countryCtx.approche_pedagogique;
+
   const iaRes = await appelerServiceIA({
     utilisateur: user,
     fonction: 'recherche_annales_en_ligne',
     useWebSearch: true,
-    temperature: 0.2,
-    roleSysteme: `Tu es un archiviste académique connecté au web éducatif (sujetexa.com, grandprof.org, camerecole.org, cameroongcerevision.com, sujets OBC/MINESEC, annales universitaires LMD publiques).
+    temperature: 0.15,
+    roleSysteme: `Tu es un archiviste académique officiel (${countryCtx.pays} : ${countryCtx.ministere_principal}) connecté au web via Google Search.
+MISSION PRIORITAIRE ABSOLUE : Rechercher d'abord de VRAIES épreuves officielles publiées par les institutions nationales et dépôts fiables (${countryCtx.sites_annales_recommandes}, ministères nationaux, archives universitaires, Google Scholar).
 RÈGLES STRICTES :
-1. Recherche des épreuves RÉELLES correspondantes (BEPC, Probatoire, Bac, Licence, Master, Concours) ET les propositions de correction officielles / d'enseignants du domaine quand elles existent en ligne grâce à l'outil Google Search.
-2. Pour chaque annale trouvée, restitue fidèlement son titre, la plateforme/établissement source, la session/année, le niveau, l'aperçu de la correction professionnelle (\`corrige_pro_apercu\`), et rédige l'énoncé structuré exploitable directement pour composer ou se faire expliquer étape par étape.
-3. N'invente JAMAIS une URL : mets "" dans \`lien_source\` si tu n'as pas l'URL exacte vérifiée. Zéro emoji. Langue : ${langue}.`,
-    contexte: '',
-    tache: `Recherche jusqu'à 3 vraies épreuves / annales en ligne correspondant à :
+1. NE FABRIQUE PAS un faux exercice généré si on te demande une épreuve officielle : cherche en ligne une VRAIE épreuve / annale officielle (${countryCtx.examens_nationaux}) portant sur la matière et le thème demandés, et restitue son énoncé EXACT et fidèle tel qu'il figure sur l'annale (\`est_officielle_verifiee: true\`).
+2. Si tu ne trouves AUCUNE véritable épreuve officielle vérifiable sur ce thème précis dans ${countryCtx.pays}, retourne une liste \`epreuves_en_ligne\` VIDE (\`[]\`) et mets \`aucune_officielle_trouvee: true\` — l'outil basculera alors explicitement vers son générateur conforme de secours.
+3. Quand une vraie épreuve officielle est trouvée, remplis : \`titre\`, \`source_nom\` (institution/site), \`annee_session\`, \`niveau\`, \`pays\`, \`corrige_pro_apercu\`, \`lien_source\` (UNIQUEMENT l'URL exacte retournée par Google Search, sinon ""), et \`enonce_complet\` structuré avec formules LaTeX propres ($...$). Zéro emoji. Langue : ${langue}.`,
+    contexte: `Système national cible : ${countryCtx.pays}
+Institutions : ${countryCtx.ministere_principal}
+Examens officiels : ${countryCtx.examens_nationaux}
+Sources prioritaires : ${countryCtx.sites_annales_recommandes}`,
+    tache: `Recherche jusqu'à 3 VRAIES épreuves officielles / annales en ligne (${countryCtx.pays}) pour :
 - Matière : ${matiere}
-- Niveau / Cycle : ${niveau}
-- Norme / Type : ${norme}
-- Thème / Chapitre ciblé : ${theme || 'Programme officiel complet'}
-Privilégie les épreuves officielles et propositions de correction d'enseignants (Bac, Probatoire, BEPC, Partiels Licence/Master LMD, GCE, Concours) issus de sujetexa.com, grandprof.org, camerecole.org ou universités publiques.`,
+- Niveau / Examen : ${niveau}
+- Cadre / Norme : ${normLabel}
+- Notion / Chapitre / Thème ciblé : ${theme || 'Programme officiel complet'}
+Restitue les énoncés officiels exacts trouvés sans inventer de lien.`,
     jsonSchema: {
       type: 'OBJECT',
       properties: {
+        aucune_officielle_trouvee: { type: 'BOOLEAN' },
         epreuves_en_ligne: {
           type: 'ARRAY',
           items: {
@@ -529,8 +541,10 @@ Privilégie les épreuves officielles et propositions de correction d'enseignant
               titre: { type: 'STRING' },
               source_nom: { type: 'STRING' },
               annee_session: { type: 'STRING' },
+              pays: { type: 'STRING' },
               niveau: { type: 'STRING' },
               norme: { type: 'STRING' },
+              est_officielle_verifiee: { type: 'BOOLEAN' },
               lien_source: { type: 'STRING' },
               duree_minutes: { type: 'INTEGER' },
               resume: { type: 'STRING' },
@@ -544,46 +558,42 @@ Privilégie les épreuves officielles et propositions de correction d'enseignant
       required: ['epreuves_en_ligne']
     },
     fallbackFn: () => ({
-      epreuves_en_ligne: [
-        {
-          titre: `Annuaire direct d'annales en ligne (${matiere} — ${niveau})`,
-          source_nom: 'Sujetexa / Grandprof / Camerecole',
-          annee_session: 'Archives 2022–2026',
-          niveau,
-          norme,
-          lien_source: 'https://sujetexa.com',
-          duree_minutes: 180,
-          resume: 'La recherche web en direct est indisponible hors connexion. Tu peux télécharger un sujet PDF sur Sujetexa ou Grandprof et l’importer ici (PDF, photo ou URL).',
-          enonce_complet: ''
-        }
-      ]
+      aucune_officielle_trouvee: true,
+      epreuves_en_ligne: []
     })
   });
 
   const webLinks = Array.isArray(iaRes.sourcesWeb) ? iaRes.sourcesWeb : [];
   const rawList = Array.isArray(iaRes.data?.epreuves_en_ligne) ? iaRes.data.epreuves_en_ligne : [];
-  const epreuvesEnLigne = rawList.map((item, idx) => {
-    const claimedUrl = String(item.lien_source || '').trim();
-    const verifiedMatch = webLinks.find(w => w.lien === claimedUrl)?.lien
-      || webLinks[idx]?.lien
-      || (iaRes.mode === 'hors_ligne_local' ? claimedUrl : '');
-    return {
-      titre: String(item.titre || `Annale ${matiere}`).slice(0, 140),
-      source_nom: String(item.source_nom || 'Source Web Éducative').slice(0, 90),
-      annee_session: String(item.annee_session || 'Session récente').slice(0, 40),
-      niveau: String(item.niveau || niveau).slice(0, 60),
-      norme: String(item.norme || norme).slice(0, 60),
-      lien_source: verifiedMatch,
-      duree_minutes: Number(item.duree_minutes) || 120,
-      resume: String(item.resume || '').slice(0, 280),
-      corrige_pro_apercu: String(item.corrige_pro_apercu || '').slice(0, 320),
-      enonce_complet: String(item.enonce_complet || '').trim()
-    };
-  });
+  const epreuvesEnLigne = rawList
+    .filter(item => String(item?.enonce_complet || '').trim().length >= 80)
+    .map((item, idx) => {
+      const claimedUrl = String(item.lien_source || '').trim();
+      const verifiedMatch = webLinks.find(w => w.lien === claimedUrl)?.lien || webLinks[idx]?.lien || '';
+      return {
+        titre: String(item.titre || `Annale officielle ${matiere}`).slice(0, 140),
+        source_nom: String(item.source_nom || countryCtx.ministere_principal).slice(0, 90),
+        annee_session: String(item.annee_session || 'Session officielle').slice(0, 40),
+        pays: String(item.pays || countryCtx.pays).slice(0, 50),
+        niveau: String(item.niveau || niveau).slice(0, 60),
+        norme: String(item.norme || normLabel).slice(0, 60),
+        est_officielle_verifiee: item.est_officielle_verifiee !== false,
+        lien_source: verifiedMatch,
+        duree_minutes: Number(item.duree_minutes) || 180,
+        resume: String(item.resume || '').slice(0, 280),
+        corrige_pro_apercu: String(item.corrige_pro_apercu || '').slice(0, 320),
+        enonce_complet: String(item.enonce_complet || '').trim()
+      };
+    });
+
+  const officialFound = epreuvesEnLigne.length > 0 && !iaRes.data?.aucune_officielle_trouvee;
 
   return {
     epreuves_en_ligne: epreuvesEnLigne,
     sources_web: webLinks,
+    pays_context: countryCtx,
+    official_found: officialFound,
+    fallback_recommended: !officialFound,
     mode_ia: iaRes.mode
   };
 }
