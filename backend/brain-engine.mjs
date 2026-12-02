@@ -277,9 +277,122 @@ export function assessOpenAnswerLocally(enonce, answerText) {
   };
 }
 
+let lastSelfCheckAt = 0;
+
+/** Auto-diagnostic & auto-réparation silencieuse du Cerveau Central WISE (cohérence multi-modules sans intervention humaine). */
+export function runBrainSelfHealthCheck({ force = false } = {}) {
+  const now = Date.now();
+  if (!force && now - lastSelfCheckAt < 30000) {
+    return { ok: true, throttled: true, repaired_count: 0, checks: {} };
+  }
+  lastSelfCheckAt = now;
+  ensureBrainCollections();
+
+  let repairedCount = 0;
+  const checks = {
+    expired_compositions_fixed: 0,
+    quiz_score_pct_backfilled: 0,
+    duplicate_errors_pruned: 0,
+    stale_cache_evicted: 0
+  };
+
+  for (const comp of (store.data.compositions || [])) {
+    if (comp.statut === 'en_cours' && comp.fin_prevue_ms && now > Number(comp.fin_prevue_ms) + 60000) {
+      comp.statut = 'a_rendre';
+      checks.expired_compositions_fixed += 1;
+      repairedCount += 1;
+    }
+  }
+
+  for (const t of (store.data.tentatives_quiz || [])) {
+    if (t.score_pct === undefined || t.score_pct === null) {
+      t.score_pct = Math.round((Number(t.score_sur_20 || 0) / 20) * 100);
+      checks.quiz_score_pct_backfilled += 1;
+      repairedCount += 1;
+    }
+  }
+
+  const seenErrs = new Set();
+  const cleanErrs = [];
+  for (const err of (store.data.mes_erreurs || [])) {
+    if (!err.resolue) {
+      const k = `${err.utilisateur_id}|${err.cours_id || 0}|${String(err.enonce || '').trim().toLowerCase()}`;
+      if (seenErrs.has(k)) {
+        checks.duplicate_errors_pruned += 1;
+        repairedCount += 1;
+        continue;
+      }
+      seenErrs.add(k);
+    }
+    cleanErrs.push(err);
+  }
+  if (checks.duplicate_errors_pruned > 0) {
+    store.data.mes_erreurs = cleanErrs;
+  }
+
+  const cache = store.data.semantic_cache || {};
+  for (const [k, entry] of Object.entries(cache)) {
+    if (now - Number(entry?.created_at || 0) > 7 * 86400 * 1000) {
+      delete cache[k];
+      checks.stale_cache_evicted += 1;
+      repairedCount += 1;
+    }
+  }
+
+  if (repairedCount > 0) store.save();
+  return { ok: true, repaired_count: repairedCount, checks, checked_at: new Date(now).toISOString() };
+}
+
+/** Construit un brief cognitif inter-modules concis injecté dans tous les appels Tuteur (texte, vocal, Live WS). */
+export function buildCognitiveOrchestrationBrief(userId, coursId = null) {
+  ensureBrainCollections();
+  const today = todayISO();
+  const user = (store.data.utilisateurs || []).find(u => u.id === userId) || {};
+  const cours = coursId
+    ? (store.data.cours || []).find(c => c.id === Number(coursId) && c.utilisateur_id === userId)
+    : (store.data.cours || []).find(c => c.utilisateur_id === userId && c.statut === 'pret');
+
+  const discipline = String(
+    cours?.matiere_detectee
+    || cours?.comprehension_globale?.matiere
+    || (/svt|bio|cellul|g[eé]n[eé]t|svteehb|m[eé]iose/i.test(cours?.titre || '') ? 'SVT / Biologie' : '')
+    || (/math|alg[eè]bre|analyse|g[eé]om/i.test(cours?.titre || '') ? 'Mathématiques' : '')
+    || (/chim|organique|acide|titrage/i.test(cours?.titre || '') ? 'Chimie' : '')
+    || 'Discipline du document'
+  ).trim();
+
+  const cid = cours?.id || null;
+  const weakNotions = (store.data.notions || [])
+    .filter(n => (!cid || n.cours_id === cid))
+    .map(n => {
+      const p = (store.data.progression_notions || []).find(x => x.utilisateur_id === userId && x.notion_id === n.id);
+      return { titre: n.titre, page: n.page_debut, pct: Math.round(((p?.maitrise ?? 0.25) * 100)) };
+    })
+    .sort((a, b) => a.pct - b.pct)
+    .slice(0, 3);
+
+  const openErrors = (store.data.mes_erreurs || [])
+    .filter(e => e.utilisateur_id === userId && !e.resolue && (!cid || !e.cours_id || e.cours_id === cid))
+    .slice(0, 3);
+
+  const nextExam = (store.data.examens || [])
+    .filter(ex => ex.utilisateur_id === userId && ex.date_examen >= today)
+    .sort((a, b) => a.date_examen.localeCompare(b.date_examen))[0];
+
+  return [
+    `[CERVEAU CENTRAL WISE — PROFIL & ORCHESTRATION ACTIVE]`,
+    `Apprenant : ${user.prenom || 'Élève'} • Niveau : ${user.niveau || 'Secondaire/Supérieur'} • Pays : ${user.pays || 'Cameroun'}`,
+    cours ? `Cours actif : « ${cours.titre} » (${cours.nb_pages || cours.pages?.length || '?'} pages) • Discipline exacte : ${discipline}` : `Aucun document actif`,
+    `RÈGLE DISCIPLINAIRE STRICTEMENT OBLIGATOIRE : Tu es en « ${discipline} ». Adapte TOUS tes exemples, formules, et schémas \`wise-diagram\` / Tableau Blanc exclusivement à « ${discipline} » (par exemple : \`timeline_cycle\`/\`concept_map\`/\`[SCHEMA_WEB:...]\` en SVT/Biologie, \`graph_curve\`/\`geometry\` en Maths, \`process_flow\` en Chimie). N'utilise JAMAIS de schéma ou d'exemple de physique sur un autre cours sauf si l'apprenant le demande explicitement.`,
+    weakNotions.length ? `Notions fragiles à consolider : ${weakNotions.map(w => `${w.titre} (p.${w.page}, ${w.pct}%)`).join(' ; ')}` : '',
+    openErrors.length ? `Erreurs récentes du carnet : ${openErrors.map(e => String(e.enonce || '').slice(0, 80)).join(' | ')}` : '',
+    nextExam ? `Prochain examen ciblé : ${nextExam.titre || nextExam.matiere} le ${nextExam.date_examen}` : ''
+  ].filter(Boolean).join('\n');
+}
+
 /** Synthèse complète en temps réel du Cerveau WISE pour Accueil, Profil Cognitif & Planning. */
 export function getBrainDashboardSnapshot(userId) {
-  ensureBrainCollections();
+  runBrainSelfHealthCheck();
   const today = todayISO();
   const userCours = store.data.cours.filter(c => c.utilisateur_id === userId && c.statut === 'pret');
   const coursIds = new Set(userCours.map(c => c.id));

@@ -1,5 +1,6 @@
-// Tableau Blanc Interactif Temps Réel (Canvas paramétrique 60 fps + SVG universels + KaTeX + Session WebSocket Gemini 3.8 Live)
+// Tableau Blanc Interactif Temps Réel (Canvas paramétrique 60 fps + SVG universels + KaTeX + Session WebSocket Gemini Live)
 import { renderScientificDiagramSvg, sanitizeLatexText, stripOuterMathDelimiters } from './diagram-engine.js';
+import { makeFloatingWindow } from './floating-window.js';
 
 // Mini-évaluateur mathématique client-side 100% sûr (sans eval ni Function) pour animer x(t) et y(t)
 function evalSafeParametricMath(rawExpr, tVal) {
@@ -130,12 +131,18 @@ class LiveWhiteboardController {
     this.panelRect = null;
     this.lastSavedBox = null;
     this.authToken = '';
+    this.getActiveCourseMeta = null;
+    this.fwCtrl = null;
   }
 
-  ensurePanel({ renderMathFn, onNavigatePage } = {}) {
+  ensurePanel({ renderMathFn, onNavigatePage, getActiveCourseMeta } = {}) {
     if (renderMathFn) this.renderMathFn = renderMathFn;
     if (onNavigatePage) this.onNavigatePage = onNavigatePage;
-    if (this.panelEl && this.panelEl.isConnected) return this.panelEl;
+    if (typeof getActiveCourseMeta === 'function') this.getActiveCourseMeta = getActiveCourseMeta;
+    if (this.panelEl && this.panelEl.isConnected) {
+      this.refreshSubjectChip();
+      return this.panelEl;
+    }
 
     const el = document.createElement('section');
     el.id = 'live-whiteboard-panel';
@@ -143,30 +150,33 @@ class LiveWhiteboardController {
     el.setAttribute('role', 'region');
     el.setAttribute('aria-label', 'Tableau blanc temps réel WISE');
     el.innerHTML = `
-      <div class="live-wb-head" title="Glisser-déposer pour déplacer le panneau">
+      <div class="live-wb-head" title="Glisser-déposer pour déplacer • Tirer n'importe quelle bordure pour redimensionner">
         <div class="live-wb-title-wrap">
-          <div style="display:flex; align-items:center; gap:6px;">
+          <div style="display:flex; align-items:center; gap:6px; min-width:0;">
             <span class="live-wb-drag-grip" aria-hidden="true">⋮⋮</span>
-            <strong style="font-size:13.5px;">Tableau &amp; Schémas Live</strong>
+            <strong style="font-size:13.5px; white-space:nowrap;">Tableau &amp; Schémas</strong>
+            <span id="live-wb-subject-badge" class="subtle-badge blue" style="font-size:10.5px;">Adaptatif</span>
           </div>
-          <div id="live-wb-status" style="font-size:11.5px; color:var(--text-muted);">Déplaçable • Redimensionnable • Zoomable • Recherche web intégrée</div>
+          <div id="live-wb-status" style="font-size:11.5px; color:var(--text-muted);">Déplaçable • Bordures redimensionnables • Clic sur schéma pour zoomer</div>
         </div>
-        <div class="live-wb-actions live-wb-no-drag">
-          <div class="live-wb-zoom-group" role="group" aria-label="Zoom du contenu">
-            <button type="button" id="live-wb-zoom-out" class="btn-outline btn-xs" title="Dézoomer le contenu">−</button>
-            <button type="button" id="live-wb-zoom-reset" class="btn-outline btn-xs" title="Réinitialiser le zoom">100%</button>
-            <button type="button" id="live-wb-zoom-in" class="btn-outline btn-xs" title="Zoomer le contenu">+</button>
-          </div>
-          <button type="button" id="live-wb-minimize-btn" class="btn-outline btn-xs" title="Réduire / rétablir le panneau">Réduire</button>
-          <button type="button" id="live-wb-expand-btn" class="btn-outline btn-xs" title="Agrandir / format normal">Agrandir</button>
-          <button type="button" id="live-wb-demo-btn" class="btn-outline btn-xs">Démo</button>
-          <button type="button" id="live-wb-clear-btn" class="btn-outline btn-xs">Effacer</button>
-          <button type="button" id="live-wb-close-btn" class="btn-outline btn-xs">Fermer</button>
+        <div class="fw-win-controls live-wb-no-drag" role="group" aria-label="Contrôles de fenêtre">
+          <button type="button" id="live-wb-minimize-btn" class="fw-btn fw-min" title="Réduire / rétablir" aria-label="Réduire">−</button>
+          <button type="button" id="live-wb-expand-btn" class="fw-btn fw-max" title="Agrandir / format normal" aria-label="Agrandir">□</button>
+          <button type="button" id="live-wb-close-btn" class="fw-btn fw-close" title="Fermer le panneau" aria-label="Fermer">✕</button>
         </div>
       </div>
       <div class="live-wb-body">
+        <div class="live-wb-tools-row live-wb-no-drag">
+          <div class="live-wb-zoom-group" role="group" aria-label="Zoom du contenu">
+            <button type="button" id="live-wb-zoom-out" class="btn-outline btn-xs" title="Dézoomer">−</button>
+            <button type="button" id="live-wb-zoom-reset" class="btn-outline btn-xs" title="Réinitialiser le zoom">100%</button>
+            <button type="button" id="live-wb-zoom-in" class="btn-outline btn-xs" title="Zoomer">+</button>
+          </div>
+          <button type="button" id="live-wb-demo-btn" class="btn-outline btn-xs">Exemple adapté</button>
+          <button type="button" id="live-wb-clear-btn" class="btn-outline btn-xs">Effacer</button>
+        </div>
         <form id="live-wb-visual-search-form" class="live-wb-search-row live-wb-no-drag">
-          <input id="live-wb-visual-search-inp" type="search" class="inp inp-compact" placeholder="Chercher un schéma web (ex: mitochondrie, synapse, lentille, dipôle RC)..." aria-label="Rechercher un schéma scientifique sur le web" />
+          <input id="live-wb-visual-search-inp" type="search" class="inp inp-compact" placeholder="Chercher un schéma web (ex: mitochondrie, méiose, graphe, circuit)..." aria-label="Rechercher un schéma scientifique sur le web" />
           <button type="submit" id="live-wb-visual-search-btn" class="btn-primary btn-xs">Schéma Web</button>
         </form>
         <div id="live-wb-transcript" class="live-wb-transcript hidden"></div>
@@ -192,30 +202,15 @@ class LiveWhiteboardController {
         <div id="live-wb-web-resources" class="live-wb-stack"></div>
         <div id="live-wb-equations" class="live-wb-stack"></div>
       </div>
-      <div class="live-wb-resize-handle live-wb-no-drag" id="live-wb-resize-handle" title="Glisser le coin pour redimensionner" aria-label="Redimensionner le panneau"></div>
     `;
     document.body.appendChild(el);
     this.panelEl = el;
+    this.refreshSubjectChip();
     this.attachPanelInteractions(el);
 
     el.querySelector('#live-wb-close-btn')?.addEventListener('click', () => this.hide());
     el.querySelector('#live-wb-clear-btn')?.addEventListener('click', () => this.clear());
-    el.querySelector('#live-wb-demo-btn')?.addEventListener('click', () => {
-      this.animateParametricMotion({
-        title: 'Trajectoire parabolique M(t) : tir v₀ = 15 m/s, α = 45°',
-        x_expr: '10.6*t',
-        y_expr: '-4.9*t^2 + 10.6*t',
-        t_max: 2.16,
-        x_label: 'x(t) en m',
-        y_label: 'y(t) en m',
-        notes: 'Vecteur vert = vitesse tangente v(t) • Solide bleu M(t) en déplacement temps réel.'
-      });
-      this.addEquationStep({
-        step_title: 'Équations horaires du solide',
-        latex: 'x(t) = (v_0 \\cos \\alpha)\\,t \\quad ; \\quad y(t) = -\\frac{1}{2}g t^2 + (v_0 \\sin \\alpha)\\,t',
-        explanation: 'Projection de la 2ᵉ loi de Newton sur Ox (mouvement uniforme) et Oy (accélération -g).'
-      });
-    });
+    el.querySelector('#live-wb-demo-btn')?.addEventListener('click', () => this.triggerSubjectAwareDemo());
 
     el.querySelector('#live-wb-play-btn')?.addEventListener('click', () => {
       if (!this.motionState) return;
@@ -241,10 +236,115 @@ class LiveWhiteboardController {
   show(statusText = '') {
     const el = this.ensurePanel();
     el.classList.remove('hidden');
+    this.refreshSubjectChip();
     if (statusText) {
       const st = el.querySelector('#live-wb-status');
       if (st) st.textContent = statusText;
     }
+  }
+
+  refreshSubjectChip() {
+    const meta = this.getActiveCourseMeta?.() || {};
+    const badge = this.panelEl?.querySelector('#live-wb-subject-badge');
+    if (!badge) return;
+    const raw = String(meta.matiere || meta.titre || 'Adaptatif').trim();
+    badge.textContent = raw.slice(0, 22);
+  }
+
+  triggerSubjectAwareDemo() {
+    const meta = this.getActiveCourseMeta?.() || {};
+    const hay = `${meta.matiere || ''} ${meta.titre || ''} ${(meta.notions || []).slice(0, 4).map(n => n.titre || '').join(' ')}`;
+
+    if (/svt|bio|cellul|g[eé]n[eé]t|m[eé]iose|mitose|reproduct|immun|nerv|enzym/i.test(hay)) {
+      this.drawDiagram({
+        type: 'timeline_cycle',
+        titre: `Schéma SVT : Cycle & Méiose — ${(meta.titre || 'Biologie').slice(0, 32)}`,
+        legende: 'Clique sur un schéma pour zoomer ou cherche « mitochondrie biologie » ci-dessus.',
+        config_json: {
+          steps: [
+            { label: 'Interphase (2n)', detail: 'Réplication ADN' },
+            { label: 'Prophase I (Diplotène)', detail: 'Chiasma & Crossing-over' },
+            { label: 'Anaphase I & II', detail: 'Ségrégation des chromosomes' },
+            { label: '4 cellules (n)', detail: 'Gamètes haploïdes' }
+          ]
+        }
+      });
+      this.addEquationStep({
+        step_title: 'Bilan chromosomique méiotique',
+        latex: '1\\text{ cellule mère } (2n) \\xrightarrow{\\text{Méiose I + II}} 4\\text{ cellules haploïdes } (n)',
+        explanation: 'Le brassage intrachromosomique (crossing-over au diplotène) et interchromosomique assurent la diversité génétique.'
+      });
+      return;
+    }
+
+    if (/math|analyse|d[eé]riv|int[eé]gral|fonction|probabilit|alg[eè]bre|g[eé]om/i.test(hay)) {
+      this.drawDiagram({
+        type: 'graph_curve',
+        titre: 'Analyse de fonction f(x) & tangente',
+        legende: 'Variation et point d’inflexion — clic pour agrandir.',
+        config_json: {
+          curve_kind: 'bell_normal',
+          x_label: 'x',
+          y_label: 'f(x)'
+        }
+      });
+      this.addEquationStep({
+        step_title: 'Équation de la tangente au point d’abscisse a',
+        latex: 'T_a : y = f\'(a)\\,(x - a) + f(a)',
+        explanation: 'Le coefficient directeur de la tangente est donné par le nombre dérivé f\'(a).'
+      });
+      return;
+    }
+
+    if (/chim|acide|base|titrage|oxyd|r[eé]dox|mol[eé]cul/i.test(hay)) {
+      this.drawDiagram({
+        type: 'process_flow',
+        titre: 'Protocole de Titrage & Équivalence chimique',
+        legende: 'Enchaînement stœchiométrique — clic pour zoomer.',
+        config_json: {
+          steps: [
+            { title: '1. État initial', desc: 'C_A · V_A réactif titré' },
+            { title: '2. Ajout titrant', desc: 'Réaction totale & rapide' },
+            { title: '3. Équivalence E', desc: 'C_A V_A = C_B V_{BE}' }
+          ]
+        }
+      });
+      this.addEquationStep({
+        step_title: 'Relation à l’équivalence',
+        latex: '\\frac{n_A}{a} = \\frac{n_B}{b} \\implies C_A\\,V_A = C_B\\,V_{B,E}',
+        explanation: 'Les réactifs titré et titrant ont été introduits dans les proportions stœchiométriques.'
+      });
+      return;
+    }
+
+    if (/phys|m[eé]ca|cin[eé]mat|[eé]lectr|optiq|onde|lorentz|newton/i.test(hay)) {
+      this.animateParametricMotion({
+        title: 'Trajectoire parabolique M(t) : tir v₀ = 15 m/s, α = 45°',
+        x_expr: '10.6*t',
+        y_expr: '-4.9*t^2 + 10.6*t',
+        t_max: 2.16,
+        x_label: 'x(t) en m',
+        y_label: 'y(t) en m',
+        notes: 'Vecteur vert = vitesse tangente v(t) • Solide bleu M(t) en déplacement temps réel.'
+      });
+      this.addEquationStep({
+        step_title: 'Équations horaires du solide',
+        latex: 'x(t) = (v_0 \\cos \\alpha)\\,t \\quad ; \\quad y(t) = -\\frac{1}{2}g t^2 + (v_0 \\sin \\alpha)\\,t',
+        explanation: 'Projection de la 2ᵉ loi de Newton sur Ox (mouvement uniforme) et Oy (accélération -g).'
+      });
+      return;
+    }
+
+    const notions = (meta.notions || []).slice(0, 4).map(n => String(n.titre || '').slice(0, 26)).filter(Boolean);
+    this.drawDiagram({
+      type: 'concept_map',
+      titre: `Carte conceptuelle — ${(meta.titre || 'Cours actif').slice(0, 32)}`,
+      legende: 'Structure du chapitre actif — clic pour zoomer.',
+      config_json: {
+        center: (meta.titre || 'Notion centrale').slice(0, 22),
+        branches: notions.length ? notions : ['Concept clé', 'Mécanisme', 'Méthode', 'Application']
+      }
+    });
   }
 
   hide() {
@@ -332,8 +432,13 @@ class LiveWhiteboardController {
     this.isMinimized = next;
     this.panelEl.classList.toggle('is-minimized', next);
     const btn = this.panelEl.querySelector('#live-wb-minimize-btn');
-    if (btn) btn.textContent = next ? 'Ouvrir' : 'Réduire';
-    if (!next && this.panelRect) this.applyPanelRect(this.panelRect);
+    if (btn) {
+      btn.textContent = next ? '▢' : '−';
+      btn.title = next ? 'Rétablir le panneau' : 'Réduire le panneau';
+    }
+    if (!next && (this.panelRect || this.fwCtrl?.getState()?.rect)) {
+      this.applyPanelRect(this.panelRect || this.fwCtrl.getState().rect);
+    }
   }
 
   toggleExpand(forceState) {
@@ -342,7 +447,7 @@ class LiveWhiteboardController {
     if (next) {
       if (this.isMinimized) this.toggleMinimize(false);
       const r = this.panelEl.getBoundingClientRect();
-      this.lastSavedBox = this.panelRect || { left: r.left, top: r.top, width: r.width, height: r.height };
+      this.lastSavedBox = this.panelRect || this.fwCtrl?.getState()?.rect || { left: r.left, top: r.top, width: r.width, height: r.height };
       this.panelEl.classList.add('is-expanded');
     } else {
       this.panelEl.classList.remove('is-expanded');
@@ -353,7 +458,10 @@ class LiveWhiteboardController {
     }
     this.isExpanded = next;
     const btn = this.panelEl.querySelector('#live-wb-expand-btn');
-    if (btn) btn.textContent = next ? 'Normal' : 'Agrandir';
+    if (btn) {
+      btn.textContent = next ? '❐' : '□';
+      btn.title = next ? 'Revenir à la taille normale' : 'Agrandir le panneau';
+    }
   }
 
   attachPanelInteractions(el) {
@@ -362,10 +470,6 @@ class LiveWhiteboardController {
     el.querySelector('#live-wb-zoom-in')?.addEventListener('click', () => this.setZoom(this.zoomLevel + 0.15));
     el.querySelector('#live-wb-minimize-btn')?.addEventListener('click', () => this.toggleMinimize());
     el.querySelector('#live-wb-expand-btn')?.addEventListener('click', () => this.toggleExpand());
-    if (!this._boundResizeClamp) {
-      this._boundResizeClamp = () => this.clampIntoViewport();
-      window.addEventListener('resize', this._boundResizeClamp);
-    }
 
     el.querySelector('#live-wb-visual-search-form')?.addEventListener('submit', async e => {
       e.preventDefault();
@@ -375,87 +479,36 @@ class LiveWhiteboardController {
       await this.fetchVisualInPanel(q);
     });
 
-    const head = el.querySelector('.live-wb-head');
-    head?.addEventListener('pointerdown', e => {
-      if (this.isExpanded) return;
-      if (e.pointerType === 'mouse' && e.button !== 0) return;
-      if (e.target.closest('button, a, input, select, textarea, .live-wb-no-drag')) return;
-      e.preventDefault();
-
-      const startRect = el.getBoundingClientRect();
-      const baseRect = {
-        left: startRect.left,
-        top: startRect.top,
-        width: startRect.width,
-        height: this.isMinimized ? null : startRect.height
-      };
-      this.applyPanelRect(baseRect);
-      el.classList.add('is-dragging');
-      const startX = e.clientX;
-      const startY = e.clientY;
-      head.setPointerCapture?.(e.pointerId);
-
-      const onMove = ev => {
-        const dx = ev.clientX - startX;
-        const dy = ev.clientY - startY;
-        const maxLeft = Math.max(8, window.innerWidth - baseRect.width - 8);
-        const maxTop = Math.max(8, window.innerHeight - 64);
-        const nextLeft = Math.max(8, Math.min(maxLeft, baseRect.left + dx));
-        const nextTop = Math.max(8, Math.min(maxTop, baseRect.top + dy));
-        this.panelRect = { ...baseRect, left: nextLeft, top: nextTop };
-        el.style.left = `${Math.round(nextLeft)}px`;
-        el.style.top = `${Math.round(nextTop)}px`;
-      };
-
-      const onUp = () => {
-        el.classList.remove('is-dragging');
-        window.removeEventListener('pointermove', onMove);
-        window.removeEventListener('pointerup', onUp);
-        window.removeEventListener('pointercancel', onUp);
-      };
-
-      window.addEventListener('pointermove', onMove);
-      window.addEventListener('pointerup', onUp);
-      window.addEventListener('pointercancel', onUp);
+    // Clic direct sur n'importe quel schéma SVG ou image web -> zoom doux sans déformer le reste du panneau
+    el.addEventListener('click', ev => {
+      if (ev.target.closest('button, a, .board-diag-toolbar')) return;
+      const svgTarget = ev.target.closest('.board-diagram-card .board-diag-viewport, .live-wb-web-img');
+      if (!svgTarget) return;
+      if (svgTarget.classList.contains('live-wb-web-img')) {
+        ev.preventDefault();
+        svgTarget.classList.toggle('is-click-zoomed');
+        return;
+      }
+      const card = svgTarget.closest('.board-diagram-card');
+      const stage = card?.querySelector('.board-diag-stage');
+      if (!stage) return;
+      const cur = Number(stage.dataset.zoom || 1);
+      const next = cur >= 1.2 ? 1 : 1.3;
+      stage.dataset.zoom = String(next);
+      stage.style.setProperty('--diag-zoom', String(next));
+      const resetBtn = card.querySelector('[data-diag-zoom="reset"]');
+      if (resetBtn) resetBtn.textContent = `${Math.round(next * 100)}%`;
     });
 
-    const resizer = el.querySelector('#live-wb-resize-handle');
-    resizer?.addEventListener('pointerdown', e => {
-      if (e.pointerType === 'mouse' && e.button !== 0) return;
-      e.preventDefault();
-      e.stopPropagation();
-      if (this.isExpanded) this.toggleExpand(false);
-      if (this.isMinimized) this.toggleMinimize(false);
-
-      const startRect = el.getBoundingClientRect();
-      const origin = { left: startRect.left, top: startRect.top, width: startRect.width, height: startRect.height };
-      this.applyPanelRect(origin);
-      el.classList.add('is-dragging');
-      const startX = e.clientX;
-      const startY = e.clientY;
-      resizer.setPointerCapture?.(e.pointerId);
-
-      const onMove = ev => {
-        const maxW = Math.max(320, Math.min(1140, window.innerWidth - origin.left - 8));
-        const maxH = Math.max(220, Math.min(860, window.innerHeight - origin.top - 8));
-        const nextW = Math.max(320, Math.min(maxW, origin.width + (ev.clientX - startX)));
-        const nextH = Math.max(220, Math.min(maxH, origin.height + (ev.clientY - startY)));
-        this.panelRect = { ...origin, width: nextW, height: nextH };
-        el.style.width = `${Math.round(nextW)}px`;
-        el.style.height = `${Math.round(nextH)}px`;
-        el.style.maxHeight = 'none';
-      };
-
-      const onUp = () => {
-        el.classList.remove('is-dragging');
-        window.removeEventListener('pointermove', onMove);
-        window.removeEventListener('pointerup', onUp);
-        window.removeEventListener('pointercancel', onUp);
-      };
-
-      window.addEventListener('pointermove', onMove);
-      window.addEventListener('pointerup', onUp);
-      window.addEventListener('pointercancel', onUp);
+    // Contrôleur universel : glisser-déposer + redimensionnement souris sur les 8 bordures/coins
+    this.fwCtrl = makeFloatingWindow(el, {
+      dragHandleSelector: '.live-wb-head',
+      minWidth: 320,
+      minHeight: 190,
+      maxWidth: 1180,
+      maxHeight: 880,
+      onMinimize: val => { this.isMinimized = val; },
+      onMaximize: val => { this.isExpanded = val; }
     });
   }
 
@@ -823,10 +876,10 @@ export class GeminiLiveSession {
     this.active = false;
   }
 
-  async connect({ token = '', coursId = null, voice = 'Sulafat', langue = 'fr', pageVisible = 1, onStatus, renderMathFn, onPointPdf, onCapturePageImage }) {
+  async connect({ token = '', coursId = null, voice = 'Sulafat', langue = 'fr', pageVisible = 1, onStatus, onUnexpectedClose, renderMathFn, onPointPdf, onCapturePageImage, getActiveCourseMeta } = {}) {
     liveWhiteboard.authToken = token || localStorage.getItem('ap_token') || localStorage.getItem('wise_token') || localStorage.getItem('agent_pedagogue_token') || '';
-    liveWhiteboard.ensurePanel({ renderMathFn, onNavigatePage: onPointPdf });
-    liveWhiteboard.show('Connexion Gemini 3.8 Live (WebSocket temps réel)…');
+    liveWhiteboard.ensurePanel({ renderMathFn, onNavigatePage: onPointPdf, getActiveCourseMeta });
+    liveWhiteboard.show('Connexion Live Audio & Tableau en direct…');
 
     const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
     const q = token ? `?token=${encodeURIComponent(token)}` : '';
@@ -836,7 +889,7 @@ export class GeminiLiveSession {
       let settled = false;
       const timer = setTimeout(() => {
         if (!settled) { settled = true; this.close(); resolve(false); }
-      }, 6000);
+      }, 9000);
 
       let ws;
       try {
@@ -876,7 +929,10 @@ export class GeminiLiveSession {
             this.close();
             resolve(false);
           } else {
-            onStatus?.('idle', 'Session Live interrompue', msg.error || 'Erreur WebSocket');
+            const wasActive = this.active;
+            this.close();
+            if (wasActive && onUnexpectedClose) onUnexpectedClose(msg.error || 'Erreur WebSocket');
+            else onStatus?.('idle', 'Session Live interrompue', msg.error || 'Erreur WebSocket');
           }
           return;
         }
@@ -888,7 +944,10 @@ export class GeminiLiveSession {
             this.close();
             resolve(false);
           } else {
-            onStatus?.('idle', 'Session Live fermée', msg.reason || 'Fin de session');
+            const wasActive = this.active;
+            this.close();
+            if (wasActive && onUnexpectedClose) onUnexpectedClose(msg.reason || 'Fin de session');
+            else onStatus?.('idle', 'Session Live fermée', msg.reason || 'Fin de session');
           }
           return;
         }
@@ -966,11 +1025,18 @@ export class GeminiLiveSession {
 
   async startMicCapture() {
     if (!navigator.mediaDevices?.getUserMedia) return;
-    this.micStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    this.micStream = await navigator.mediaDevices.getUserMedia({
+      audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true }
+    });
     const Ctx = window.AudioContext || window.webkitAudioContext;
     this.audioCtx = new Ctx();
+    if (this.audioCtx.state === 'suspended') {
+      await this.audioCtx.resume().catch(() => {});
+    }
     const src = this.audioCtx.createMediaStreamSource(this.micStream);
     const proc = this.audioCtx.createScriptProcessor(4096, 1, 1);
+    const silentGain = this.audioCtx.createGain();
+    silentGain.gain.value = 0;
     const inRate = this.audioCtx.sampleRate || 48000;
 
     proc.onaudioprocess = ev => {
@@ -990,7 +1056,8 @@ export class GeminiLiveSession {
     };
 
     src.connect(proc);
-    proc.connect(this.audioCtx.destination);
+    proc.connect(silentGain);
+    silentGain.connect(this.audioCtx.destination);
     this.processor = proc;
   }
 

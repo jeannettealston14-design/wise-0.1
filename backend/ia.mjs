@@ -229,10 +229,24 @@ function getCandidateModels(preferred) {
   const rawPref = String(preferred || 'gemini-4-hydrogen').trim();
   const blocked = /^gemini-[12]\./.test(rawPref) || rawPref === 'gemini-4-argon';
   const safePref = blocked ? 'gemini-4-hydrogen' : rawPref;
-  const base = [...new Set([safePref, 'gemini-4-hydrogen', 'gemini-3.8-flash', 'gemini-3.5-flash', 'gemini-3.5-flash-lite'])];
+  const base = [...new Set([safePref, 'gemini-4-hydrogen', 'gemini-3.8-flash', 'gemini-3.5-flash', 'gemini-3-flash-preview', 'gemini-3.5-flash-lite'])];
   const now = Date.now();
   const healthy = base.filter(m => (modelCooldownUntil.get(m) || 0) <= now);
-  return healthy.length ? healthy : ['gemini-3.8-flash', 'gemini-3.5-flash', 'gemini-3.5-flash-lite'];
+  return healthy.length ? healthy : ['gemini-3-flash-preview', 'gemini-3.5-flash-lite'];
+}
+
+export function getAiModelHealthSnapshot() {
+  const now = Date.now();
+  const models = ['gemini-4-hydrogen', 'gemini-3.8-flash', 'gemini-3.5-flash', 'gemini-3-flash-preview', 'gemini-3.5-flash-lite'];
+  return models.map(model => {
+    const until = modelCooldownUntil.get(model) || 0;
+    return {
+      model,
+      healthy: until <= now,
+      cooldown_remaining_s: until > now ? Math.ceil((until - now) / 1000) : 0,
+      consecutive_503: modelConsecutive503.get(model) || 0
+    };
+  });
 }
 
 function cooldownMsForStatus(status, model = '') {
@@ -361,14 +375,16 @@ class GeminiProvider {
           };
         }
 
-        const endpoints = [
-          'https://generativelanguage.googleapis.com/v1beta/interactions',
-          'https://generativelanguage.googleapis.com/v1/interactions'
-        ];
+    const endpoints = imageBase64
+          ? ['https://generativelanguage.googleapis.com/v1beta/interactions']
+          : [
+              'https://generativelanguage.googleapis.com/v1beta/interactions',
+              'https://generativelanguage.googleapis.com/v1/interactions'
+            ];
 
         for (const url of endpoints) {
           const controller = new AbortController();
-          const timeoutMs = (imageBase64 || useWebSearch || normSchema) ? 45000 : 22000;
+          const timeoutMs = (imageBase64 || useWebSearch || normSchema) ? 45000 : 18000;
           const timeout = setTimeout(() => controller.abort(), timeoutMs);
           try {
             const res = await fetch(url, {
@@ -386,6 +402,52 @@ class GeminiProvider {
             if (!res.ok) {
               const errTxt = await res.text();
               lastErr = new Error(`HTTP ${res.status} (${model}): ${errTxt.slice(0, 220)}`);
+
+              // Bascule express vers :generateContent (v1beta) quand Interactions renvoie 503 sur un modèle élevé
+              if (res.status === 503 && !withSearch && !imageBase64 && url.includes('/v1beta/interactions')) {
+                try {
+                  const gcBody = {
+                    contents: [{ role: 'user', parts: [{ text: String(prompt || '') }] }],
+                    generationConfig: { temperature }
+                  };
+                  if (sysText) gcBody.system_instruction = { parts: [{ text: sysText }] };
+                  if (normSchema) {
+                    gcBody.generationConfig.responseMimeType = 'application/json';
+                    gcBody.generationConfig.responseSchema = normSchema;
+                  }
+                  const gcRes = await fetch(
+                    `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`,
+                    {
+                      method: 'POST',
+                      signal: AbortSignal.timeout(normSchema ? 28000 : 14000),
+                      headers: { 'Content-Type': 'application/json' },
+                      body: JSON.stringify(gcBody)
+                    }
+                  );
+                  if (gcRes.ok) {
+                    const gcData = await gcRes.json();
+                    const gcText = (gcData?.candidates?.[0]?.content?.parts || [])
+                      .map(p => p.text || '')
+                      .join('')
+                      .trim();
+                    if (gcText) {
+                      modelConsecutive503.delete(model);
+                      modelCooldownUntil.delete(model);
+                      return {
+                        text: gcText,
+                        sourcesWeb: [],
+                        tokens_entree: gcData?.usageMetadata?.promptTokenCount || Math.ceil(prompt.length / 4),
+                        tokens_sortie: gcData?.usageMetadata?.candidatesTokenCount || Math.ceil(gcText.length / 4),
+                        fournisseur: 'gemini-generateContent',
+                        modele: model
+                      };
+                    }
+                  }
+                } catch {
+                  // Continue vers le refroidissement & modèle suivant
+                }
+              }
+
               const cd = cooldownMsForStatus(res.status, model);
               if (cd > 0) modelCooldownUntil.set(model, Date.now() + cd);
               // Si 429/400 avec web search activé, on passe à l'essai sans web search sur le même modèle
@@ -448,7 +510,7 @@ class GeminiProvider {
     for (const model of models) {
       try {
         const controller = new AbortController();
-        const timeout = setTimeout(() => controller.abort(), 35000);
+        const timeout = setTimeout(() => controller.abort(), 12000);
         const res = await fetch('https://generativelanguage.googleapis.com/v1beta/interactions', {
           method: 'POST',
           headers: {

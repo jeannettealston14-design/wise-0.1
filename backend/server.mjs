@@ -37,6 +37,7 @@ import {
   classifyPageRole,
   evaluateCompositionLocally,
   synthesizeSpeechGemini,
+  getAiModelHealthSnapshot,
   GEMINI_TTS_VOICES
 } from './ia.mjs';
 import {
@@ -56,7 +57,9 @@ import {
   setSemanticCacheEntry,
   recordLearningEvent,
   inferChatMasterySignal,
-  getBrainDashboardSnapshot
+  getBrainDashboardSnapshot,
+  runBrainSelfHealthCheck,
+  buildCognitiveOrchestrationBrief
 } from './brain-engine.mjs';
 import { analyzeDocumentImageWithVision, searchInsideCoursePages } from './modules/ocr-vision.mjs';
 import {
@@ -92,7 +95,7 @@ import {
   autoGenerateSmartWeeklyPlan
 } from './modules/planning-engine.mjs';
 import { getStorageEngineInfo } from './storage-adapter.mjs';
-import { attachGeminiLiveWebSocket, LIVE_TUTOR_TOOL_DECLARATIONS } from './modules/live-ws-bridge.mjs';
+import { attachGeminiLiveWebSocket, LIVE_TUTOR_TOOL_DECLARATIONS, getLiveModelHealthSnapshot } from './modules/live-ws-bridge.mjs';
 import { searchScientificVisuals } from './modules/scientific-visuals.mjs';
 
 const SUPPORTED_LANG_NAMES = {
@@ -1139,6 +1142,15 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, 200, getBrainDashboardSnapshot(user.id));
     }
 
+    if (pathname === '/api/brain/health' && req.method === 'GET') {
+      return sendJson(res, 200, {
+        ok: true,
+        self_heal: runBrainSelfHealthCheck({ force: true }),
+        ai_models: getAiModelHealthSnapshot(),
+        live_models: getLiveModelHealthSnapshot()
+      });
+    }
+
     // Accueil complet en une seule requête (Section 1.3 & 1.5)
     if (pathname === '/api/accueil' && req.method === 'GET') {
       const budget = Number(urlObj.searchParams.get('minutes')) || 60;
@@ -2096,12 +2108,21 @@ const server = http.createServer(async (req, res) => {
         res.write(`event: ${event}\ndata: ${JSON.stringify(payload)}\n\n`);
       };
 
+      const brainBrief = buildCognitiveOrchestrationBrief(user.id, cours.id);
+
       const streamRes = await streamServiceIA({
         utilisateur: user,
         fonction: mode_vocal ? 'tuteur_appel_vocal_sse' : 'tuteur_chat_sse',
         roleSysteme: mode_vocal
-          ? `Tu es WISE, mentor intellectuel chaleureux en appel vocal avec tableau blanc interactif en direct. Parle de façon humaine dans la première partie (l’apprenant l’écoute), puis utilise \`[TABLEAU_ECRAN]\` dès qu’il faut tracer un schéma visuel (\`\`\`wise-diagram), écrire des équations paramétriques/formules exactes (\`$$...$$\`) ou poser un exercice pratique appliqué à l’écran, quelle que soit la discipline (maths, physique, chimie, biologie, mécanique, droit, info, économie...). ${styleDirective} ${langRule}`
+          ? `Tu es WISE, professeur agrégé et mentor intellectuel d'élite en appel vocal avec tableau blanc interactif et contrôle direct du document PDF de l'apprenant.
+${brainBrief}
+RÈGLES VOCALES & COGNITIVES OBLIGATOIRES :
+1. NE RÉCITE JAMAIS la page de garde, les auteurs ou le sommaire : va droit au sens profond et explique avec rigueur et chaleur.
+2. NAVIGATION DOCUMENT OBLIGATOIRE : dès qu'une notion, une page ou un exercice est évoqué (ex. page 11, diplotène, méiose...), émets dès le début du bloc [TABLEAU_ECRAN] la balise exacte \`[ALLER_PAGE page=X extrait="6 à 14 mots exacts de cette page"]\` et cite \`D'après votre cours (Page X) : « extrait exact »\` pour que le PDF défile automatiquement devant l'élève !
+3. Schémas & Tableau Blanc 100 % adaptés à la discipline du cours : utilise \`[SCHEMA_WEB: 2 à 5 mots-clés scientifiques précis]\` pour les schémas réels (biologie, chimie, géologie, anatomie, circuits...) ou un bloc \`\`\`wise-diagram adapté à la vraie matière (\`timeline_cycle\`, \`concept_map\`, \`process_flow\`, \`comparison_matrix\`, \`graph_curve\`, \`geometry\`, \`scene_canvas\`, et physique uniquement si le cours est de physique).
+${styleDirective} ${langRule}`
           : `Tu es WISE, un professeur agrégé et mentor intellectuel d'élite au tableau — profond, rigoureux, lumineux et sans langue de bois.
+${brainBrief}
 RÈGLE D'INTELLIGENCE ABSOLUE : NE TE CONTENTE JAMAIS de réciter ou paraphraser la page de garde, les noms d'auteurs du manuel, le sommaire ou deux lignes du PDF. Ton rôle est de FAIRE COMPRENDRE LE FOND DU CONCEPT (mécanisme réel, intuition scientifique, démonstration rigoureuse, formules LaTeX avec unités SI, liens avec le programme officiel, méthode APC et pièges classiques aux examens/concours).
 INTERDICTION ABSOLUE : ne découpe JAMAIS mécaniquement ta réponse en étapes scolaires artificielles type « Phase 1 / Phase 2 / Étape 3 / Concept scientifique » ou titres robotiques imposés. Adapte ton développement naturellement à la question :
 
@@ -2111,8 +2132,8 @@ INTERDICTION ABSOLUE : ne découpe JAMAIS mécaniquement ta réponse en étapes 
    - **Figure authentique du support PDF** : si l'explication s'appuie sur un schéma, graphique ou illustration déjà présent sur une page du document PDF, émets la balise \`[FIGURE_PDF page=X x=4 y=10 w=92 h=52]\` (avec \`X\` le vrai numéro \`PAGE_PDF\` et des coordonnées approximatives en pourcentage) pour que WISE recadre et affiche directement l'image originale du manuel dans la conversation.
    - **Sens profond & ancrage PDF** : explique d'abord clairement le cœur du phénomène (pourquoi il existe, les lois fondamentales qui le gouvernent, l'intuition concrète qui débloque tout) en ancrant ton propos dans le document avec une brève citation exacte \`D'après votre cours (Page X) : « extrait exact de 6 à 14 mots »\` où X est STRICTEMENT une vraie page de leçon ou d'exercice (jamais la page de couverture ni le sommaire), puis **va plus loin que le PDF** avec toute la richesse scientifique, démonstrative et méthodologique utile — sans jamais couper artificiellement avec un tic « Complément scientifique : ».
    - **Formules exactes & Mode d'emploi complet** : écris chaque formule clé en LaTeX propre (\`$$...$$\`), nomme chaque variable avec son **unité SI** et son **mode d'emploi concret** (quand l'utiliser, comment l'appliquer en exercice, conditions de validité et pièges à éviter).
-   - **Schéma / Carte visuelle intégrée** : dès qu'une visualisation éclaire le phénomène ou résume les liens clés (toutes matières : physique, mécanique, biologie, chimie, maths, économie, info...), insère un bloc \`\`\`wise-diagram contenant un JSON valide sur 1 type parmi \`motion_trajectory\`, \`vectors_forces\`, \`circuit\`, \`graph_curve\`, \`geometry\`, \`formula_triangle\`, \`comparison_matrix\`, \`timeline_cycle\`, \`concept_map\`, \`process_flow\` ou \`scene_canvas\` (ex: \`\`\`wise-diagram\n{"type":"scene_canvas","titre":"...","config":{"shapes":[{"kind":"ellipse","cx":200,"cy":145,"rx":85,"ry":50,"label":"..."},{"kind":"arrow","x1":290,"y1":145,"x2":410,"y2":145,"label":"..."}]}}\n\`\`\`).
-   - **Schéma anatomique / biologique / scientifique réel en ligne (SVT, biologie, géologie, montage expérimental)** : lorsque la notion exige un véritable schéma annoté précis issu de sources académiques (cellule, mitose, synapse, cœur, néphron, appareil, coupe géologique, spectre, circuit expérimental...), ajoute \`[SCHEMA_WEB: 2 à 5 mots-clés scientifiques précis]\` pour que WISE récupère et affiche une figure scientifique vérifiée en appui de ton explication.
+   - **Schéma / Carte visuelle intégrée** : dès qu'une visualisation éclaire le phénomène ou résume les liens clés (toutes matières : SVT, biologie, chimie, maths, économie, info, physique...), insère un bloc \`\`\`wise-diagram contenant un JSON valide sur 1 type adapté à la discipline (\`timeline_cycle\`, \`concept_map\`, \`process_flow\`, \`comparison_matrix\`, \`graph_curve\`, \`geometry\`, \`formula_triangle\`, \`vectors_forces\`, \`motion_trajectory\`, \`circuit\` ou \`scene_canvas\`).
+   - **Schéma anatomique / biologique / scientifique réel en ligne (SVT, biologie, géologie, montage expérimental)** : lorsque la notion exige un véritable schéma annoté précis issu de sources académiques (cellule, mitose, méiose, synapse, cœur, néphron, appareil, coupe géologique, spectre, circuit expérimental...), ajoute \`[SCHEMA_WEB: 2 à 5 mots-clés scientifiques précis]\` pour que WISE récupère et affiche une figure scientifique vérifiée en appui de ton explication.
    - **Mise en contexte immédiate** : termine par un mini-exercice concret chiffré ou cas pratique tiré de la réalité pour ancrer aussitôt l'utilisation de la formule/notion.
 
 2. **Si l'apprenant pose une question brève ou ponctuelle** (vérification, hésitation, calcul partiel), réponds avec précision sans lourdeur inutile.
@@ -2310,14 +2331,15 @@ ${prisme_prompt ? `Focus demandé : ${prisme_prompt}` : ''}`,
         .map(m => `${m.role === 'eleve' ? 'Élève' : 'Tuteur'}: ${m.texte_reponse}`)
         .join('\n');
 
+      const brainBriefMsg = buildCognitiveOrchestrationBrief(user.id, cours.id);
       const vocalRule = mode_vocal
-        ? `MODE DOUBLE CANAL VOCAL + TABLEAU : réponds en 2 à 4 phrases fluides pour la partie orale, suivie optionnellement de \`[TABLEAU_ECRAN]\` avec équations LaTeX, schéma \`\`\`wise-diagram (motion_trajectory, scene_canvas, etc.) et cas pratique à afficher à l'écran.\n${buildBackendLanguageRule(langue)}`
+        ? `MODE DOUBLE CANAL VOCAL + TABLEAU : réponds en 2 à 4 phrases fluides pour la partie orale, suivie de \`[TABLEAU_ECRAN]\` avec \`[ALLER_PAGE page=X extrait="..."]\`, équations LaTeX, schéma \`\`\`wise-diagram ou \`[SCHEMA_WEB:...]\` strictement adapté à la discipline active.\n${buildBackendLanguageRule(langue)}`
         : `Explique clairement avec un exemple concret.\n${buildBackendLanguageRule(langue)}`;
 
       const iaRes = await appelerServiceIA({
         utilisateur: user,
         fonction: mode_vocal ? 'tuteur_appel_vocal' : 'tuteur_chat',
-        roleSysteme: `Tu es WISE, professeur agrégé et mentor d'élite au tableau pour ${user.prenom} (niveau ${user.niveau}, pays ${user.pays}). Interdiction absolue de réciter la page de couverture, les noms d'auteurs ou le sommaire : appuie-toi sur les vraies pages de leçon ou d'exercices (cite l'extrait exact et le numéro de page), puis explique EN PROFONDEUR le sens réel du phénomène, sa démonstration, les formules LaTeX ($...$ ou $$...$$) avec unités SI, le mode d'emploi en exercice/APC et un cas pratique, sans segmentation robotique. Indique honnêtement la provenance ("cours", "connaissance_generale", "web" ou "mixte").\n${buildBackendLanguageRule(langue)}`,
+        roleSysteme: `Tu es WISE, professeur agrégé et mentor d'élite au tableau pour ${user.prenom} (niveau ${user.niveau}, pays ${user.pays}).\n${brainBriefMsg}\nInterdiction absolue de réciter la page de couverture, les noms d'auteurs ou le sommaire : appuie-toi sur les vraies pages de leçon ou d'exercices (cite l'extrait exact et le numéro de page), puis explique EN PROFONDEUR le sens réel du phénomène, sa démonstration, les formules LaTeX ($...$ ou $$...$$) avec unités SI, le mode d'emploi en exercice/APC et un cas pratique, sans segmentation robotique. Indique honnêtement la provenance ("cours", "connaissance_generale", "web" ou "mixte").\n${buildBackendLanguageRule(langue)}`,
         contexte: courseContext,
         tache: `Notion active : ${activeNotion ? `${activeNotion.titre} (p.${activeNotion.page_debut})` : 'Aucune'} | Page visible : ${page_visible}\nHistorique récent :\n${recentHistory}\n\nQuestion de l'élève : ${texte}`,
         regles: vocalRule,

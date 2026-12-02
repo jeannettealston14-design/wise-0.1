@@ -647,7 +647,7 @@ test('Phase 8.10 — Portails multi-pays (cours/concours/APC), outils Live Web, 
     'live-wb-expand-btn',
     'live-wb-zoom-in',
     'live-wb-zoom-out',
-    'live-wb-resize-handle',
+    'makeFloatingWindow',
     'live-wb-visual-search-form',
     'showWebVisuals',
     'showWebResources'
@@ -853,6 +853,86 @@ test('Phase 8.12 — Mode Concours (+1/-0.25/0 + chrono bloquant), Multi-photos 
   assert.ok(exoJs.includes('qz-concours-chk') && exoJs.includes('data-qid-clear'));
   assert.ok(css.includes('.study-mobile-tabs') && css.includes('.week-mobile-agenda'));
   assert.ok(appJs.split(/\r?\n/).length < 2000, 'app.js doit rester < 2000 lignes');
+  assert.ok((css.match(/(?<![-])backdrop-filter:\s*blur\(/g) || []).length <= 10);
+  assert.equal((css.match(/#(6366f1|8b5cf6|7c3aed|a855f7|9333ea)/gi) || []).length, 0);
+});
+
+test('Phase 8.13 — Cerveau auto-réparateur (/api/brain/health), Live Voice Failover + Scroll Vocal, Tableau Multi-Matières & 8 Bordures', async () => {
+  const { runBrainSelfHealthCheck, buildCognitiveOrchestrationBrief } = await import('../backend/brain-engine.mjs');
+  const { store } = await import('../backend/db.mjs');
+
+  // 1. Cerveau Central : auto-réparation + brief disciplinaire strict
+  const heal = runBrainSelfHealthCheck({ force: true });
+  assert.equal(heal.ok, true);
+  assert.ok(typeof heal.repaired_count === 'number');
+
+  const bioCourse = store.data.cours.find(c => c.utilisateur_id === 1 && c.statut === 'pret');
+  const brief = buildCognitiveOrchestrationBrief(1, bioCourse?.id || null);
+  assert.ok(brief.includes('CERVEAU CENTRAL WISE') && brief.includes('RÈGLE DISCIPLINAIRE'), 'Le brief cognitif doit cadrer la vraie matière active');
+
+  // 2. Endpoint /api/brain/health en direct
+  const healthRes = await fetch(`${BASE_URL}/api/brain/health`);
+  assert.equal(healthRes.status, 200);
+  const healthJson = await healthRes.json();
+  assert.equal(healthJson.ok, true);
+  assert.ok(Array.isArray(healthJson.ai_models) && healthJson.ai_models.length >= 4);
+  assert.ok(Array.isArray(healthJson.live_models) && healthJson.live_models.some(m => m.model === 'gemini-2.5-flash-native-audio-latest'));
+
+  // 3. Handshake WebSocket Live Réel avec failover automatique (gemini-3.8-live -> gemini-2.5-flash-native-audio-latest)
+  const wsResult = await new Promise(resolve => {
+    const ws = new WebSocket('ws://localhost:3000/ws/live-tutor');
+    const timer = setTimeout(() => { try { ws.close(); } catch {} resolve({ timeout: true }); }, 10000);
+    ws.onopen = () => ws.send(JSON.stringify({ type: 'init', cours_id: bioCourse?.id || null, langue: 'fr', page_visible: 1 }));
+    ws.onmessage = ev => {
+      const msg = JSON.parse(String(ev.data || '{}'));
+      if (msg.type === 'setup_complete' || msg.type === 'error') {
+        clearTimeout(timer);
+        try { ws.close(); } catch {}
+        resolve(msg);
+      }
+    };
+    ws.onerror = () => { clearTimeout(timer); resolve({ error: 'WS_ERR' }); };
+  });
+  assert.equal(wsResult.type, 'setup_complete', `Le pont Live Audio doit basculer proprement jusqu'au setup_complete (reçu: ${JSON.stringify(wsResult)})`);
+
+  // 4. Flux Tuteur Vocal SSE (mode_vocal=true) : vraie réponse Gemini + citation vérifiée pour auto-scroll PDF
+  if (bioCourse?.id) {
+    const cRes = await fetch(`${BASE_URL}/api/cours/${bioCourse.id}`);
+    const cData = await cRes.json();
+    const convId = cData?.conversation?.id;
+    assert.ok(convId, 'Conversation active présente pour le cours');
+    const sseRes = await fetch(`${BASE_URL}/api/conversations/${convId}/stream`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        texte: 'Page 11 : explique clairement le stade diplotène et ce qui se passe au niveau du chiasma.',
+        page_visible: 1,
+        mode_vocal: true
+      })
+    });
+    assert.equal(sseRes.status, 200);
+    const rawSse = await sseRes.text();
+    const doneChunk = rawSse.split(/\r?\n\r?\n/).reverse().find(c => c.includes('event: done'));
+    assert.ok(doneChunk, 'Événement done SSE reçu en mode vocal');
+    const dataLine = doneChunk.split(/\r?\n/).find(l => l.startsWith('data:'));
+    const donePayload = JSON.parse(dataLine.slice(5).trim());
+    assert.equal(donePayload.mode_ia, 'gemini', 'Ne doit pas tomber sur hors_ligne_local en mode vocal');
+    assert.ok((donePayload.message_tuteur?.citations || []).length >= 1, 'Citations vérifiées présentes pour scroller le PDF en mode vocal');
+  }
+
+  // 5. Contrôles fenêtres universels (8 bordures + croix rouge + démo multi-matières + SpeechRec recovery)
+  const fwJs = fs.readFileSync(path.resolve('frontend/floating-window.js'), 'utf8');
+  const wbJs = fs.readFileSync(path.resolve('frontend/live-whiteboard.js'), 'utf8');
+  const voiceJs = fs.readFileSync(path.resolve('frontend/voice-engine.js'), 'utf8');
+  const appJs = fs.readFileSync(path.resolve('frontend/app.js'), 'utf8');
+  const css = fs.readFileSync(path.resolve('frontend/styles.css'), 'utf8');
+
+  assert.ok(fwJs.includes("'ne', 'nw', 'se', 'sw'") && fwJs.includes('fw-close') && fwJs.includes('attachGlobalFloatingWindows'));
+  assert.ok(wbJs.includes('triggerSubjectAwareDemo') && wbJs.includes('is-click-zoomed') && wbJs.includes('fw-win-controls'));
+  assert.ok(voiceJs.includes('recognitionRetries') && voiceJs.includes('audio-capture'));
+  assert.ok(appJs.includes('modeVocal || explicitNavIntent') && appJs.includes('attachGlobalFloatingWindows'));
+  assert.ok(css.includes('.fw-r-nw') && css.includes('.fw-btn.fw-close') && css.includes('#EF4444'));
+  assert.ok(appJs.split(/\r?\n/).length < 2000);
   assert.ok((css.match(/(?<![-])backdrop-filter:\s*blur\(/g) || []).length <= 10);
   assert.equal((css.match(/#(6366f1|8b5cf6|7c3aed|a855f7|9333ea)/gi) || []).length, 0);
 });

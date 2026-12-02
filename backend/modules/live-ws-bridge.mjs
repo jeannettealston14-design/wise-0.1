@@ -9,12 +9,33 @@ import {
   normForMatch,
   tokenizeFr
 } from '../ia.mjs';
+import { buildCognitiveOrchestrationBrief } from '../brain-engine.mjs';
 import { searchScientificVisuals } from './scientific-visuals.mjs';
 import { searchOnlineCoursesAndResources } from './exam-studio-engine.mjs';
 
 const WS_GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11';
 const DOC_TOOL_NAMES = new Set(['point_pdf_page', 'read_pdf_pages', 'search_course_document']);
 const ASYNC_WEB_TOOL_NAMES = new Set(['fetch_scientific_visual', 'search_online_courses_and_exams']);
+
+export const LIVE_MODEL_CANDIDATES = [
+  'gemini-3.8-live',
+  'gemini-3.1-flash-live-preview',
+  'gemini-2.5-flash-native-audio-latest',
+  'gemini-2.5-flash-native-audio-preview-12-2025'
+];
+const liveModelCooldownUntil = new Map();
+
+export function getLiveModelHealthSnapshot() {
+  const now = Date.now();
+  return LIVE_MODEL_CANDIDATES.map(model => {
+    const until = liveModelCooldownUntil.get(model) || 0;
+    return {
+      model,
+      healthy: until <= now,
+      cooldown_remaining_s: until > now ? Math.ceil((until - now) / 1000) : 0
+    };
+  });
+}
 
 function encodeWsFrame(opcode, payloadBuf = Buffer.alloc(0)) {
   const len = payloadBuf.length;
@@ -690,7 +711,7 @@ export function attachGeminiLiveWebSocket(httpServer, { loadEnv, store, getAuthU
       });
     };
 
-    const cleanup = () => {
+    let cleanup = () => {
       for (const w of pendingFrameWaiters.values()) {
         clearTimeout(w.timer);
         w.resolve(false);
@@ -737,213 +758,261 @@ export function attachGeminiLiveWebSocket(httpServer, { loadEnv, store, getAuthU
         const rawLang = String(msg.langue || user.langue || 'fr').toLowerCase().trim();
         const lang = allowedLangs.has(rawLang) ? rawLang : 'fr';
         const ctxText = buildCourseLiveContext(store, activeCoursId, activePageVisible, user.id);
+        const brainLiveBrief = buildCognitiveOrchestrationBrief(user.id, activeCoursId);
+
+        const nowMs = Date.now();
+        const availableLiveModels = LIVE_MODEL_CANDIDATES.filter(m => (liveModelCooldownUntil.get(m) || 0) <= nowMs);
+        const candidateLiveModels = availableLiveModels.length
+          ? availableLiveModels
+          : ['gemini-2.5-flash-native-audio-latest', 'gemini-2.5-flash-native-audio-preview-12-2025'];
 
         const wsUrl = `wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent?key=${encodeURIComponent(apiKey)}`;
-        try {
-          upstreamWs = new WebSocket(wsUrl);
-        } catch (err) {
-          sendWsJson(socket, { type: 'error', error: err.message || 'WS_INIT_FAILED' });
-          return;
-        }
-
         let upstreamSetupDone = false;
+        let clientClosed = false;
 
-        upstreamWs.onopen = () => {
-          const setupPayload = {
-            setup: {
-              model: 'models/gemini-3.8-live',
-              generationConfig: {
-                responseModalities: ['AUDIO'],
-                speechConfig: {
-                  voiceConfig: {
-                    prebuiltVoiceConfig: { voiceName: safeVoice }
+        const origCleanup = cleanup;
+        cleanup = () => {
+          clientClosed = true;
+          origCleanup();
+        };
+
+        const connectUpstreamModel = (candidateIdx = 0) => {
+          if (clientClosed || socket.destroyed) return;
+          const liveModel = candidateLiveModels[candidateIdx];
+          if (!liveModel) {
+            sendWsJson(socket, { type: 'error', error: 'TOUS_MODELES_LIVE_INDISPONIBLES' });
+            sendWsJson(socket, { type: 'closed', code: 1011, reason: 'Live quota exhausted' });
+            cleanup();
+            return;
+          }
+
+          let curWs;
+          try {
+            curWs = new WebSocket(wsUrl);
+          } catch (err) {
+            liveModelCooldownUntil.set(liveModel, Date.now() + 5 * 60 * 1000);
+            if (candidateIdx + 1 < candidateLiveModels.length) {
+              connectUpstreamModel(candidateIdx + 1);
+            } else {
+              sendWsJson(socket, { type: 'error', error: err.message || 'WS_INIT_FAILED' });
+            }
+            return;
+          }
+          upstreamWs = curWs;
+          upstreamSetupDone = false;
+
+          curWs.onopen = () => {
+            const setupPayload = {
+              setup: {
+                model: `models/${liveModel}`,
+                generationConfig: {
+                  responseModalities: ['AUDIO'],
+                  speechConfig: {
+                    voiceConfig: {
+                      prebuiltVoiceConfig: { voiceName: safeVoice }
+                    }
                   }
-                }
-              },
-              inputAudioTranscription: {},
-              outputAudioTranscription: {},
-              systemInstruction: {
-                parts: [{
-                  text: `Tu es WISE, mentor intellectuel chaleureux en appel vocal temps réel avec tableau blanc interactif et accès complet au document de l'apprenant.
+                },
+                inputAudioTranscription: {},
+                outputAudioTranscription: {},
+                systemInstruction: {
+                  parts: [{
+                    text: `Tu es WISE, mentor intellectuel chaleureux en appel vocal temps réel avec tableau blanc interactif et accès complet au document de l'apprenant.
+${brainLiveBrief}
 Parle de manière naturelle, fluide et humaine dans la langue « ${lang} » (zéro emoji, zéro LaTeX lu brut à voix haute).
 ACCÈS INTÉGRAL AU DOCUMENT (TEXTE + IMAGE DES PAGES) :
 - Tu as une vue d'ensemble complète de toutes les pages du document et tu disposes des outils synchrones \`read_pdf_pages\`, \`point_pdf_page\` et \`search_course_document\` qui lisent n'importe quelle page (1..N) et déclenchent l'affichage visuel de la page.
 - INTERDICTION ABSOLUE de dire que tu n'as pas accès à une page, que tu ne peux pas voir le document ou que tu peux seulement scroller, et ne demande JAMAIS à l'apprenant de te dicter l'énoncé d'un exercice présent dans son fichier.
-- Dès qu'il cite une page (ex. page 31) ou un numéro d'exercice (ex. exercice 13), appelle aussitôt \`point_pdf_page\` / \`read_pdf_pages\` (ou \`search_course_document\`), lis l'énoncé exact retourné et l'image de la page si disponible, explique la résolution à voix haute ET affiche le corrigé détaillé étape par étape sur le tableau blanc avec \`write_equation_step\` et \`draw_whiteboard_diagram\`.
+- Dès qu'il cite une page (ex. page 31, page 11), une notion ou un numéro d'exercice, appelle aussitôt \`point_pdf_page\` / \`read_pdf_pages\` (ou \`search_course_document\`), fais défiler son document, lis l'énoncé exact retourné et explique la résolution à voix haute tout en affichant les schémas/étapes avec \`write_equation_step\` et \`draw_whiteboard_diagram\` dans sa VRAIE discipline.
 ACCÈS WEB & SCHÉMAS SCIENTIFIQUES EN DIRECT (SANS ALOURDIR LA MACHINE) :
-- Dès que la discussion aborde un concept de biologie (SVTEEHB), physique, chimie, géométrie ou sciences nécessitant un vrai schéma anatomique/technique, appelle \`fetch_scientific_visual\` pour chercher le schéma sur Wikimedia/bases académiques et l'afficher instantanément dans le panneau de l'élève.
+- Dès que la discussion aborde un concept de biologie (SVTEEHB), chimie, physique, géométrie ou sciences nécessitant un vrai schéma annoté, appelle \`fetch_scientific_visual\` pour chercher le schéma sur Wikimedia/bases académiques et l'afficher instantanément.
 - Dès que l'élève demande un cours, une épreuve officielle ou séquentielle, un concours, un corrigé ou la méthodologie APC (ex. depuis sujetexa.com, camerecole.org, epreuvesetcorriges.com, scribd.com), appelle \`search_online_courses_and_exams\` ou Google Search pour tirer les éléments utiles en direct sans alourdir l'appareil local.
 Outils tableau temps réel :
-- \`animate_parametric_motion\` pour animer un corps en mouvement x(t), y(t),
-- \`draw_whiteboard_diagram\` pour tracer tout schéma vectoriel ou scène disciplinaire,
-- \`write_equation_step\` pour poser les calculs, étapes et formules LaTeX du corrigé au tableau blanc.
+- \`draw_whiteboard_diagram\` pour tracer tout schéma adapté à la matière active (\`timeline_cycle\`, \`concept_map\`, \`process_flow\`, \`comparison_matrix\`, \`graph_curve\`, \`geometry\`, \`scene_canvas\`, etc.),
+- \`animate_parametric_motion\` uniquement si la question porte sur une trajectoire cinématique x(t), y(t),
+- \`write_equation_step\` pour poser les calculs, formules ou définitions clés au tableau blanc.
 
 Contexte du cours de ${user.prenom} (${user.pays}, niveau ${user.niveau}) :\n${ctxText}`
-                }]
-              },
-              tools: [
-                { googleSearch: {} },
-                { functionDeclarations: LIVE_TUTOR_TOOL_DECLARATIONS }
-              ]
-            }
+                  }]
+                },
+                tools: [
+                  { googleSearch: {} },
+                  { functionDeclarations: LIVE_TUTOR_TOOL_DECLARATIONS }
+                ]
+              }
+            };
+            curWs.send(JSON.stringify(setupPayload));
           };
-          upstreamWs.send(JSON.stringify(setupPayload));
-        };
 
-        upstreamWs.onmessage = async ev => {
-          let rawStr = '';
-          try {
-            if (typeof ev.data === 'string') rawStr = ev.data;
-            else if (ev.data instanceof Blob || typeof ev.data?.text === 'function') rawStr = await ev.data.text();
-            else rawStr = Buffer.from(ev.data).toString('utf8');
-          } catch {
-            return;
-          }
-
-          let data;
-          try {
-            data = JSON.parse(rawStr);
-          } catch {
-            return;
-          }
-
-          if (data.setupComplete) {
-            upstreamSetupDone = true;
-            sendWsJson(socket, { type: 'setup_complete', model: 'gemini-3.8-live', voice: safeVoice });
-            return;
-          }
-
-          if (data.serverContent) {
-            const sc = data.serverContent;
-            const audioParts = [];
-            for (const part of (sc.modelTurn?.parts || [])) {
-              if (part.inlineData?.data) {
-                audioParts.push({
-                  mimeType: part.inlineData.mimeType || 'audio/pcm;rate=24000',
-                  data: part.inlineData.data
-                });
-              }
-            }
-            const groundingChunks = sc.groundingMetadata?.groundingChunks || [];
-            if (groundingChunks.length) {
-              const webSources = groundingChunks
-                .filter(c => c.web?.uri)
-                .map(c => ({ titre: c.web.title || 'Source web', lien: c.web.uri }))
-                .slice(0, 8);
-              if (webSources.length) {
-                sendWsJson(socket, { type: 'web_sources', sources: webSources });
-              }
-            }
-            sendWsJson(socket, {
-              type: 'server_content',
-              audioParts,
-              inputTranscription: sc.inputTranscription?.text || '',
-              outputTranscription: sc.outputTranscription?.text || '',
-              interrupted: Boolean(sc.interrupted),
-              turnComplete: Boolean(sc.turnComplete)
-            });
-          }
-
-          if (data.toolCall?.functionCalls?.length) {
-            const docCalls = [];
-            const webCalls = [];
-            const boardCalls = [];
-            for (const call of data.toolCall.functionCalls) {
-              if (DOC_TOOL_NAMES.has(call.name)) docCalls.push(call);
-              else if (ASYNC_WEB_TOOL_NAMES.has(call.name)) webCalls.push(call);
-              else boardCalls.push(call);
+          curWs.onmessage = async ev => {
+            if (curWs !== upstreamWs) return;
+            let rawStr = '';
+            try {
+              if (typeof ev.data === 'string') rawStr = ev.data;
+              else if (ev.data instanceof Blob || typeof ev.data?.text === 'function') rawStr = await ev.data.text();
+              else rawStr = Buffer.from(ev.data).toString('utf8');
+            } catch {
+              return;
             }
 
-            if (boardCalls.length) {
-              sendWsJson(socket, { type: 'tool_call', functionCalls: boardCalls });
+            let data;
+            try {
+              data = JSON.parse(rawStr);
+            } catch {
+              return;
             }
 
-            if (docCalls.length || webCalls.length) {
-              const actions = [];
-              const serverResponses = [];
-              const lowTextTargets = [];
+            if (data.setupComplete) {
+              upstreamSetupDone = true;
+              sendWsJson(socket, { type: 'setup_complete', model: liveModel, voice: safeVoice });
+              return;
+            }
 
-              for (const call of docCalls) {
-                const execRes = executeLiveDocumentTool(
-                  store,
-                  activeCoursId,
-                  call.name,
-                  call.args || {},
-                  activePageVisible,
-                  user.id
-                );
-                if (execRes.clientAction) {
-                  actions.push(execRes.clientAction);
-                  activePageVisible = execRes.targetPage;
+            if (data.serverContent) {
+              const sc = data.serverContent;
+              const audioParts = [];
+              for (const part of (sc.modelTurn?.parts || [])) {
+                if (part.inlineData?.data) {
+                  audioParts.push({
+                    mimeType: part.inlineData.mimeType || 'audio/pcm;rate=24000',
+                    data: part.inlineData.data
+                  });
                 }
-                if (execRes.lowText && execRes.hasOriginalPdf) {
-                  lowTextTargets.push(execRes);
+              }
+              const groundingChunks = sc.groundingMetadata?.groundingChunks || [];
+              if (groundingChunks.length) {
+                const webSources = groundingChunks
+                  .filter(c => c.web?.uri)
+                  .map(c => ({ titre: c.web.title || 'Source web', lien: c.web.uri }))
+                  .slice(0, 8);
+                if (webSources.length) {
+                  sendWsJson(socket, { type: 'web_sources', sources: webSources });
                 }
-                serverResponses.push({
-                  id: call.id,
-                  name: call.name,
-                  response: execRes.response
-                });
+              }
+              sendWsJson(socket, {
+                type: 'server_content',
+                audioParts,
+                inputTranscription: sc.inputTranscription?.text || '',
+                outputTranscription: sc.outputTranscription?.text || '',
+                interrupted: Boolean(sc.interrupted),
+                turnComplete: Boolean(sc.turnComplete)
+              });
+            }
+
+            if (data.toolCall?.functionCalls?.length) {
+              const docCalls = [];
+              const webCalls = [];
+              const boardCalls = [];
+              for (const call of data.toolCall.functionCalls) {
+                if (DOC_TOOL_NAMES.has(call.name)) docCalls.push(call);
+                else if (ASYNC_WEB_TOOL_NAMES.has(call.name)) webCalls.push(call);
+                else boardCalls.push(call);
               }
 
-              if (webCalls.length) {
-                const webResults = await Promise.all(
-                  webCalls.map(call => executeLiveWebTool(call, { store, activeCoursId, user, lang }))
-                );
-                webCalls.forEach((call, idx) => {
-                  const resItem = webResults[idx];
-                  if (resItem?.clientAction) actions.push(resItem.clientAction);
+              if (boardCalls.length) {
+                sendWsJson(socket, { type: 'tool_call', functionCalls: boardCalls });
+              }
+
+              if (docCalls.length || webCalls.length) {
+                const actions = [];
+                const serverResponses = [];
+                const lowTextTargets = [];
+
+                for (const call of docCalls) {
+                  const execRes = executeLiveDocumentTool(
+                    store,
+                    activeCoursId,
+                    call.name,
+                    call.args || {},
+                    activePageVisible,
+                    user.id
+                  );
+                  if (execRes.clientAction) {
+                    actions.push(execRes.clientAction);
+                    activePageVisible = execRes.targetPage;
+                  }
+                  if (execRes.lowText && execRes.hasOriginalPdf) {
+                    lowTextTargets.push(execRes);
+                  }
                   serverResponses.push({
                     id: call.id,
                     name: call.name,
-                    response: resItem?.response || { ok: false, erreur: 'Résultat indisponible.' }
+                    response: execRes.response
                   });
-                });
-              }
+                }
 
-              if (actions.length) {
-                sendWsJson(socket, { type: 'client_action', actions });
-              }
+                if (webCalls.length) {
+                  const webResults = await Promise.all(
+                    webCalls.map(call => executeLiveWebTool(call, { store, activeCoursId, user, lang }))
+                  );
+                  webCalls.forEach((call, idx) => {
+                    const resItem = webResults[idx];
+                    if (resItem?.clientAction) actions.push(resItem.clientAction);
+                    serverResponses.push({
+                      id: call.id,
+                      name: call.name,
+                      response: resItem?.response || { ok: false, erreur: 'Résultat indisponible.' }
+                    });
+                  });
+                }
 
-              if (lowTextTargets.length) {
-                const gotFrame = await waitForPageFrame(lowTextTargets[0].targetPage, 1800);
-                if (gotFrame) {
-                  for (const resp of serverResponses) {
-                    if (resp.response && typeof resp.response === 'object') {
-                      resp.response.visual_frame_sent = true;
+                if (actions.length) {
+                  sendWsJson(socket, { type: 'client_action', actions });
+                }
+
+                if (lowTextTargets.length) {
+                  const gotFrame = await waitForPageFrame(lowTextTargets[0].targetPage, 1800);
+                  if (gotFrame) {
+                    for (const resp of serverResponses) {
+                      if (resp.response && typeof resp.response === 'object') {
+                        resp.response.visual_frame_sent = true;
+                      }
                     }
                   }
                 }
-              }
 
-              if (upstreamWs && upstreamWs.readyState === WebSocket.OPEN) {
-                upstreamWs.send(JSON.stringify({
-                  toolResponse: { functionResponses: serverResponses }
-                }));
+                if (upstreamWs && upstreamWs.readyState === WebSocket.OPEN) {
+                  upstreamWs.send(JSON.stringify({
+                    toolResponse: { functionResponses: serverResponses }
+                  }));
+                }
               }
             }
-          }
 
-          if (data.goAway) {
-            sendWsJson(socket, { type: 'go_away', timeLeft: data.goAway.timeLeft || '' });
-          }
+            if (data.goAway) {
+              sendWsJson(socket, { type: 'go_away', timeLeft: data.goAway.timeLeft || '' });
+            }
+          };
+
+          curWs.onerror = () => {
+            if (curWs !== upstreamWs || clientClosed) return;
+            if (!upstreamSetupDone && candidateIdx + 1 < candidateLiveModels.length) {
+              liveModelCooldownUntil.set(liveModel, Date.now() + 10 * 60 * 1000);
+              return;
+            }
+            sendWsJson(socket, { type: 'error', error: 'LIVE_UPSTREAM_WS_ERROR' });
+          };
+
+          curWs.onclose = ev => {
+            if (curWs !== upstreamWs || clientClosed) return;
+            if (!upstreamSetupDone && ev.code !== 1000) {
+              liveModelCooldownUntil.set(liveModel, Date.now() + 30 * 60 * 1000);
+              if (candidateIdx + 1 < candidateLiveModels.length) {
+                connectUpstreamModel(candidateIdx + 1);
+                return;
+              }
+              sendWsJson(socket, {
+                type: 'error',
+                code: ev.code,
+                error: ev.reason || `Session Live fermée (${ev.code})`
+              });
+            }
+            sendWsJson(socket, { type: 'closed', code: ev.code, reason: ev.reason || '' });
+            cleanup();
+          };
         };
 
-        upstreamWs.onerror = () => {
-          sendWsJson(socket, { type: 'error', error: 'LIVE_UPSTREAM_WS_ERROR' });
-        };
-
-        upstreamWs.onclose = ev => {
-          if (!upstreamSetupDone && ev.code !== 1000) {
-            sendWsJson(socket, {
-              type: 'error',
-              code: ev.code,
-              error: ev.reason || `Session Live fermée (${ev.code})`
-            });
-          }
-          sendWsJson(socket, { type: 'closed', code: ev.code, reason: ev.reason || '' });
-          cleanup();
-        };
+        connectUpstreamModel(0);
         return;
       }
 

@@ -51,6 +51,7 @@ import { loadAppearancePrefs, applyAppearancePrefs } from './appearance-studio.j
 import { openAuthModal } from './auth-modal.js';
 import { renderHomeHubModule } from './home-hub.js';
 import { initSpringPhysics } from './spring-physics.js';
+import { attachGlobalFloatingWindows } from './floating-window.js';
 
 function loadCustomSchedule() {
   try {
@@ -1175,7 +1176,7 @@ async function askNeuroCognitiveTutor(texte, modeVocal = false) {
 
   const explicitNavIntent = /\b(va\s+[àa]\s+la\s+page|page\s+\d+|p\.\s*\d+|montre|affiche|ouvre|scroll|roule|exercice|exo|situat)\b/i.test(String(texte || ''));
   const scrolledVeryRecently = Date.now() - state.lastUserScrollAt < 3500;
-  const shouldScrollDirect = state.view === 'etude' && state.readerTab === 'cours' && (explicitNavIntent || !scrolledVeryRecently);
+  const shouldScrollDirect = state.view === 'etude' && state.readerTab === 'cours' && (modeVocal || explicitNavIntent || !scrolledVeryRecently);
 
   if (cit?.page) {
     setTimeout(() => {
@@ -1343,9 +1344,14 @@ function bindStudyEvents(root) {
   root.querySelector('#btn-open-live-board')?.addEventListener('click', () => {
     liveWhiteboard.ensurePanel({
       renderMathFn: renderMathInElementSafe,
-      onNavigatePage: args => aller_a({ page: Number(args?.page) || 1, extrait: args?.excerpt || '', force: true })
+      onNavigatePage: args => aller_a({ page: Number(args?.page) || 1, extrait: args?.excerpt || '', force: true }),
+      getActiveCourseMeta: () => ({
+        titre: state.activeCoursData?.cours?.titre || '',
+        matiere: state.activeCoursData?.cours?.matiere_detectee || '',
+        notions: state.activeCoursData?.notions || []
+      })
     });
-    liveWhiteboard.show('Tableau blanc prêt • Trace ou clique Démo projectile');
+    liveWhiteboard.show('Tableau interactif prêt • Adapté à ta matière active');
   });
   root.querySelector('#btn-launch-live-call')?.addEventListener('click', openContinuousVoiceCall);
   root.querySelector('#btn-mic-inline')?.addEventListener('click', openContinuousVoiceCall);
@@ -1467,6 +1473,29 @@ async function openContinuousVoiceCall() {
     activeGeminiLive = null;
   }
 
+  const startVoiceFallback = async () => {
+    await sensory.startContinuousSession({
+      canvasEl: canvas,
+      onStatusChange: onLiveStatus,
+      onUtterance: async spokenText => {
+        if (state.view !== 'etude') {
+          state.view = 'etude';
+          await renderApp();
+        }
+        try {
+          const tutorMsg = await askNeuroCognitiveTutor(spokenText, true);
+          if (tutorMsg) {
+            sensory.speakNatural(tutorMsg.texte_reponse);
+          } else {
+            sensory.listenNextTurn();
+          }
+        } catch {
+          sensory.listenNextTurn();
+        }
+      }
+    });
+  };
+
   const liveSession = new GeminiLiveSession();
   const connected = await liveSession.connect({
     token: state.token,
@@ -1475,9 +1504,18 @@ async function openContinuousVoiceCall() {
     langue: state.lang,
     pageVisible: pdfViewer.currentPage || 1,
     onStatus: onLiveStatus,
+    onUnexpectedClose: () => {
+      activeGeminiLive = null;
+      startVoiceFallback().catch(() => {});
+    },
     renderMathFn: renderMathInElementSafe,
     onPointPdf: args => aller_a({ page: Number(args?.page) || 1, extrait: args?.excerpt || '', force: true }),
-    onCapturePageImage: page => pdfViewer.capturePageImageBase64?.(page)
+    onCapturePageImage: page => pdfViewer.capturePageImageBase64?.(page),
+    getActiveCourseMeta: () => ({
+      titre: state.activeCoursData?.cours?.titre || '',
+      matiere: state.activeCoursData?.cours?.matiere_detectee || '',
+      notions: state.activeCoursData?.notions || []
+    })
   }).catch(() => false);
 
   if (connected) {
@@ -1485,22 +1523,7 @@ async function openContinuousVoiceCall() {
     return;
   }
 
-  await sensory.startContinuousSession({
-    canvasEl: canvas,
-    onStatusChange: onLiveStatus,
-    onUtterance: async spokenText => {
-      if (state.view !== 'etude') {
-        state.view = 'etude';
-        await renderApp();
-      }
-      const tutorMsg = await askNeuroCognitiveTutor(spokenText, true);
-      if (tutorMsg) {
-        sensory.speakNatural(tutorMsg.texte_reponse);
-      } else {
-        sensory.listenNextTurn();
-      }
-    }
-  });
+  await startVoiceFallback();
 }
 
 document.getElementById('btn-voice-ptt')?.addEventListener('click', () => {
@@ -1895,16 +1918,17 @@ applyAppearancePrefs(loadAppearancePrefs(), {
 });
 initUiPolish();
 initSpringPhysics();
+attachGlobalFloatingWindows();
 initCommandPalette(getStudioCtxExtra());
 document.addEventListener('click', ev => {
   const zBtn = ev.target?.closest?.('[data-diag-zoom]');
-  if (!zBtn) return;
-  const card = zBtn.closest('.board-diagram-card');
-  const stage = card?.querySelector('.board-diag-stage');
+  const card = zBtn ? zBtn.closest('.board-diagram-card') : ev.target?.closest?.('#chat-messages-box .board-diagram-card .board-diag-viewport')?.closest('.board-diagram-card');
+  if (!card) return;
+  const stage = card.querySelector('.board-diag-stage');
   if (!stage) return;
   const cur = Number(stage.dataset.zoom || 1);
-  const act = zBtn.dataset.diagZoom;
-  const next = act === 'reset' ? 1 : Math.max(0.75, Math.min(1.65, Math.round((cur + Number(act)) * 100) / 100));
+  const act = zBtn?.dataset?.diagZoom;
+  const next = act === 'reset' ? 1 : (act ? Math.max(0.75, Math.min(1.65, Math.round((cur + Number(act)) * 100) / 100)) : (cur >= 1.2 ? 1 : 1.28));
   stage.dataset.zoom = String(next);
   stage.style.setProperty('--diag-zoom', String(next));
   const resetBtn = card.querySelector('[data-diag-zoom="reset"]');

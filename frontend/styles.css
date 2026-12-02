@@ -3519,7 +3519,8 @@ textarea:focus-visible {
   min-width: 240px;
 }
 .live-wb-panel.is-minimized .live-wb-body,
-.live-wb-panel.is-minimized .live-wb-resize-handle {
+.live-wb-panel.is-minimized .live-wb-resize-handle,
+.live-wb-panel.is-minimized .fw-resizer {
   display: none;
 }
 .live-wb-panel.is-expanded {
@@ -5287,6 +5288,115 @@ textarea:focus-visible {
     flex-direction: column;
     gap: 10px;
   }
+}
+
+/* Contrôles universels de fenêtres flottantes (−, □, croix rouge ✕) & 8 bordures redimensionnables */
+.fw-window {
+  position: fixed;
+}
+.fw-window.fw-resized {
+  max-width: none !important;
+  max-height: none !important;
+  animation: none !important;
+}
+.fw-window.is-dragging {
+  user-select: none;
+  transition: none !important;
+}
+.fw-drag-handle {
+  cursor: grab;
+  touch-action: none;
+}
+.fw-window.is-dragging .fw-drag-handle {
+  cursor: grabbing;
+}
+.fw-win-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
+  margin-left: auto;
+}
+.fw-btn {
+  width: 26px;
+  height: 24px;
+  border-radius: 7px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-muted);
+  color: var(--text-main);
+  font-size: 13px;
+  font-weight: 700;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  padding: 0;
+  transition: background 140ms ease, color 140ms ease, border-color 140ms ease;
+}
+.fw-btn:hover {
+  background: var(--accent-soft);
+  border-color: var(--accent-border);
+  color: var(--accent);
+}
+.fw-btn.fw-close {
+  background: rgba(239, 68, 68, 0.14);
+  border-color: rgba(239, 68, 68, 0.42);
+  color: #EF4444;
+}
+.fw-btn.fw-close:hover {
+  background: #EF4444;
+  border-color: #DC2626;
+  color: #FFFFFF;
+}
+.fw-close-pill {
+  background: rgba(239, 68, 68, 0.18) !important;
+  border-color: rgba(239, 68, 68, 0.48) !important;
+  color: #EF4444 !important;
+}
+.fw-close-pill:hover {
+  background: #EF4444 !important;
+  color: #FFFFFF !important;
+}
+.fw-resizer {
+  position: absolute;
+  z-index: 40;
+  touch-action: none;
+}
+.fw-r-n { top: -3px; left: 10px; right: 10px; height: 7px; cursor: ns-resize; }
+.fw-r-s { bottom: -3px; left: 10px; right: 10px; height: 7px; cursor: ns-resize; }
+.fw-r-e { right: -3px; top: 10px; bottom: 10px; width: 7px; cursor: ew-resize; }
+.fw-r-w { left: -3px; top: 10px; bottom: 10px; width: 7px; cursor: ew-resize; }
+.fw-r-nw { top: -4px; left: -4px; width: 13px; height: 13px; cursor: nwse-resize; }
+.fw-r-ne { top: -4px; right: -4px; width: 13px; height: 13px; cursor: nesw-resize; }
+.fw-r-sw { bottom: -4px; left: -4px; width: 13px; height: 13px; cursor: nesw-resize; }
+.fw-r-se {
+  bottom: 2px;
+  right: 2px;
+  width: 16px;
+  height: 16px;
+  cursor: nwse-resize;
+  border-radius: 4px;
+  background: linear-gradient(135deg, transparent 52%, var(--border-strong) 52%, transparent 62%, transparent 74%, var(--accent) 74%, transparent 86%);
+  opacity: 0.78;
+}
+.live-wb-tools-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.live-wb-web-img,
+.board-diag-viewport {
+  cursor: zoom-in;
+  transition: transform 180ms ease;
+}
+.live-wb-web-img.is-click-zoomed {
+  transform: scale(1.28);
+  transform-origin: center top;
+  cursor: zoom-out;
+  position: relative;
+  z-index: 5;
 }
 
 /* Embellissement progressif Chromium 139+ : superellipses continues type Apple/iOS */

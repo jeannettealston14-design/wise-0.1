@@ -29,6 +29,7 @@ class SensoryEngine {
     this.speechSessionId = 0;
     this.speechFetcher = null;
     this.lastEngineMode = 'neural';
+    this.recognitionRetries = 0;
   }
 
   setSpeechFetcher(fn) {
@@ -248,10 +249,13 @@ class SensoryEngine {
   async startContinuousSession({ canvasEl, onStatusChange, onUtterance }) {
     this.activeCall = true;
     this.paused = false;
+    this.recognitionRetries = 0;
     this.onStatusChange = onStatusChange;
     this.onUserUtterance = onUtterance;
     this.playEarcon('connect');
-    await this.initMicAnalyser();
+    // Sur Windows/Chromium, garder getUserMedia ouvert bloque parfois SpeechRecognition (audio-capture) :
+    // l'orbe reste animé à 60 fps sans verrouiller le micro système.
+    this.analyser = null;
     this.startOrbAnimation(canvasEl);
     this.listenNextTurn();
   }
@@ -293,6 +297,7 @@ class SensoryEngine {
     this.setState('listening', 'À ton écoute en continu…', 'Parle naturellement — je te réponds puis je t’écoute à nouveau.');
 
     rec.onresult = ev => {
+      this.recognitionRetries = 0;
       interimTxt = '';
       for (let i = ev.resultIndex; i < ev.results.length; i++) {
         const chunk = ev.results[i][0].transcript;
@@ -307,9 +312,17 @@ class SensoryEngine {
       if (!this.activeCall || this.paused) return;
       const spoken = (finalTxt || interimTxt).trim();
       if (spoken.length >= 2) {
+        this.recognitionRetries = 0;
         this.setState('thinking', 'Analyse cognitive en cours…', `« ${spoken} »`);
         if (this.onUserUtterance) {
-          await this.onUserUtterance(spoken);
+          try {
+            await this.onUserUtterance(spoken);
+          } catch {
+            this.setState('listening', 'Micro prêt', 'Réponse interrompue — tu peux reparler.');
+            setTimeout(() => {
+              if (this.activeCall && !this.paused) this.listenNextTurn();
+            }, 350);
+          }
         }
       } else {
         // Relance automatiquement l'écoute en continu sans jamais couper l'appel !
@@ -317,19 +330,26 @@ class SensoryEngine {
           if (this.activeCall && !this.paused && this.state !== 'speaking' && this.state !== 'thinking') {
             this.listenNextTurn();
           }
-        }, 320);
+        }, 280);
       }
     };
 
     rec.onerror = ev => {
       if (!this.activeCall || this.paused) return;
-      if (ev.error === 'no-speech' || ev.error === 'aborted') {
-        setTimeout(() => {
-          if (this.activeCall && !this.paused && this.state === 'listening') this.listenNextTurn();
-        }, 350);
-      } else if (ev.error === 'not-allowed') {
+      if (ev.error === 'not-allowed' || ev.error === 'service-not-allowed') {
         this.setState('idle', 'Micro non autorisé', 'Autorise le micro dans la barre d’adresse du navigateur.');
+        return;
       }
+      this.recognitionRetries = Math.min(4, (this.recognitionRetries || 0) + 1);
+      const delayMs = this.recognitionRetries === 1 ? 300 : (this.recognitionRetries === 2 ? 750 : 1400);
+      if (ev.error === 'network' || ev.error === 'audio-capture') {
+        this.setState('listening', 'Reconnexion micro…', 'Patiente une seconde puis reparle.');
+      }
+      setTimeout(() => {
+        if (this.activeCall && !this.paused && (this.state === 'listening' || this.state === 'idle')) {
+          this.listenNextTurn();
+        }
+      }, delayMs);
     };
 
     try {
@@ -463,15 +483,14 @@ class SensoryEngine {
     let spokenChunksCount = 0;
 
     const fetchWithRetry = async part => {
-      const waits = [400, 900];
       let lastErr;
-      for (let attempt = 0; attempt < 3; attempt += 1) {
+      for (let attempt = 0; attempt < 2; attempt += 1) {
         try {
           return await this.speechFetcher({ text: part, voice: geminiVoiceName, lang: langShort });
         } catch (err) {
           lastErr = err;
-          if (attempt < waits.length) {
-            await new Promise(r => setTimeout(r, waits[attempt]));
+          if (attempt === 0) {
+            await new Promise(r => setTimeout(r, 300));
             if (mySession !== this.speechSessionId) return null;
           }
         }
