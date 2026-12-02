@@ -275,57 +275,42 @@ export function renderCompositionStudio(root, ctx = _compCtx) {
       btn.disabled = true;
       btn.textContent = state.stagedCopyImage ? 'Lecture Vision & Correction…' : 'Correction stricte…';
 
-      let correction_navigateur = null;
-      if (copie_texte.length >= 20 || state.stagedCopyImage) {
-        try {
-          const gem = await callGeminiFromBrowser({
-            systemInstruction: `Évalue STRICTEMENT et honnêtement cette copie sur 20 selon le barème officiel ou 3 critères (Pertinence /8, Exactitude scientifique /8, Clarté & Unités /4). ${state.stagedCopyImage ? 'Lis d’abord la copie manuscrite sur la photo jointe.' : ''} Si la copie est du charabia clavier ou hors-sujet, mets 0/20. Utilise du LaTeX propre ($...$) sans emoji.\n${buildLanguageDirective(state.lang)}`,
-            userPrompt: `SUJET :\n${active.enonce}\n\nCOPIE ÉCRITE :\n${copie_texte || '[Voir photo manuscrite jointe]'}`,
-            imageBase64: state.stagedCopyImage || null,
-            jsonSchema: {
-              type: 'OBJECT',
-              properties: {
-                note_sur_20: { type: 'NUMBER' },
-                transcription_extrait: { type: 'STRING' },
-                bareme: { type: 'ARRAY', items: { type: 'STRING' } },
-                points_forts: { type: 'ARRAY', items: { type: 'STRING' } },
-                erreurs_types: { type: 'ARRAY', items: { type: 'STRING' } },
-                conseils: { type: 'ARRAY', items: { type: 'STRING' } }
-              },
-              required: ['note_sur_20', 'bareme', 'points_forts', 'erreurs_types', 'conseils']
-            }
-          });
-          correction_navigateur = gem.data;
-        } catch {}
+      try {
+        const graded = await api(`/api/compositions/${active.id}/rendre`, {
+          method: 'POST',
+          body: JSON.stringify({
+            copie_texte: copie_texte || '',
+            copie_image_dataurl: state.stagedCopyImage,
+            langue: state.lang
+          })
+        });
+        delete state.examDrafts[active.id];
+        localStorage.removeItem(`wise_exam_draft_${active.id}`);
+        state.activeComp = null;
+        state.stagedCopyImage = null;
+        state.compPaused = false;
+        state.compPausedRemainingS = null;
+        state.selectedGradedId = graded.composition?.id || null;
+        if (graded.composition?.corrige_detaille) {
+          state.activeBoardCorrige = graded.composition.corrige_detaille;
+          state.activeBoardExamId = graded.composition.epreuve_id;
+        }
+        sensory.playEarcon('success');
+        const noteSur20 = Number(graded.composition?.correction?.note_sur_20 ?? 0);
+        triggerWiseReaction({
+          type: noteSur20 >= 14 ? 'milestone' : noteSur20 >= 10 ? 'success' : 'hint',
+          title: `Copie corrigée : ${noteSur20}/20`,
+          subtitle: noteSur20 >= 10 ? 'Excellente progression — consulte le corrigé Tableau Humain.' : 'Reprise ciblée prête dans le Tableau Humain.'
+        });
+        await refreshCoreData();
+        await loadAndRenderComposition(root);
+      } catch (err) {
+        showToast(err.message || 'Erreur lors de l’envoi ou de la correction.');
+        if (btn.isConnected) {
+          btn.disabled = false;
+          btn.textContent = 'Remettre la copie';
+        }
       }
-
-      const graded = await api(`/api/compositions/${active.id}/rendre`, {
-        method: 'POST',
-        body: JSON.stringify({
-          copie_texte: copie_texte || '',
-          copie_image_dataurl: state.stagedCopyImage,
-          correction_navigateur,
-          langue: state.lang
-        })
-      });
-      delete state.examDrafts[active.id];
-      localStorage.removeItem(`wise_exam_draft_${active.id}`);
-      state.activeComp = null;
-      state.stagedCopyImage = null;
-      state.selectedGradedId = graded.composition?.id || null;
-      if (graded.composition?.corrige_detaille) {
-        state.activeBoardCorrige = graded.composition.corrige_detaille;
-        state.activeBoardExamId = graded.composition.epreuve_id;
-      }
-      sensory.playEarcon('success');
-      const noteSur20 = Number(graded.composition?.correction?.note_sur_20 ?? 0);
-      triggerWiseReaction({
-        type: noteSur20 >= 14 ? 'milestone' : noteSur20 >= 10 ? 'success' : 'hint',
-        title: `Copie corrigée : ${noteSur20}/20`,
-        subtitle: noteSur20 >= 10 ? 'Excellente progression — consulte le corrigé Tableau Humain.' : 'Reprise ciblée prête dans le Tableau Humain.'
-      });
-      await refreshCoreData();
-      await loadAndRenderComposition(root);
     });
     return;
   }
@@ -338,67 +323,83 @@ export function renderCompositionStudio(root, ctx = _compCtx) {
   const notionsList = state.examNotionsList || [];
   const activePays = state.accueil?.utilisateur?.pays || state.sante?.pays || 'Cameroun';
   const defaultMinutes = Number(state.customCompMinutes || previewEp?.duree_recommandee_min || selectedProto?.duree_recommandee_min || 180);
+  const activeCompTab = ['composer', 'annales', 'generer'].includes(state.compTab) ? state.compTab : 'composer';
 
   root.innerHTML = `
     <div class="page-wrap">
-      <!-- 1. LANCER UNE COMPOSITION OU ENVOYER MON ÉPREUVE / CORRIGÉ PHOTO -->
-      <section class="card" style="margin-bottom:18px;">
-        <div class="section-label" style="flex-wrap:wrap; gap:8px;">
-          <span>${icon('clock', 13)} ${cleanText(t('exam_realtime'))}</span>
-          <div style="display:flex; gap:6px; flex-wrap:wrap;">
-            <label class="btn-outline btn-xs" style="cursor:pointer; text-transform:none;" title="PDF, Texte ou Photo d'épreuve / corrigé papier">
-              ${icon('uploadCloud', 12)} Photo / PDF (épreuve ou corrigé)
-              <input type="file" id="comp-import-pdf" accept=".pdf,.txt,.png,.jpg,.jpeg,.webp,image/*" style="display:none;" />
-            </label>
-            <button type="button" class="btn-outline btn-xs" id="btn-toggle-manual-exam">${icon('fileText', 12)} Coller texte / URL</button>
+      <div class="studio-header">
+        <div>
+          <h1 class="studio-title">Composition &amp; Annales</h1>
+          <p class="studio-subtitle">Épreuves chronométrées, recherche officielle par pays (${cleanText(activePays)}) et correction Tableau Humain.</p>
+        </div>
+        <div style="display:flex; gap:8px; flex-wrap:wrap;">
+          <label class="btn-outline btn-sm" style="cursor:pointer;" title="PDF, Texte ou Photo d'épreuve / corrigé papier">
+            ${icon('uploadCloud', 13)} Photo / PDF (épreuve ou corrigé)
+            <input type="file" id="comp-import-pdf" accept=".pdf,.txt,.png,.jpg,.jpeg,.webp,image/*" style="display:none;" />
+          </label>
+          <button type="button" class="btn-outline btn-sm" id="btn-toggle-manual-exam">${icon('fileText', 13)} Coller texte / URL</button>
+        </div>
+      </div>
+
+      ${state.showManualExamForm ? `
+        <div id="manual-exam-panel" class="card" style="margin-bottom:16px; background:var(--bg-muted);">
+          <div style="display:flex; gap:8px; flex-wrap:wrap; margin-bottom:8px;">
+            <input type="text" id="inp-manual-url" placeholder="Coller l'URL d'une annale en ligne (https://...)" style="flex:2; height:36px; min-width:220px; padding:7px 10px; border-radius:8px; border:1px solid var(--border-strong); background:var(--bg-input); font-size:12.5px;" />
+            <button type="button" class="btn-outline btn-sm" id="btn-import-exam-url">Importer l'URL</button>
+          </div>
+          <div style="display:flex; gap:8px; flex-wrap:wrap; margin-bottom:8px;">
+            <input type="text" id="inp-manual-titre" placeholder="Titre de l'épreuve (ex: Bac Blanc Chimie)" style="flex:2; height:36px; min-width:200px; padding:7px 10px; border-radius:8px; border:1px solid var(--border-strong); background:var(--bg-input); font-size:12.5px;" />
+            <input type="text" id="inp-manual-matiere" placeholder="Matière" value="${cleanText(activeCourse?.matiere_detectee || 'Physique')}" style="flex:1; height:36px; min-width:120px; padding:7px 10px; border-radius:8px; border:1px solid var(--border-strong); background:var(--bg-input); font-size:12.5px;" />
+          </div>
+          <textarea id="inp-manual-enonce" rows="4" placeholder="Colle ici l'énoncé complet de ton épreuve, TD ou concours..." style="width:100%; padding:9px 11px; border-radius:8px; border:1px solid var(--border-strong); background:var(--bg-input); font-size:13px; margin-bottom:8px;"></textarea>
+          <div style="display:flex; gap:8px; flex-wrap:wrap;">
+            <button type="button" class="btn-primary btn-sm" id="btn-save-manual-explain">Enregistrer &amp; Corriger étape par étape</button>
+            <button type="button" class="btn-outline btn-sm" id="btn-save-manual-compose">Enregistrer pour composer</button>
           </div>
         </div>
+      ` : ''}
 
-        ${state.showManualExamForm ? `
-          <div id="manual-exam-panel" style="margin-bottom:14px; padding:12px 14px; border-radius:10px; background:var(--bg-muted); border:1px solid var(--border-strong);">
-            <div style="display:flex; gap:8px; flex-wrap:wrap; margin-bottom:8px;">
-              <input type="text" id="inp-manual-url" placeholder="Ou coller l'URL d'une annale en ligne (https://...)" style="flex:2; min-width:220px; padding:7px 10px; border-radius:8px; border:1px solid var(--border-strong); background:var(--bg-input); font-size:12.5px;" />
-              <button type="button" class="btn-outline btn-sm" id="btn-import-exam-url">Importer l'URL</button>
-            </div>
-            <div style="display:flex; gap:8px; flex-wrap:wrap; margin-bottom:8px;">
-              <input type="text" id="inp-manual-titre" placeholder="Titre de ton épreuve (ex: Devoir Chimie L2)" style="flex:2; min-width:200px; padding:7px 10px; border-radius:8px; border:1px solid var(--border-strong); background:var(--bg-input); font-size:12.5px;" />
-              <input type="text" id="inp-manual-matiere" placeholder="Matière" value="${cleanText(activeCourse?.matiere_detectee || 'Physique')}" style="flex:1; min-width:120px; padding:7px 10px; border-radius:8px; border:1px solid var(--border-strong); background:var(--bg-input); font-size:12.5px;" />
-            </div>
-            <textarea id="inp-manual-enonce" rows="4" placeholder="Colle ici l'énoncé complet de ton épreuve, TD ou concours..." style="width:100%; padding:9px 11px; border-radius:8px; border:1px solid var(--border-strong); background:var(--bg-input); font-size:13px; margin-bottom:8px;"></textarea>
-            <div style="display:flex; gap:8px; flex-wrap:wrap;">
-              <button type="button" class="btn-primary btn-sm" id="btn-save-manual-explain">Enregistrer &amp; Corriger étape par étape</button>
-              <button type="button" class="btn-outline btn-sm" id="btn-save-manual-compose">Enregistrer pour composer</button>
-            </div>
+      <div class="studio-mode-tabs" role="tablist" aria-label="Modes Composition">
+        <button type="button" class="studio-mode-tab ${activeCompTab === 'composer' ? 'active' : ''}" data-comp-tab="composer">${icon('clock', 14)} Composer (${epreuves.length})</button>
+        <button type="button" class="studio-mode-tab ${activeCompTab === 'annales' ? 'active' : ''}" data-comp-tab="annales">${icon('compass', 14)} Épreuves officielles</button>
+        <button type="button" class="studio-mode-tab ${activeCompTab === 'generer' ? 'active' : ''}" data-comp-tab="generer">${icon('sparkles', 14)} Générateur de secours</button>
+      </div>
+
+      ${activeCompTab === 'composer' ? `
+        <section class="card" style="margin-bottom:18px;">
+          <div class="section-label">
+            <span>Lancer une épreuve chronométrée</span>
+            <span class="subtle-badge">${cleanText(activePays)}</span>
           </div>
-        ` : ''}
-
-        <form id="form-launch-4h" style="display:flex; gap:10px; align-items:flex-end; flex-wrap:wrap;">
-          <label class="field" style="flex:2; min-width:220px;">
-            <span>Épreuve disponible</span>
-            <select id="sel-epreuve">
-              ${epreuves.length
-                ? epreuves.map(ep => `<option value="${ep.id}" ${previewEp?.id === ep.id ? 'selected' : ''}>${cleanText(ep.matiere)} — ${cleanText(ep.titre)}</option>`).join('')
-                : '<option value="" disabled selected>Aucune épreuve importée — cherche une épreuve officielle ou génère ci-dessous</option>'
-              }
-            </select>
-          </label>
-          <div class="field" style="flex:1.25; min-width:255px;">
-            <span>Minuteur personnalisé (minutes)</span>
-            <div style="display:flex; gap:6px; align-items:center; flex-wrap:wrap;">
-              <input type="number" id="inp-comp-duree-min" min="5" max="300" step="5" value="${defaultMinutes}" style="width:76px;" />
-              <div class="duration-chip-row" style="margin-top:0;">
-                ${[20, 60, 120, 180, 240].map(m => `<button type="button" class="duration-chip ${defaultMinutes === m ? 'active' : ''}" data-preset-min="${m}">${m >= 60 ? `${m / 60}h` : `${m}m`}</button>`).join('')}
+          <form id="form-launch-4h" style="display:flex; gap:10px; align-items:flex-end; flex-wrap:wrap;">
+            <label class="field" style="flex:2; min-width:220px;">
+              <span>Épreuve disponible</span>
+              <select id="sel-epreuve">
+                ${epreuves.length
+                  ? epreuves.map(ep => `<option value="${ep.id}" ${previewEp?.id === ep.id ? 'selected' : ''}>${cleanText(ep.matiere)} — ${cleanText(ep.titre)}</option>`).join('')
+                  : '<option value="" disabled selected>Aucune épreuve importée — cherche une épreuve officielle ou génère</option>'
+                }
+              </select>
+            </label>
+            <div class="field" style="flex:1.25; min-width:255px;">
+              <span>Minuteur personnalisé (minutes)</span>
+              <div style="display:flex; gap:6px; align-items:center; flex-wrap:wrap;">
+                <input type="number" id="inp-comp-duree-min" min="5" max="300" step="5" value="${defaultMinutes}" style="width:76px;" />
+                <div class="duration-chip-row" style="margin-top:0;">
+                  ${[20, 60, 120, 180, 240].map(m => `<button type="button" class="duration-chip ${defaultMinutes === m ? 'active' : ''}" data-preset-min="${m}">${m >= 60 ? `${m / 60}h` : `${m}m`}</button>`).join('')}
+                </div>
               </div>
             </div>
-          </div>
-          <button type="submit" class="btn-primary" id="btn-start-comp-main" ${epreuves.length ? '' : 'disabled'}>${icon('play', 13)} ${cleanText(t('exam_start'))}</button>
-          <button type="button" class="btn-accent" id="btn-explain-selected-exam" ${epreuves.length ? '' : 'disabled'}>${icon('sparkles', 13)} Corriger &amp; Expliquer étape par étape</button>
-        </form>
+            <button type="submit" class="btn-primary" id="btn-start-comp-main" ${epreuves.length ? '' : 'disabled'}>${icon('play', 13)} ${cleanText(t('exam_start'))}</button>
+            <button type="button" class="btn-accent" id="btn-explain-selected-exam" ${epreuves.length ? '' : 'disabled'}>${icon('sparkles', 13)} Corriger étape par étape</button>
+          </form>
+        </section>
+      ` : ''}
 
-        <!-- 2. RECHERCHE PRIORITAIRE D'ÉPREUVES OFFICIELLES VERIFIÉES SELON LE PAYS -->
-        <div style="margin-top:16px; padding-top:14px; border-top:1px solid var(--border);">
-          <div style="font-size:12.5px; font-weight:600; color:var(--text-main); margin-bottom:8px;">
-            ${icon('compass', 13)} Épreuves officielles &amp; corrigés du pays sélectionné (énoncés officiels exacts en priorité)
+      ${activeCompTab === 'annales' ? `
+        <section class="card" style="margin-bottom:18px;">
+          <div class="section-label">
+            <span>Épreuves officielles vérifiées selon le pays (énoncés exacts en priorité)</span>
           </div>
           <div style="display:flex; gap:8px; align-items:flex-end; flex-wrap:wrap;">
             <label class="field" style="flex:1; min-width:155px;">
@@ -424,9 +425,9 @@ export function renderCompositionStudio(root, ctx = _compCtx) {
           </div>
 
           ${state.onlineSearchMeta && state.onlineSearchMeta.fallback_recommended ? `
-            <div style="margin-top:10px; padding:10px 12px; border-radius:8px; background:var(--amber-soft); border:1px solid var(--amber); display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap; font-size:12.5px;">
-              <span>Aucune épreuve officielle exacte trouvée sur le web pour ce thème en <strong>${cleanText(activePays)}</strong>. Tu peux lancer la génération de secours conforme au programme :</span>
-              ${state.bibliotheque.cours.length ? `<button type="button" class="btn-accent btn-sm" id="btn-fallback-generate-exam">${icon('sparkles', 13)} Générer une épreuve conforme de secours</button>` : ''}
+            <div style="margin-top:12px; padding:10px 12px; border-radius:8px; background:var(--amber-soft); border:1px solid var(--amber); display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap; font-size:12.5px;">
+              <span>Aucune épreuve officielle exacte trouvée sur le web pour ce thème en <strong>${cleanText(activePays)}</strong>. Tu peux lancer le générateur conforme de secours :</span>
+              ${state.bibliotheque.cours.length ? `<button type="button" class="btn-accent btn-sm" id="btn-fallback-generate-exam">${icon('sparkles', 13)} Générer une épreuve conforme</button>` : ''}
             </div>
           ` : ''}
 
@@ -452,15 +453,16 @@ export function renderCompositionStudio(root, ctx = _compCtx) {
               `).join('')}
             </div>
           ` : ''}
-        </div>
+        </section>
+      ` : ''}
 
-        <!-- 3. GÉNÉRATEUR DE SECOURS CONFORME AUX PROGRAMMES DU PAYS -->
-        ${protos.length && state.bibliotheque.cours.length ? `
-          <details style="margin-top:16px; padding-top:12px; border-top:1px solid var(--border);" ${state.onlineSearchMeta?.fallback_recommended || !epreuves.length ? 'open' : ''}>
-            <summary style="cursor:pointer; font-size:12.5px; font-weight:600; color:var(--text-main);">
-              ${icon('sparkles', 13)} Générateur de secours conforme (${cleanText(activePays)} : APC, GCE, LMD) — utilisé si aucune épreuve officielle n'est importée
-            </summary>
-            <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap; margin-top:10px;">
+      ${activeCompTab === 'generer' ? `
+        <section class="card" style="margin-bottom:18px;">
+          <div class="section-label">
+            <span>Générateur de secours conforme au programme (${cleanText(activePays)})</span>
+          </div>
+          ${protos.length && state.bibliotheque.cours.length ? `
+            <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
               <select id="sel-apc-proto" class="compact-select" style="flex:2; min-width:240px;">
                 ${protos.map(p => `<option value="${escapeHtml(p.id)}" ${p.id === selectedProto?.id ? 'selected' : ''}>${cleanText(p.code_officiel)} — ${cleanText(p.titre)}</option>`).join('')}
               </select>
@@ -475,7 +477,7 @@ export function renderCompositionStudio(root, ctx = _compCtx) {
                   ${notionsList.map(n => `<option value="${n.id}">${cleanText(n.titre)} (p.${n.page_debut})</option>`).join('')}
                 </select>
               ` : ''}
-              <button type="button" class="btn-accent btn-sm" id="btn-gen-apc-epreuve">${icon('sparkles', 13)} Générer &amp; Auditer 20/20</button>
+              <button type="button" class="btn-primary btn-sm" id="btn-gen-apc-epreuve">${icon('sparkles', 13)} Générer &amp; Auditer 20/20</button>
             </div>
             <div id="apc-proto-preview" class="apc-proto-preview">
               ${selectedProto ? `
@@ -485,9 +487,9 @@ export function renderCompositionStudio(root, ctx = _compCtx) {
                 </ul>
               ` : ''}
             </div>
-          </details>
-        ` : ''}
-      </section>
+          ` : `<div style="font-size:13px; color:var(--text-muted);">Importe d'abord un document de cours dans Documents pour activer la génération normée de secours.</div>`}
+        </section>
+      ` : ''}
 
       <!-- 4. APERÇU DE L'ÉPREUVE GÉNÉRÉE OU IMPORTÉE (AVEC AUDIT + KATEX + SCHÉMA) -->
       ${previewEp ? `
@@ -687,7 +689,16 @@ export function renderCompositionStudio(root, ctx = _compCtx) {
     renderCompositionStudio(root);
   });
 
+  root.querySelectorAll('[data-comp-tab]').forEach(tabBtn => {
+    tabBtn.addEventListener('click', () => {
+      state.compTab = tabBtn.dataset.compTab;
+      renderCompositionStudio(root);
+    });
+  });
+
   root.querySelector('#btn-fallback-generate-exam')?.addEventListener('click', () => {
+    state.compTab = 'generer';
+    renderCompositionStudio(root);
     root.querySelector('#btn-gen-apc-epreuve')?.click();
   });
 

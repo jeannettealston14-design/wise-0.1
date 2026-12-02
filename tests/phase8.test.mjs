@@ -289,3 +289,41 @@ test('Phase 8.5 : Exercices 3 niveaux + Sujet libre, Composition Pause/Arrêt/Du
   const stopJson = await compStop.json();
   assert.equal(stopJson.composition.statut, 'annulee');
 });
+
+test('Phase 8.6 : Design System 2026 (Command Palette, Studios, Bento KPI, Fiches/Notes/FSRS approfondis & Invariants)', () => {
+  assert.ok(fs.existsSync(path.join(ROOT, 'DESIGN.md')));
+  assert.ok(fs.existsSync(path.join(ROOT, 'frontend/command-palette.js')));
+
+  const cmdJs = fs.readFileSync(path.join(ROOT, 'frontend/command-palette.js'), 'utf8');
+  assert.ok(cmdJs.includes('export function initCommandPalette') && cmdJs.includes('export function openCommandPalette') && cmdJs.includes('export function closeCommandPalette'));
+
+  const html = fs.readFileSync(path.join(ROOT, 'frontend/index.html'), 'utf8');
+  assert.ok(html.includes('id="wise-cmd-palette"') && html.includes('id="btn-open-cmdk"') && html.includes('id="btn-mobile-upload"') && html.includes('id="btn-mobile-theme"'));
+  assert.equal(html.includes('Charles'), false);
+
+  const css = fs.readFileSync(path.join(ROOT, 'frontend/styles.css'), 'utf8');
+  assert.ok(css.includes('.studio-header') && css.includes('.perplexity-prompt-bar') && css.includes('.studio-mode-tabs') && css.includes('.bento-kpi-strip'));
+  assert.equal(/backdrop-filter/i.test(css), false);
+  for (const hex of ['#6366f1', '#8b5cf6', '#7c3aed', '#a855f7', '#9333ea']) {
+    assert.equal(css.toLowerCase().includes(hex), false);
+  }
+
+  const exStudio = fs.readFileSync(path.join(ROOT, 'frontend/exercises-studio.js'), 'utf8');
+  assert.ok(exStudio.includes('id="btn-fetch-official-exo"') && exStudio.includes('perplexity-prompt-bar'));
+
+  const coStudio = fs.readFileSync(path.join(ROOT, 'frontend/composition-studio.js'), 'utf8');
+  assert.ok(coStudio.includes('studio-mode-tabs') && coStudio.includes('data-comp-tab="composer"') && coStudio.includes('data-comp-tab="annales"') && coStudio.includes('data-comp-tab="generer"'));
+
+  const shStudio = fs.readFileSync(path.join(ROOT, 'frontend/sheets-studio.js'), 'utf8');
+  assert.ok(shStudio.includes('id="btn-deepen-note-ia"') && shStudio.includes('renderStudyDeepBlocksHtml') && shStudio.includes('id="fc-reload-deck"'));
+  assert.equal(shStudio.includes('id="fiches-notion-sel" class="field"'), false);
+  assert.equal(shStudio.includes('id="vs-select-notion" class="field"'), false);
+
+  const appJs = fs.readFileSync(path.join(ROOT, 'frontend/app.js'), 'utf8');
+  const appLineCount = appJs.split(/\r?\n/).length;
+  assert.ok(appLineCount < 2000, `app.js line count (${appLineCount}) must stay < 2000`);
+  assert.ok(appJs.includes('bento-kpi-strip') && !appJs.includes('Charles'));
+
+  const sheetsEngine = fs.readFileSync(path.join(ROOT, 'backend/modules/sheets-engine.mjs'), 'utf8');
+  assert.ok(sheetsEngine.includes('PROFONDEUR ANALYTIQUE OBLIGATOIRE'));
+});

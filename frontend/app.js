@@ -46,6 +46,7 @@ import { initUiPolish, syncSlidingNavIndicator } from './ui-polish.js';
 import { liveWhiteboard, GeminiLiveSession } from './live-whiteboard.js';
 import { loadAndRenderComposition } from './composition-studio.js';
 import { renderEditablePlanning, renderBibliotheque, renderCognitiveAndSettings } from './workspace-studios.js';
+import { initCommandPalette, openCommandPalette } from './command-palette.js';
 
 function loadCustomSchedule() {
   try {
@@ -107,6 +108,7 @@ const state = {
   userPrefs: loadUserOnboardingPrefs(),
   planningExams: [],
   selectedGradedId: null,
+  compTab: 'composer',
   // Calibrage Âge & Palier Cognitif (1 -> 5)
   calibration: loadLearnerCalibration(),
   lang: getActiveLanguage(),
@@ -515,6 +517,7 @@ function getStudioCtxExtra() {
     applyUILanguage,
     populateVoicePicker,
     applyTheme,
+    toggleTheme,
     saveLearnerCalibration,
     clearCachedKeyConfig,
     getLanguageMeta,
@@ -591,7 +594,7 @@ function renderAccueil(root) {
   const br = state.brainSnapshot;
   const shortDays = ['Dim', 'Lun', 'Mar', 'Mer', 'Jeu', 'Ven', 'Sam'];
   const tierObj = COGNITIVE_TIERS.find(t => t.level === state.calibration.currentTier) || COGNITIVE_TIERS[1];
-  const prenom = a.utilisateur?.prenom || 'Charles';
+  const prenom = a.utilisateur?.prenom || 'Apprenant';
   const sysBadge = a.utilisateur?.systeme_educatif || state.userPrefs?.systeme || a.utilisateur?.pays || '';
   const goalView = state.userPrefs?.landingView || 'etude';
   const goalLabel = state.userPrefs?.ctaLabel || 'Étudier le PDF';
@@ -613,14 +616,32 @@ function renderAccueil(root) {
           <h1 class="hero-greeting">Bonjour, ${cleanText(prenom)}</h1>
           <div class="hero-date-sub" style="text-transform:capitalize;">
             ${escapeHtml(dateLabel)} • ${escapeHtml(tierObj.shortLabel)}${sysBadge ? ` • ${cleanText(sysBadge)}` : ''}
-            ${br ? ` • Préparation : ${br.readiness_score}%` : ''}
           </div>
         </div>
         <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
-          ${br?.open_errors_count ? `<button type="button" class="btn-outline btn-sm" id="home-goto-errors">${icon('alertTriangle', 13)} ${br.open_errors_count} erreur(s) à corriger</button>` : ''}
+          ${br?.open_errors_count ? `<button type="button" class="btn-outline btn-sm" id="home-goto-errors">${icon('alertTriangle', 13)} ${br.open_errors_count} erreur(s)</button>` : ''}
           <button type="button" class="btn-primary btn-sm" id="home-goto-study" data-goal-view="${escapeHtml(goalView)}">${icon('bookOpen', 13)} ${cleanText(goalLabel)}</button>
         </div>
       </section>
+
+      <div class="bento-kpi-strip">
+        <div class="kpi-tile">
+          <div class="kpi-tile-lbl">${icon('flame', 13)} Série active</div>
+          <div class="kpi-tile-val">${a.serie} j</div>
+        </div>
+        <div class="kpi-tile">
+          <div class="kpi-tile-lbl">${icon('activity', 13)} Préparation</div>
+          <div class="kpi-tile-val">${br ? `${br.readiness_score}%` : '—'}</div>
+        </div>
+        <div class="kpi-tile">
+          <div class="kpi-tile-lbl">${icon('layers', 13)} Cartes FSRS dues</div>
+          <div class="kpi-tile-val">${br ? br.due_flashcards_count : 0}</div>
+        </div>
+        <div class="kpi-tile">
+          <div class="kpi-tile-lbl">${icon('bookOpen', 13)} Cours prêts</div>
+          <div class="kpi-tile-val">${a.nb_cours || 0}</div>
+        </div>
+      </div>
 
       ${reco ? `
         <section class="brain-reco-bar">
@@ -1888,6 +1909,9 @@ function toggleTheme() {
 }
 
 document.getElementById('btn-theme-toggle')?.addEventListener('click', toggleTheme);
+document.getElementById('btn-mobile-theme')?.addEventListener('click', toggleTheme);
+document.getElementById('btn-mobile-upload')?.addEventListener('click', openUploadModal);
+document.getElementById('btn-open-cmdk')?.addEventListener('click', openCommandPalette);
 document.getElementById('topbar-lang-select')?.addEventListener('change', async e => {
   await applyUILanguage(e.target.value, true);
   await renderApp();
@@ -1958,6 +1982,7 @@ populateVoicePicker();
 applyUILanguage(state.lang, false);
 applyTheme(localStorage.getItem('ap_theme') || 'light');
 initUiPolish();
+initCommandPalette(getStudioCtxExtra());
 renderApp().then(() => {
   openOnboardingWizard(getOnboardingCtx(), { force: false });
 });

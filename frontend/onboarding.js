@@ -67,7 +67,7 @@ export function openOnboardingWizard(ctx, { force = false } = {}) {
     objectif: userObj.objectif || savedPrefs.objectif || STUDY_GOALS[0].id,
     ageId: state.calibration?.ageId || '16_18',
     tier: Number(state.calibration?.currentTier) || 3,
-    prenom: userObj.prenom || 'Charles',
+    prenom: userObj.prenom || 'Apprenant',
     theme: document.documentElement.dataset.theme || 'light',
     openUploadAfter: false
   };
@@ -196,7 +196,7 @@ export function openOnboardingWizard(ctx, { force = false } = {}) {
         <div class="form-row-2" style="margin-bottom:12px;">
           <label class="field">
             <span>Ton prénom</span>
-            <input id="onboard-prenom-inp" type="text" value="${escapeHtml(draft.prenom)}" placeholder="Ex : Charles" />
+            <input id="onboard-prenom-inp" type="text" value="${escapeHtml(draft.prenom)}" placeholder="Ex : Apprenant" />
           </label>
           <div class="field">
             <span>Apparence visuelle</span>
@@ -375,7 +375,7 @@ export function openOnboardingWizard(ctx, { force = false } = {}) {
         await api('/api/utilisateur/profil', {
           method: 'POST',
           body: JSON.stringify({
-            prenom: String(draft.prenom || '').trim() || 'Charles',
+            prenom: String(draft.prenom || '').trim() || 'Apprenant',
             pays: chosenSys.pays,
             systeme_educatif: chosenSys.systeme,
             niveau: draft.niveau,

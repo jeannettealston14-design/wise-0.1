@@ -2420,12 +2420,25 @@ ${prisme_prompt ? `Focus demandé : ${prisme_prompt}` : ''}`,
         ? store.data.notions.filter(n => n.id === Number(notion_id) && n.cours_id === coursId)
         : store.data.notions.filter(n => n.cours_id === coursId);
 
+      const scopedPages = (Array.isArray(cours.pages) ? cours.pages : []).filter(p => {
+        if (notion_id && notions.length) {
+          const n = notions[0];
+          const inRange = p.page >= (n.page_debut || 1) && p.page <= (n.page_fin || n.page_debut || 999);
+          if (!inRange) return false;
+        }
+        return !/(?:table des mati[èe]res|\bsommaire\b|\btable of contents\b|(?:\.\s*){4,}\d+)/i.test(String(p.text || '').slice(0, 450));
+      });
+      const carteContext = (scopedPages.length
+        ? scopedPages.map(p => `[Page ${p.page}]\n${p.text}`).join('\n\n')
+        : String(cours.texte_nettoye || '')
+      ).slice(0, 35000);
+
       const iaRes = await appelerServiceIA({
         utilisateur: user,
         fonction: 'generation_flashcards',
-        roleSysteme: 'Crée des cartes mémoire pédagogiques (une seule idée par carte, question ouverte au recto, réponse de 3 lignes max au verso, page source exacte).',
-        contexte: cours.texte_nettoye.slice(0, 35000),
-        tache: `Génère 10 cartes mémoire couvrant : ${notions.map(n => `${n.titre} (id=${n.id}, p.${n.page_debut})`).join(', ')}.`,
+        roleSysteme: 'Crée des cartes mémoire d’examen FSRS-6 exigeantes (un concept précis par carte : mécanisme causal, condition de validité, distinction ou formule $...$ avec unités SI ; question précise au recto, réponse rigoureuse et complète en 2 à 4 phrases au verso avec vrai page_source, jamais depuis un sommaire).',
+        contexte: carteContext,
+        tache: `Génère 10 cartes mémoire FSRS approfondies couvrant : ${notions.map(n => `${n.titre} (id=${n.id}, p.${n.page_debut})`).join(', ')}.`,
         jsonSchema: {
           type: 'ARRAY',
           items: {

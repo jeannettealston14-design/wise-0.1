@@ -2,6 +2,7 @@
 import { icon, stripKeyboardEmojis } from './icons.js';
 import { computeFsrsMetrics, buildLocalDeepCognitiveDossier } from './cognitive-engine.js';
 import { renderScientificDiagramSvg, sanitizeLatexText, stripOuterMathDelimiters } from './diagram-engine.js';
+import { callGeminiFromBrowser } from './gemini-client.js';
 import { triggerWiseReaction } from './ui-polish.js';
 
 function isTocLineClean(txt) {
@@ -17,27 +18,174 @@ function formatRichSheetText(str, cleanText) {
   return cleanText(sanitizeLatexText(str || ''));
 }
 
+function formatSheetChapterLabel(title, idx, cleanText) {
+  const cleaned = cleanText(title || `Chapitre ${idx + 1}`).trim();
+  if (/^(?:chapitre|chapter|leçon|module|partie|section|unit[ée])\s+\d+/i.test(cleaned)) {
+    return cleaned;
+  }
+  return `Chapitre ${idx + 1} — ${cleaned}`;
+}
+
 function renderSheetEquationBlock(rawLatex, escapeHtml) {
   const pure = stripOuterMathDelimiters(rawLatex);
   if (!pure) return '';
   return `<div class="formula-katex-big">$$${escapeHtml(pure)}$$</div>`;
 }
 
-async function saveStudySynthesisAsNote(d, sheetObj, ctx, notionId = null) {
-  const { api, showToast, refreshCoreData } = ctx;
-  if (!d?.cours?.id || !sheetObj) return;
+function wireSheetRevealChecks(box) {
+  box.querySelectorAll('[data-reveal-check]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const idx = btn.dataset.revealCheck;
+      const ansEl = box.querySelector(`[data-check-ans="${idx}"]`);
+      if (!ansEl) return;
+      const hidden = ansEl.classList.toggle('hidden');
+      btn.textContent = hidden ? 'Voir la réponse' : 'Masquer la réponse';
+    });
+  });
+}
+
+function renderStudyDeepBlocksHtml(s, ctx, opts = {}) {
+  const { cleanText, escapeHtml } = ctx;
+  const formulaTitle = opts.formulaTitle || "Formulaire Décodé (Équations, Unités SI &amp; Mode d'emploi)";
+  return `
+    ${Array.isArray(s.tableau_comparatif) && s.tableau_comparatif.length ? `
+      <section class="study-section-card">
+        <div class="section-label"><span>${icon('layers', 13)} Distinctions Clés &amp; Comparatif Rapide</span></div>
+        <div style="overflow-x:auto;">
+          <table class="sheet-compare-table">
+            <thead>
+              <tr><th>Critère</th><th>À retenir / Cas principal</th><th>Contraste / Cas opposé</th></tr>
+            </thead>
+            <tbody>
+              ${s.tableau_comparatif.map(r => `
+                <tr>
+                  <td><strong>${formatRichSheetText(r.critere || '', cleanText)}</strong></td>
+                  <td>${formatRichSheetText(r.cas_a || '', cleanText)}</td>
+                  <td>${formatRichSheetText(r.cas_b || '', cleanText)}</td>
+                </tr>
+              `).join('')}
+            </tbody>
+          </table>
+        </div>
+      </section>
+    ` : ''}
+
+    ${Array.isArray(s.formulaire_decode) && s.formulaire_decode.length ? `
+      <section class="study-section-card">
+        <div class="section-label"><span class="tone-lbl-teal">${icon('functionSquare', 13)} ${formulaTitle}</span></div>
+        <div class="formula-decode-grid">
+          ${s.formulaire_decode.map(f => `
+            <div class="formula-decode-card">
+              <div style="font-weight:700; font-size:13.5px; color:var(--text-main);">${formatRichSheetText(f.titre_loi || 'Loi clé', cleanText)}</div>
+              ${renderSheetEquationBlock(f.equation_latex || '', escapeHtml)}
+              <div style="font-size:12.5px; line-height:1.55;"><strong>Variables &amp; SI :</strong> ${formatRichSheetText(f.variables_unites || '', cleanText)}</div>
+              ${f.quand_utiliser ? `<div style="font-size:12.5px; line-height:1.55; color:var(--text-muted);"><strong>Quand l'utiliser :</strong> ${formatRichSheetText(f.quand_utiliser, cleanText)}</div>` : ''}
+              ${f.piege_classique ? `<div style="font-size:12px; color:#b45309; background:var(--amber-soft); padding:6px 8px; border-radius:6px;"><strong>Piège :</strong> ${formatRichSheetText(f.piege_classique, cleanText)}</div>` : ''}
+            </div>
+          `).join('')}
+        </div>
+      </section>
+    ` : ''}
+
+    ${Array.isArray(s.definitions_essentielles) && s.definitions_essentielles.length ? `
+      <section class="study-section-card">
+        <div class="section-label"><span class="tone-lbl-green">${icon('bookOpen', 13)} Définitions Clés &amp; Ancrage dans le Cours</span></div>
+        <div style="display:flex; flex-direction:column; gap:10px;">
+          ${s.definitions_essentielles.map(df => `
+            <div class="formula-item" style="display:flex; justify-content:space-between; gap:12px; align-items:flex-start;">
+              <div style="flex:1;">
+                <div style="font-weight:700; font-size:13.5px; margin-bottom:3px;">${formatRichSheetText(df.terme || '', cleanText)}</div>
+                <div style="font-size:13px; line-height:1.6;">${formatRichSheetText(df.definition_claire || '', cleanText)}</div>
+                ${df.exemple_concret ? `<div style="font-size:12px; color:var(--text-muted); margin-top:4px;"><em>Exemple :</em> ${formatRichSheetText(df.exemple_concret, cleanText)}</div>` : ''}
+              </div>
+              ${df.page_source ? `<button type="button" class="btn-outline btn-xs" data-sheet-page="${df.page_source}" data-sheet-extrait="${cleanText(df.terme || '')}">${icon('crosshair', 11)} p.${df.page_source}</button>` : ''}
+            </div>
+          `).join('')}
+        </div>
+      </section>
+    ` : ''}
+
+    ${s.exemple_resolu_pas_a_pas && (s.exemple_resolu_pas_a_pas.enonce || (s.exemple_resolu_pas_a_pas.etapes_latex || []).length) ? `
+      <section class="study-section-card">
+        <div class="section-label"><span class="tone-lbl-blue">${icon('listChecks', 13)} Exemple Type Résolu Pas-à-Pas</span></div>
+        <div style="font-size:13.5px; line-height:1.6; margin-bottom:8px;"><strong>Énoncé :</strong> ${formatRichSheetText(s.exemple_resolu_pas_a_pas.enonce || '', cleanText)}</div>
+        ${s.exemple_resolu_pas_a_pas.donnees_si ? `<div style="font-size:12.5px; color:var(--text-muted); margin-bottom:8px;"><strong>Données SI :</strong> ${formatRichSheetText(s.exemple_resolu_pas_a_pas.donnees_si, cleanText)}</div>` : ''}
+        <div style="display:flex; flex-direction:column; gap:6px;">
+          ${(s.exemple_resolu_pas_a_pas.etapes_latex || []).map(st => renderSheetEquationBlock(st, escapeHtml) || `<div style="font-size:13px;">${formatRichSheetText(st, cleanText)}</div>`).join('')}
+        </div>
+        ${s.exemple_resolu_pas_a_pas.conclusion ? `<div style="margin-top:8px; padding:8px 10px; border-radius:6px; background:var(--green-soft); font-size:13px;"><strong>Conclusion :</strong> ${formatRichSheetText(s.exemple_resolu_pas_a_pas.conclusion, cleanText)}</div>` : ''}
+      </section>
+    ` : ''}
+
+    ${(Array.isArray(s.pieges_examen) && s.pieges_examen.length) || (Array.isArray(s.auto_test_flash) && s.auto_test_flash.length) ? `
+      <div class="bento-grid-2">
+        ${Array.isArray(s.pieges_examen) && s.pieges_examen.length ? `
+          <section class="study-section-card tone-amber">
+            <div class="section-label"><span class="tone-lbl-amber">${icon('alertTriangle', 13)} Pièges fréquents en examen</span></div>
+            <ul style="margin:0; padding-left:18px; font-size:13px; line-height:1.65;">
+              ${s.pieges_examen.map(p => `<li>${formatRichSheetText(p, cleanText)}</li>`).join('')}
+            </ul>
+          </section>
+        ` : ''}
+
+        ${Array.isArray(s.auto_test_flash) && s.auto_test_flash.length ? `
+          <section class="study-section-card tone-green">
+            <div class="section-label"><span class="tone-lbl-green">${icon('checkCircle', 13)} Mini Auto-Test (Mémorisation active)</span></div>
+            <div style="display:flex; flex-direction:column; gap:10px;">
+              ${s.auto_test_flash.map((qa, idx) => `
+                <div class="flash-check-item">
+                  <div style="font-size:13px; font-weight:600; margin-bottom:5px;">${idx + 1}. ${formatRichSheetText(qa.question || '', cleanText)}</div>
+                  <div class="flash-check-answer hidden" data-check-ans="${idx}">${formatRichSheetText(qa.reponse_cachee || '', cleanText)} ${qa.page_source ? `<span class="subtle-badge">p.${qa.page_source}</span>` : ''}</div>
+                  <button type="button" class="btn-outline btn-xs" data-reveal-check="${idx}">Voir la réponse</button>
+                </div>
+              `).join('')}
+            </div>
+          </section>
+        ` : ''}
+      </div>
+    ` : ''}
+  `;
+}
+
+function formatStudySynthesisToMarkdown(sheetObj) {
+  if (!sheetObj) return '';
+  const planLines = (sheetObj.plan_structure || []).map(sec => {
+    const bullets = Array.isArray(sec.points_cles) && sec.points_cles.length
+      ? `\n${sec.points_cles.map(pk => `  - ${pk}`).join('\n')}`
+      : '';
+    return `- **${sec.numero || ''} ${sec.titre_section || 'Section'}** : ${sec.synthese_claire || ''}${bullets}`;
+  });
+  const defLines = (sheetObj.definitions_essentielles || []).map(
+    df => `- **${df.terme || 'Terme'}** : ${df.definition_claire || ''}${df.exemple_concret ? ` *(Ex : ${df.exemple_concret})*` : ''}`
+  );
   const formLines = (sheetObj.formulaire_decode || []).map(
-    f => `- **${f.titre_loi || 'Loi'}** : $${stripOuterMathDelimiters(f.equation_latex || '')}$ (${f.variables_unites || ''})`
+    f => `- **${f.titre_loi || 'Loi'}** : $$${stripOuterMathDelimiters(f.equation_latex || '')}$$ — ${f.variables_unites || ''}${f.quand_utiliser ? ` | *Usage :* ${f.quand_utiliser}` : ''}${f.piege_classique ? ` | *Piège :* ${f.piege_classique}` : ''}`
   );
   const prioLines = (sheetObj.priorites_examen || []).map(
     p => `- [${p.niveau_priorite || 'Utile'}] ${p.point}`
   );
-  const body = [
-    sheetObj.resume_executif || '',
+  const ex = sheetObj.exemple_resolu_pas_a_pas;
+  const exBlock = ex && (ex.enonce || (ex.etapes_latex || []).length)
+    ? `\n### Exemple résolu pas-à-pas\n**Énoncé :** ${ex.enonce || ''}${ex.donnees_si ? `\n*Données SI :* ${ex.donnees_si}` : ''}\n${(ex.etapes_latex || []).map(s => `- ${s}`).join('\n')}${ex.conclusion ? `\n**Conclusion :** ${ex.conclusion}` : ''}`
+    : '';
+  const trapLines = (sheetObj.pieges_examen || []).map(t => `- ${t}`);
+
+  return [
+    sheetObj.resume_executif || sheetObj.ancrage_concret || '',
     sheetObj.analogie_intuition ? `\n**Intuition :** ${sheetObj.analogie_intuition}` : '',
-    prioLines.length ? `\n**Priorités aux examens :**\n${prioLines.join('\n')}` : '',
-    formLines.length ? `\n**Formulaire clé :**\n${formLines.join('\n')}` : ''
-  ].filter(Boolean).join('\n');
+    planLines.length ? `\n### Plan approfondi\n${planLines.join('\n')}` : '',
+    defLines.length ? `\n### Définitions rigoureuses\n${defLines.join('\n')}` : '',
+    formLines.length ? `\n### Formulaire & Relations SI\n${formLines.join('\n')}` : '',
+    exBlock,
+    prioLines.length ? `\n### Priorités aux examens\n${prioLines.join('\n')}` : '',
+    trapLines.length ? `\n### Pièges critiques à éviter\n${trapLines.join('\n')}` : ''
+  ].filter(Boolean).join('\n').trim();
+}
+
+async function saveStudySynthesisAsNote(d, sheetObj, ctx, notionId = null) {
+  const { api, showToast, refreshCoreData } = ctx;
+  if (!d?.cours?.id || !sheetObj) return;
+  const body = formatStudySynthesisToMarkdown(sheetObj);
 
   const res = await api('/api/notes', {
     method: 'POST',
@@ -45,13 +193,13 @@ async function saveStudySynthesisAsNote(d, sheetObj, ctx, notionId = null) {
       cours_id: d.cours.id,
       notion_id: notionId || null,
       titre: String(sheetObj.titre || d.cours.titre).slice(0, 95),
-      contenu: body.slice(0, 3500)
+      contenu: body.slice(0, 8000)
     })
   });
   if (res.note) {
     d.notes_perso = [res.note, ...(d.notes_perso || [])];
     if (ctx.sensory) ctx.sensory.playEarcon('success');
-    showToast('Synthèse enregistrée dans Mes notes.');
+    showToast('Synthèse approfondie enregistrée dans Mes notes.');
     refreshCoreData().catch(() => {});
   }
 }
@@ -81,18 +229,25 @@ export async function renderFichesAndDossiersHubModule(root, ctx) {
 
   root.innerHTML = `
     <div class="page-wrap">
-      <div class="card" style="margin-bottom:14px; padding:12px 16px; display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap;">
+      <div class="studio-header">
+        <div>
+          <h1 class="studio-title">${icon('layers', 18)} Fiches &amp; Dossiers</h1>
+          <p class="studio-subtitle">${cleanText(d.cours.titre)} • ${d.notions.length} chapitre(s) • ${notesCount} note(s) • ${d.cartes_count || 0} carte(s)</p>
+        </div>
+        <a href="/api/cours/${d.cours.id}/export-markdown" download="wise-cours-${d.cours.id}.md" class="btn-outline btn-xs" style="text-decoration:none;">
+          ${icon('fileText', 12)} Export .md
+        </a>
+      </div>
+
+      <div class="card" style="margin-bottom:14px; padding:10px 14px; display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap;">
         <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
-          ${icon('bookOpen', 15)}
-          <select id="fiches-course-sel" class="course-select-clean">
+          ${icon('bookOpen', 14)}
+          <select id="fiches-course-sel" class="compact-select">
             ${allReady.map(c => `<option value="${c.id}" ${c.id === d.cours.id ? 'selected' : ''}>${cleanText(c.titre)}</option>`).join('')}
           </select>
-          <select id="fiches-notion-sel" class="field" style="padding:5px 10px; border-radius:6px; background:var(--bg-muted); border:1px solid var(--border); font-size:12.5px;">
-            ${d.notions.map((n, i) => `<option value="${n.id}" ${n.id === state.activeNotionId ? 'selected' : ''}>Chapitre ${i + 1} — ${cleanText(n.titre)} (p. ${n.page_debut})</option>`).join('')}
+          <select id="fiches-notion-sel" class="compact-select">
+            ${d.notions.map((n, i) => `<option value="${n.id}" ${n.id === state.activeNotionId ? 'selected' : ''}>${formatSheetChapterLabel(n.titre, i, cleanText)} (p. ${n.page_debut})</option>`).join('')}
           </select>
-          <a href="/api/cours/${d.cours.id}/export-markdown" download="wise-cours-${d.cours.id}.md" class="btn-outline btn-xs" style="text-decoration:none;">
-            ${icon('fileText', 12)} Export .md
-          </a>
         </div>
 
         <div class="toolbar-segments">
@@ -158,8 +313,8 @@ export async function renderVisualChapterSheetModule(box, d, ctx, hideSelector =
           <button type="button" class="btn-outline btn-xs" id="vs-open-pdf">${icon('crosshair', 12)} Voir Page ${activeNotion?.page_debut || 1} dans le PDF</button>
         </div>
       ` : `
-        <select id="vs-select-notion" class="field" style="padding:6px 10px; border-radius:6px; background:var(--bg-input); border:1px solid var(--border-strong); flex:1;">
-          ${d.notions.map(n => `<option value="${n.id}" ${n.id === activeNotion?.id ? 'selected' : ''}>${cleanText(n.titre)} (p. ${n.page_debut})</option>`).join('')}
+        <select id="vs-select-notion" class="compact-select" style="flex:1; min-width:220px;">
+          ${d.notions.map((n, i) => `<option value="${n.id}" ${n.id === activeNotion?.id ? 'selected' : ''}>${formatSheetChapterLabel(n.titre, i, cleanText)} (p. ${n.page_debut})</option>`).join('')}
         </select>
       `}
       <div style="display:flex; gap:6px; flex-wrap:wrap;">
@@ -191,15 +346,7 @@ export async function renderVisualChapterSheetModule(box, d, ctx, hideSelector =
     });
   });
 
-  box.querySelectorAll('[data-reveal-check]').forEach(btn => {
-    btn.addEventListener('click', () => {
-      const idx = btn.dataset.revealCheck;
-      const ansEl = box.querySelector(`[data-check-ans="${idx}"]`);
-      if (!ansEl) return;
-      const hidden = ansEl.classList.toggle('hidden');
-      btn.textContent = hidden ? 'Voir la réponse' : 'Masquer la réponse';
-    });
-  });
+  wireSheetRevealChecks(box);
 
   const mmdBox = box.querySelector('#vs-mermaid-box');
   if (sheet?.mermaid_code) renderMermaidInBoxModule(mmdBox, sheet.mermaid_code, escapeHtml);
@@ -429,100 +576,7 @@ function renderRichStudySheetHtml(s, ctx) {
 
       ${s.schema_diagram ? renderScientificDiagramSvg(s.schema_diagram) : ''}
 
-      ${Array.isArray(s.tableau_comparatif) && s.tableau_comparatif.length ? `
-        <section class="study-section-card">
-          <div class="section-label"><span>${icon('layers', 13)} Distinctions Clés &amp; Comparatif Rapide</span></div>
-          <div style="overflow-x:auto;">
-            <table class="sheet-compare-table">
-              <thead>
-                <tr><th>Critère</th><th>À retenir / Cas principal</th><th>Contraste / Cas opposé</th></tr>
-              </thead>
-              <tbody>
-                ${s.tableau_comparatif.map(r => `
-                  <tr>
-                    <td><strong>${formatRichSheetText(r.critere || '', cleanText)}</strong></td>
-                    <td>${formatRichSheetText(r.cas_a || '', cleanText)}</td>
-                    <td>${formatRichSheetText(r.cas_b || '', cleanText)}</td>
-                  </tr>
-                `).join('')}
-              </tbody>
-            </table>
-          </div>
-        </section>
-      ` : ''}
-
-      ${Array.isArray(s.formulaire_decode) && s.formulaire_decode.length ? `
-        <section class="study-section-card">
-          <div class="section-label"><span class="tone-lbl-teal">${icon('functionSquare', 13)} Formulaire Décodé (Équations, Unités SI &amp; Mode d'emploi)</span></div>
-          <div class="formula-decode-grid">
-            ${s.formulaire_decode.map(f => `
-              <div class="formula-decode-card">
-                <div style="font-weight:700; font-size:13.5px; color:var(--text-main);">${formatRichSheetText(f.titre_loi || 'Loi clé', cleanText)}</div>
-                ${renderSheetEquationBlock(f.equation_latex || '', escapeHtml)}
-                <div style="font-size:12.5px; line-height:1.55;"><strong>Variables &amp; SI :</strong> ${formatRichSheetText(f.variables_unites || '', cleanText)}</div>
-                ${f.quand_utiliser ? `<div style="font-size:12.5px; line-height:1.55; color:var(--text-muted);"><strong>Quand l'utiliser :</strong> ${formatRichSheetText(f.quand_utiliser, cleanText)}</div>` : ''}
-                ${f.piege_classique ? `<div style="font-size:12px; color:#b45309; background:var(--amber-soft); padding:6px 8px; border-radius:6px;"><strong>Piège :</strong> ${formatRichSheetText(f.piege_classique, cleanText)}</div>` : ''}
-              </div>
-            `).join('')}
-          </div>
-        </section>
-      ` : ''}
-
-      ${Array.isArray(s.definitions_essentielles) && s.definitions_essentielles.length ? `
-        <section class="study-section-card">
-          <div class="section-label"><span class="tone-lbl-green">${icon('bookOpen', 13)} Définitions Clés &amp; Ancrage dans le Cours</span></div>
-          <div style="display:flex; flex-direction:column; gap:10px;">
-            ${s.definitions_essentielles.map(df => `
-              <div class="formula-item" style="display:flex; justify-content:space-between; gap:12px; align-items:flex-start;">
-                <div style="flex:1;">
-                  <div style="font-weight:700; font-size:13.5px; margin-bottom:3px;">${formatRichSheetText(df.terme || '', cleanText)}</div>
-                  <div style="font-size:13px; line-height:1.6;">${formatRichSheetText(df.definition_claire || '', cleanText)}</div>
-                  ${df.exemple_concret ? `<div style="font-size:12px; color:var(--text-muted); margin-top:4px;"><em>Exemple :</em> ${formatRichSheetText(df.exemple_concret, cleanText)}</div>` : ''}
-                </div>
-                ${df.page_source ? `<button type="button" class="btn-outline btn-xs" data-sheet-page="${df.page_source}" data-sheet-extrait="${cleanText(df.terme || '')}">${icon('crosshair', 11)} p.${df.page_source}</button>` : ''}
-              </div>
-            `).join('')}
-          </div>
-        </section>
-      ` : ''}
-
-      ${s.exemple_resolu_pas_a_pas && (s.exemple_resolu_pas_a_pas.enonce || (s.exemple_resolu_pas_a_pas.etapes_latex || []).length) ? `
-        <section class="study-section-card">
-          <div class="section-label"><span class="tone-lbl-blue">${icon('listChecks', 13)} Exemple Type Résolu Pas-à-Pas</span></div>
-          <div style="font-size:13.5px; line-height:1.6; margin-bottom:8px;"><strong>Énoncé :</strong> ${formatRichSheetText(s.exemple_resolu_pas_a_pas.enonce || '', cleanText)}</div>
-          ${s.exemple_resolu_pas_a_pas.donnees_si ? `<div style="font-size:12.5px; color:var(--text-muted); margin-bottom:8px;"><strong>Données SI :</strong> ${formatRichSheetText(s.exemple_resolu_pas_a_pas.donnees_si, cleanText)}</div>` : ''}
-          <div style="display:flex; flex-direction:column; gap:6px;">
-            ${(s.exemple_resolu_pas_a_pas.etapes_latex || []).map(st => renderSheetEquationBlock(st, escapeHtml) || `<div style="font-size:13px;">${formatRichSheetText(st, cleanText)}</div>`).join('')}
-          </div>
-          ${s.exemple_resolu_pas_a_pas.conclusion ? `<div style="margin-top:8px; padding:8px 10px; border-radius:6px; background:var(--green-soft); font-size:13px;"><strong>Conclusion :</strong> ${formatRichSheetText(s.exemple_resolu_pas_a_pas.conclusion, cleanText)}</div>` : ''}
-        </section>
-      ` : ''}
-
-      <div class="bento-grid-2">
-        ${Array.isArray(s.pieges_examen) && s.pieges_examen.length ? `
-          <section class="study-section-card tone-amber">
-            <div class="section-label"><span class="tone-lbl-amber">${icon('alertTriangle', 13)} Pièges fréquents en examen</span></div>
-            <ul style="margin:0; padding-left:18px; font-size:13px; line-height:1.65;">
-              ${s.pieges_examen.map(p => `<li>${formatRichSheetText(p, cleanText)}</li>`).join('')}
-            </ul>
-          </section>
-        ` : ''}
-
-        ${Array.isArray(s.auto_test_flash) && s.auto_test_flash.length ? `
-          <section class="study-section-card tone-green">
-            <div class="section-label"><span class="tone-lbl-green">${icon('checkCircle', 13)} Mini Auto-Test (Mémorisation active)</span></div>
-            <div style="display:flex; flex-direction:column; gap:10px;">
-              ${s.auto_test_flash.map((qa, idx) => `
-                <div class="flash-check-item">
-                  <div style="font-size:13px; font-weight:600; margin-bottom:5px;">${idx + 1}. ${formatRichSheetText(qa.question || '', cleanText)}</div>
-                  <div class="flash-check-answer hidden" data-check-ans="${idx}">${formatRichSheetText(qa.reponse_cachee || '', cleanText)} ${qa.page_source ? `<span class="subtle-badge">p.${qa.page_source}</span>` : ''}</div>
-                  <button type="button" class="btn-outline btn-xs" data-reveal-check="${idx}">Voir la réponse</button>
-                </div>
-              `).join('')}
-            </div>
-          </section>
-        ` : ''}
-      </div>
+      ${renderStudyDeepBlocksHtml(s, ctx, { formulaTitle: "Formulaire Décodé (Équations, Unités SI &amp; Mode d'emploi)" })}
     </div>
   `;
 }
@@ -538,11 +592,11 @@ export async function renderDeepCognitiveDossierModule(box, d, ctx, inHub = fals
   box.innerHTML = `
     <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap; margin-bottom:12px;">
       <div style="display:flex; gap:6px; align-items:center; flex-wrap:wrap;">
-        <select id="res-scope-sel" style="padding:5px 9px; border-radius:6px; background:var(--bg-input); border:1px solid var(--border-strong); font-size:12px;">
+        <select id="res-scope-sel" class="compact-select">
           <option value="chapitre" ${state.resumeScope !== 'cours' ? 'selected' : ''}>Chapitre actif</option>
           <option value="cours" ${state.resumeScope === 'cours' ? 'selected' : ''}>Cours entier</option>
         </select>
-        <select id="res-len-sel" style="padding:5px 9px; border-radius:6px; background:var(--bg-input); border:1px solid var(--border-strong); font-size:12px;">
+        <select id="res-len-sel" class="compact-select">
           <option value="detaille" ${lengthMode === 'detaille' ? 'selected' : ''}>Résumé complet A→Z</option>
           <option value="court" ${lengthMode === 'court' ? 'selected' : ''}>Synthèse courte</option>
         </select>
@@ -578,10 +632,8 @@ export async function renderDeepCognitiveDossierModule(box, d, ctx, inHub = fals
   box.querySelector('#btn-save-dossier-note')?.addEventListener('click', async () => {
     const payload = persisted || buildLocalDeepCognitiveDossier(d, scope || d.notions[0], state.calibration);
     await saveStudySynthesisAsNote(d, {
-      titre: payload.titre || `Résumé — ${scope?.titre || d.cours.titre}`,
-      resume_executif: payload.resume_executif || payload.ancrage_concret || '',
-      analogie_intuition: payload.analogie_intuition || '',
-      formulaire_decode: payload.formulaire_decode || []
+      ...payload,
+      titre: payload.titre || `Résumé — ${scope?.titre || d.cours.titre}`
     }, ctx, scope?.id);
   });
   box.querySelector('#dc-jump-pdf')?.addEventListener('click', () => {
@@ -595,6 +647,7 @@ export async function renderDeepCognitiveDossierModule(box, d, ctx, inHub = fals
     });
   });
 
+  wireSheetRevealChecks(box);
   renderMathInElementSafe(box.querySelector('#resume-reader-stage'));
 
   box.querySelector('#btn-gen-deep-dossier')?.addEventListener('click', async e => {
@@ -687,20 +740,7 @@ function renderReadingPlanHtml(r, ctx) {
         </section>
       ` : ''}
 
-      ${Array.isArray(r.formulaire_decode) && r.formulaire_decode.length ? `
-        <section class="study-section-card">
-          <div class="section-label"><span class="tone-lbl-teal">${icon('functionSquare', 13)} Lois &amp; Relations Clés</span></div>
-          <div class="formula-decode-grid">
-            ${r.formulaire_decode.map(f => `
-              <div class="formula-decode-card">
-                <div style="font-weight:700; font-size:13.5px;">${formatRichSheetText(f.titre_loi || '', cleanText)}</div>
-                ${renderSheetEquationBlock(f.equation_latex || '', escapeHtml)}
-                <div style="font-size:12.5px;">${formatRichSheetText(f.variables_unites || '', cleanText)}</div>
-              </div>
-            `).join('')}
-          </div>
-        </section>
-      ` : ''}
+      ${renderStudyDeepBlocksHtml(r, ctx, { formulaTitle: 'Lois, Formules &amp; Mécanismes Clés' })}
     </div>
   `;
 }
@@ -751,8 +791,9 @@ function renderPersonalNotesEditor(box, d, ctx) {
             <span>Contenu structuré (supporte les formules $...$ et $$...$$)</span>
             <textarea id="note-body-inp" rows="9" class="exam-answer-pad" style="min-height:180px;" placeholder="Écris tes repères personnels sur ce chapitre…" required>${escapeHtml(editing?.contenu || '')}</textarea>
           </label>
-          <div style="display:flex; gap:8px;">
+          <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center;">
             <button type="submit" class="btn-primary btn-sm">${icon('checkCircle', 13)} ${editing ? 'Mettre à jour la note' : 'Enregistrer la note'}</button>
+            <button type="button" class="btn-outline btn-sm" id="btn-deepen-note-ia">${icon('sparkles', 13)} Approfondir &amp; Structurer (IA)</button>
           </div>
         </form>
       </section>
@@ -760,12 +801,15 @@ function renderPersonalNotesEditor(box, d, ctx) {
       <section class="card" id="personal-notes-saved-list">
         <div class="section-label"><span>${icon('layers', 13)} Notes sauvegardées sur ce cours (${notes.length})</span></div>
         ${notes.length === 0
-          ? `<div style="color:var(--text-muted); font-size:13px;">Aucune note personnelle sur ce document. Surligne un passage dans Étude PDF ou rédige ci-contre.</div>`
+          ? `<div style="color:var(--text-muted); font-size:13px;">Aucune note personnelle sur ce document. Surligne un passage dans Étude PDF, rédige un brouillon puis clique sur « Approfondir &amp; Structurer (IA) ».</div>`
           : notes.map(n => `
               <div class="list-row" style="align-items:flex-start;">
                 <div style="flex:1; min-width:0; cursor:pointer;" data-edit-note="${n.id}">
-                  <div style="font-weight:600; font-size:13px;">${cleanText(n.titre)}</div>
-                  <div style="font-size:12.5px; color:var(--text-muted); white-space:pre-wrap; margin-top:3px;">${formatRichSheetText(String(n.contenu || '').slice(0, 260), cleanText)}</div>
+                  <div style="display:flex; justify-content:space-between; gap:8px; align-items:center;">
+                    <span style="font-weight:600; font-size:13px;">${cleanText(n.titre)}</span>
+                    <span class="subtle-badge">${String(n.contenu || '').length} car.</span>
+                  </div>
+                  <div style="font-size:12.5px; color:var(--text-muted); white-space:pre-wrap; margin-top:4px; line-height:1.55;">${formatRichSheetText(String(n.contenu || '').slice(0, 420), cleanText)}${String(n.contenu || '').length > 420 ? '…' : ''}</div>
                 </div>
                 <div style="display:flex; gap:4px;">
                   <button type="button" class="btn-outline btn-xs" data-edit-note="${n.id}">Éditer</button>
@@ -783,6 +827,77 @@ function renderPersonalNotesEditor(box, d, ctx) {
   box.querySelector('#note-new-btn')?.addEventListener('click', () => {
     state.editingNoteId = null;
     renderPersonalNotesEditor(box, d, ctx);
+  });
+
+  box.querySelector('#btn-deepen-note-ia')?.addEventListener('click', async e => {
+    const btn = e.currentTarget;
+    const titleInp = box.querySelector('#note-title-inp');
+    const bodyInp = box.querySelector('#note-body-inp');
+    const draftTitle = (titleInp?.value || activeNotion?.titre || d.cours.titre || '').trim();
+    const draftBody = (bodyInp?.value || '').trim();
+    const startP = activeNotion?.page_debut || 1;
+    const endP = Math.min(d.cours.nb_pages || startP + 6, activeNotion?.page_fin || startP + 6);
+    const sourceSlice = (d.cours.pages || [])
+      .filter(p => p.page >= startP && p.page <= endP)
+      .map(p => `[Page ${p.page}]\n${String(p.text || '').split('\n').filter(l => !isTocLineClean(l)).join('\n')}`)
+      .join('\n\n')
+      .slice(0, 7000);
+
+    btn.disabled = true;
+    const origLabel = btn.innerHTML;
+    btn.textContent = 'Approfondissement en cours…';
+
+    try {
+      let deepened = '';
+      const llmFn = ctx.callGeminiFromBrowser || callGeminiFromBrowser;
+      try {
+        const aiRes = await llmFn({
+          fonction: 'approfondissement_notes',
+          systemInstruction:
+            "Tu es un professeur agrégé et chercheur en pédagogie cognitive. Transforme des notes brutes ou un thème de cours en notes d'étude extrêmement approfondies, rigoureuses et directement exploitables en examen (zéro phrase creuse, zéro résumé de surface). Utilise Markdown structuré + formules LaTeX propres ($...$ et $$...$$). Inclus systématiquement : (1) Mécanismes profonds & logique causale (pourquoi et comment), (2) Définitions formelles + domaine de validité, (3) Formules & relations clés avec unités SI, (4) Un exemple concret ou numérique résolu étape par étape sans saut, (5) Pièges d'examen & nuances critiques.",
+          userPrompt:
+            `Cours : ${d.cours.titre}\nChapitre : ${activeNotion?.titre || 'Général'} (pages ${startP}–${endP})\nTitre de note : ${draftTitle}\n` +
+            (draftBody ? `\nBrouillon / notes actuelles à enrichir :\n${draftBody}\n` : '\nAucun brouillon : produis une note maîtresse complète sur ce chapitre.\n') +
+            `\nExtrait fidèle du document PDF :\n${sourceSlice || activeNotion?.resume || ''}`,
+          temperature: 0.35
+        });
+        deepened = String(aiRes?.rawText || (typeof aiRes?.data === 'string' ? aiRes.data : '') || '').trim();
+      } catch {
+        // Bascule fiable sur le moteur structuré backend si le relais direct n'est pas configuré
+      }
+
+      if (deepened.length < 120) {
+        const res = await api('/api/fiches-studio/generer-fiche', {
+          method: 'POST',
+          body: JSON.stringify({
+            cours_id: d.cours.id,
+            notion_id: activeNotion?.id || null,
+            mode: 'resume_cours',
+            longueur: 'detaille',
+            tier: state.calibration.currentTier,
+            langue: state.lang
+          })
+        });
+        const fromFiche = formatStudySynthesisToMarkdown(res.fiche);
+        deepened = draftBody ? `${draftBody}\n\n---\n\n${fromFiche}` : fromFiche;
+      }
+
+      if (bodyInp && deepened) {
+        bodyInp.value = deepened.slice(0, 8000);
+        bodyInp.focus();
+        if (ctx.sensory) ctx.sensory.playEarcon('success');
+        showToast('Note approfondie et structurée — pense à cliquer sur Enregistrer.');
+      } else {
+        showToast('Impossible d’approfondir cette note pour le moment.');
+      }
+    } catch (err) {
+      showToast(err.message || 'Erreur lors de l’approfondissement de la note.');
+    } finally {
+      if (btn.isConnected) {
+        btn.disabled = false;
+        btn.innerHTML = origLabel;
+      }
+    }
   });
 
   box.querySelector('#form-personal-note')?.addEventListener('submit', async e => {
@@ -833,12 +948,20 @@ async function renderFlashcardsCenterModule(box, d, ctx) {
   if (!state.fsrsSessionStats) {
     state.fsrsSessionStats = { reviewed: 0, correct: 0, illusions: 0 };
   }
-  if (!state.flashcards.length || state.flashcards[0]?.cours_id !== d.cours.id) {
-    const res = await api(`/api/cours/${d.cours.id}/cartes`);
-    state.flashcards = res.cartes_seance || [];
-    state.fcIndex = 0;
-    state.fcFlipped = false;
-    state.fcConfidence = null;
+  const shouldLoadDeck = state.fcCourseId !== d.cours.id;
+  if (shouldLoadDeck) {
+    try {
+      const res = await api(`/api/cours/${d.cours.id}/cartes`);
+      state.flashcards = res.cartes_seance || [];
+      state.fcCourseId = d.cours.id;
+      state.fcIndex = 0;
+      state.fcFlipped = false;
+      state.fcConfidence = null;
+      if (typeof res.total_cartes === 'number') d.cartes_count = res.total_cartes;
+    } catch (err) {
+      state.flashcards = [];
+      showToast(err.message || 'Impossible de charger les cartes FSRS.');
+    }
   }
   const card = state.flashcards[state.fcIndex];
   const fsrs = card ? computeFsrsMetrics(card) : null;
@@ -853,14 +976,30 @@ async function renderFlashcardsCenterModule(box, d, ctx) {
         <span class="fsrs-stat-pill ${st.illusions > 0 ? 'warn' : ''}">Illusions détectées : <strong>${st.illusions}</strong></span>
       </div>
       <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:12px; flex-wrap:wrap; gap:8px;">
-        <div style="display:flex; gap:6px; align-items:center;">
+        <div style="display:flex; gap:6px; align-items:center; flex-wrap:wrap;">
           <span style="font-weight:600; font-size:13px;">Carte ${state.flashcards.length ? state.fcIndex + 1 : 0} / ${state.flashcards.length}</span>
           ${fsrs ? `<span class="subtle-badge">FSRS-6 • D:${fsrs.difficulty} • Stabilité : ${fsrs.stability}j • Rappel : ${fsrs.retrievability}%</span>` : ''}
         </div>
-        <button type="button" class="btn-outline btn-sm" id="fc-gen-ai">${icon('plus', 13)} Générer 10 cartes</button>
+        <div style="display:flex; gap:6px; flex-wrap:wrap;">
+          <button type="button" class="btn-outline btn-sm" id="fc-reload-deck">${icon('refreshCw', 13)} Recharger</button>
+          <button type="button" class="btn-outline btn-sm" id="fc-gen-ai">${icon('plus', 13)} Générer 10 cartes IA</button>
+        </div>
       </div>
       ${!card
-        ? `<div class="card"><div style="color:var(--text-muted);">Aucune carte en attente pour cette séance.</div></div>`
+        ? `
+          <div class="card" style="text-align:center; padding:26px 20px;">
+            <div style="font-weight:600; font-size:15px; margin-bottom:6px;">${st.reviewed > 0 ? 'Séance FSRS terminée !' : 'Aucune carte en attente sur ce cours'}</div>
+            <div style="color:var(--text-muted); font-size:13px; margin-bottom:14px;">
+              ${st.reviewed > 0
+                ? `Tu as complété cette série (${st.correct}/${st.reviewed} rappels réussis). Génère de nouvelles cartes ciblées sur le chapitre actif ou recharge ton paquet.`
+                : 'Génère 10 cartes mémoire FSRS-6 ancrées dans ce chapitre pour démarrer le rappel actif.'}
+            </div>
+            <div style="display:flex; gap:8px; justify-content:center; flex-wrap:wrap;">
+              <button type="button" class="btn-primary btn-sm" id="fc-gen-empty-ai">${icon('sparkles', 13)} Générer 10 cartes ciblées (IA)</button>
+              <button type="button" class="btn-outline btn-sm" id="fc-reload-empty">${icon('refreshCw', 13)} Recharger le paquet</button>
+            </div>
+          </div>
+        `
         : `
           <div class="flashcard-box" id="fc-card-click">
             <span class="subtle-badge blue" style="margin-bottom:12px;">${state.fcFlipped ? 'Réponse &amp; Explication' : 'Rappel actif'} • Page ${card.page_source || 1}</span>
@@ -908,50 +1047,102 @@ async function renderFlashcardsCenterModule(box, d, ctx) {
 
   renderMathInElementSafe(box);
 
-  box.querySelector('#fc-gen-ai')?.addEventListener('click', async e => {
-    e.currentTarget.disabled = true;
-    await api(`/api/cours/${d.cours.id}/cartes`, { method: 'POST', body: JSON.stringify({ notion_id: state.activeNotionId }) });
-    const res = await api(`/api/cours/${d.cours.id}/cartes`);
-    state.flashcards = res.cartes_seance || [];
-    state.fcIndex = 0;
-    state.fcFlipped = false;
-    state.fcConfidence = null;
-    renderFlashcardsCenterModule(box, d, ctx);
-    showToast('Nouvelles cartes FSRS créées.');
-  });
+  const reloadDeck = async btn => {
+    const orig = btn.innerHTML;
+    btn.disabled = true;
+    try {
+      const res = await api(`/api/cours/${d.cours.id}/cartes`);
+      state.flashcards = res.cartes_seance || [];
+      state.fcCourseId = d.cours.id;
+      state.fcIndex = 0;
+      state.fcFlipped = false;
+      state.fcConfidence = null;
+      if (typeof res.total_cartes === 'number') d.cartes_count = res.total_cartes;
+      await renderFlashcardsCenterModule(box, d, ctx);
+      showToast(`${state.flashcards.length} carte(s) chargée(s).`);
+    } catch (err) {
+      showToast(err.message || 'Erreur lors du rechargement des cartes.');
+    } finally {
+      if (btn.isConnected) {
+        btn.disabled = false;
+        btn.innerHTML = orig;
+      }
+    }
+  };
+  box.querySelector('#fc-reload-deck')?.addEventListener('click', e => reloadDeck(e.currentTarget));
+  box.querySelector('#fc-reload-empty')?.addEventListener('click', e => reloadDeck(e.currentTarget));
+
+  const generateCards = async btn => {
+    const orig = btn.innerHTML;
+    btn.disabled = true;
+    btn.textContent = 'Création FSRS…';
+    try {
+      const postRes = await api(`/api/cours/${d.cours.id}/cartes`, {
+        method: 'POST',
+        body: JSON.stringify({ notion_id: state.activeNotionId, langue: state.lang })
+      });
+      const res = await api(`/api/cours/${d.cours.id}/cartes`);
+      state.flashcards = res.cartes_seance || [];
+      state.fcCourseId = d.cours.id;
+      state.fcIndex = 0;
+      state.fcFlipped = false;
+      state.fcConfidence = null;
+      if (typeof postRes.total === 'number') d.cartes_count = postRes.total;
+      await renderFlashcardsCenterModule(box, d, ctx);
+      const addedCount = Array.isArray(postRes.nouvelles_cartes) ? postRes.nouvelles_cartes.length : 0;
+      showToast(addedCount > 0 ? `${addedCount} nouvelle(s) carte(s) FSRS créée(s).` : 'Paquet FSRS synchronisé et prêt.');
+      refreshCoreData().catch(() => {});
+    } catch (err) {
+      showToast(err.message || 'Impossible de générer les cartes FSRS.');
+    } finally {
+      if (btn.isConnected) {
+        btn.disabled = false;
+        btn.innerHTML = orig;
+      }
+    }
+  };
+  box.querySelector('#fc-gen-ai')?.addEventListener('click', e => generateCards(e.currentTarget));
+  box.querySelector('#fc-gen-empty-ai')?.addEventListener('click', e => generateCards(e.currentTarget));
 
   box.querySelectorAll('[data-rate]').forEach(btn => {
     btn.addEventListener('click', async () => {
       const rate = btn.dataset.rate;
       const hadIllusion = (state.fcConfidence === 'Je sais' || state.fcConfidence === 'Je crois savoir') && rate === 'a_revoir';
-      state.fsrsSessionStats.reviewed += 1;
-      if (rate !== 'a_revoir') state.fsrsSessionStats.correct += 1;
-      if (hadIllusion) state.fsrsSessionStats.illusions += 1;
-      await api('/api/cartes/revision', { method: 'POST', body: JSON.stringify({ carte_id: card.id, choix: rate, duree_minutes: 1 }) });
-      if (rate === 'a_revoir') state.flashcards.push(card);
-      state.fcIndex = (state.fcIndex + 1) % Math.max(1, state.flashcards.length);
-      state.fcFlipped = false;
-      state.fcConfidence = null;
-      if (ctx.sensory) ctx.sensory.playEarcon('success');
-      if (rate === 'a_revoir') {
-        triggerWiseReaction({
-          type: 'hint',
-          title: hadIllusion ? 'Illusion repérée !' : 'On la revoit bientôt',
-          subtitle: 'Carte replacée dans ta file active.',
-          anchorEl: box
-        });
-      } else {
-        const curStreak = state.fsrsSessionStats.correct;
-        triggerWiseReaction({
-          type: curStreak >= 3 && curStreak % 3 === 0 ? 'milestone' : 'success',
-          title: rate === 'facile' ? 'Maîtrise solide !' : 'Bien retenu !',
-          subtitle: `Session FSRS : ${curStreak}/${state.fsrsSessionStats.reviewed}`,
-          streak: curStreak
-        });
+      box.querySelectorAll('[data-rate]').forEach(b => { b.disabled = true; });
+      try {
+        await api('/api/cartes/revision', { method: 'POST', body: JSON.stringify({ carte_id: card.id, choix: rate, duree_minutes: 1 }) });
+        state.fsrsSessionStats.reviewed += 1;
+        if (rate !== 'a_revoir') state.fsrsSessionStats.correct += 1;
+        if (hadIllusion) state.fsrsSessionStats.illusions += 1;
+        state.flashcards.splice(state.fcIndex, 1);
+        if (rate === 'a_revoir') state.flashcards.push(card);
+        state.fcIndex = state.flashcards.length ? state.fcIndex % state.flashcards.length : 0;
+        state.fcFlipped = false;
+        state.fcConfidence = null;
+        if (ctx.sensory) ctx.sensory.playEarcon('success');
+        if (rate === 'a_revoir') {
+          triggerWiseReaction({
+            type: 'hint',
+            title: hadIllusion ? 'Illusion repérée !' : 'On la revoit bientôt',
+            subtitle: 'Carte replacée en fin de file.',
+            anchorEl: box
+          });
+        } else {
+          const curStreak = state.fsrsSessionStats.correct;
+          triggerWiseReaction({
+            type: curStreak >= 3 && curStreak % 3 === 0 ? 'milestone' : 'success',
+            title: rate === 'facile' ? 'Maîtrise solide !' : 'Bien retenu !',
+            subtitle: `Session FSRS : ${curStreak}/${state.fsrsSessionStats.reviewed}`,
+            streak: curStreak
+          });
+        }
+        if (hadIllusion) showToast('Illusion de maîtrise détectée : carte reprogrammée pour aujourd’hui.');
+        refreshCoreData().catch(() => {});
+        await renderFlashcardsCenterModule(box, d, ctx);
+      } catch (err) {
+        box.querySelectorAll('[data-rate]').forEach(b => { b.disabled = false; });
+        showToast(err.message || 'Erreur lors de la mise à jour FSRS.');
       }
-      if (hadIllusion) showToast('Illusion de maîtrise détectée : carte reprogrammée pour aujourd’hui.');
-      refreshCoreData().catch(() => {});
-      renderFlashcardsCenterModule(box, d, ctx);
     });
   });
 }

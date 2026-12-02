@@ -93,34 +93,35 @@ export async function renderExercisesAndQuizHubModule(root, ctx) {
 
   root.innerHTML = `
     <div class="page-wrap">
-      <div class="card" style="margin-bottom:14px; padding:12px 16px; display:flex; flex-direction:column; gap:10px;">
-        <div style="display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap;">
-          <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap; flex:1; min-width:260px;">
-            ${icon('listChecks', 15)}
-            <select id="exo-course-sel" class="course-select-clean">
-              ${allReady.map(c => `<option value="${c.id}" ${c.id === d.cours.id ? 'selected' : ''}>${cleanText(c.titre)}</option>`).join('')}
-            </select>
-            <select id="exo-notion-sel" class="compact-select">
-              ${d.notions.map((n, i) => `<option value="${n.id}" ${n.id === state.activeNotionId ? 'selected' : ''}>${cleanText(formatChapterOptionLabel(n.titre, i))} (p. ${n.page_debut})</option>`).join('')}
-            </select>
-          </div>
+      <div class="studio-header">
+        <div>
+          <h1 class="studio-title">Exercices &amp; Quiz</h1>
+          <p class="studio-subtitle">Exercices d'accompagnement, sujets type Bac / Séquentiels (${cleanText(activePays)}) et quiz par paliers avec équations KaTeX.</p>
+        </div>
+        <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
+          <select id="exo-course-sel" class="compact-select" aria-label="Choisir le cours">
+            ${allReady.map(c => `<option value="${c.id}" ${c.id === d.cours.id ? 'selected' : ''}>${cleanText(c.titre)}</option>`).join('')}
+          </select>
+          <select id="exo-notion-sel" class="compact-select" aria-label="Choisir le chapitre">
+            ${d.notions.map((n, i) => `<option value="${n.id}" ${n.id === state.activeNotionId ? 'selected' : ''}>${cleanText(formatChapterOptionLabel(n.titre, i))} (p. ${n.page_debut})</option>`).join('')}
+          </select>
+        </div>
+      </div>
 
-          <div class="toolbar-segments">
-            <button type="button" class="seg-item ${state.exoMode === 'progression' ? 'active' : ''}" data-emode="progression">${icon('activity', 13)} 3 Exercices</button>
-            <button type="button" class="seg-item ${state.exoMode === 'quiz' ? 'active' : ''}" data-emode="quiz">${icon('checkCircle', 13)} Quiz progressif</button>
-            <button type="button" class="seg-item ${state.exoMode === 'erreurs' ? 'active' : ''}" data-emode="erreurs">${icon('alertTriangle', 13)} Erreurs</button>
-          </div>
+      <div style="display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap; margin-bottom:16px;">
+        <div class="perplexity-prompt-bar" style="flex:1; min-width:260px;">
+          ${icon('search', 15)}
+          <input type="text" id="exo-topic-input" list="exo-topic-datalist" value="${escapeHtml(typedTopic)}" placeholder="Tape ta leçon, ton chapitre ou une notion (ex: Force gravitationnelle, Mitose)…" />
+          <datalist id="exo-topic-datalist">
+            ${d.notions.map(n => `<option value="${escapeHtml(String(n.titre || '').replace(/\u0304/g, ''))}"></option>`).join('')}
+          </datalist>
+          <button type="button" class="btn-primary btn-sm" id="exo-apply-topic-btn">${icon('sparkles', 13)} Cibler</button>
         </div>
 
-        <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
-          <div style="position:relative; flex:2; min-width:240px;">
-            <input type="text" id="exo-topic-input" list="exo-topic-datalist" value="${escapeHtml(typedTopic)}" placeholder="Tape directement ta leçon, ton chapitre ou une notion (ex: Force gravitationnelle, Cinématique, Mitose)…" style="width:100%; height:36px; padding:6px 12px; border-radius:8px; background:var(--bg-input); border:1px solid var(--border-strong); font-size:12.5px;" />
-            <datalist id="exo-topic-datalist">
-              ${d.notions.map(n => `<option value="${escapeHtml(String(n.titre || '').replace(/\u0304/g, ''))}"></option>`).join('')}
-            </datalist>
-          </div>
-          <button type="button" class="btn-primary btn-sm" id="exo-apply-topic-btn">${icon('sparkles', 13)} Cibler cette leçon</button>
-          <span class="subtle-badge blue">${cleanText(activePays)} • Exercices d'accompagnement</span>
+        <div class="toolbar-segments">
+          <button type="button" class="seg-item ${state.exoMode === 'progression' ? 'active' : ''}" data-emode="progression">${icon('activity', 13)} 3 Exercices</button>
+          <button type="button" class="seg-item ${state.exoMode === 'quiz' ? 'active' : ''}" data-emode="quiz">${icon('checkCircle', 13)} Quiz progressif</button>
+          <button type="button" class="seg-item ${state.exoMode === 'erreurs' ? 'active' : ''}" data-emode="erreurs">${icon('alertTriangle', 13)} Erreurs</button>
         </div>
       </div>
 
@@ -195,14 +196,32 @@ async function renderExoStageModule(stageEl, d, ctx) {
   const activePays = state.accueil?.utilisateur?.pays || state.sante?.pays || 'Cameroun';
   const ladderKey = `${d.cours.id}_${activeNotion?.id || 0}_${typedTopic.slice(0, 32)}_p${state.calibration.currentTier}`;
   const ladder = state.exerciseLaddersCache[ladderKey] || buildProgressiveExerciseLadder(d, activeNotion, state.calibration, { typedTopic, pays: activePays });
+  const officialExo = state.officialPickedExo || null;
 
   stageEl.innerHTML = `
     <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:12px; flex-wrap:wrap; gap:8px;">
       <div style="font-size:12.5px; color:var(--text-muted);">
-        3 types d'exercices d'accompagnement (${cleanText(activePays)}) : <strong>1. Compréhension</strong> → <strong>2. Approfondissement &amp; Calculs</strong> → <strong>3. Situation-Problème Compétences</strong>.
+        Progression en 3 types (${cleanText(activePays)}) : <strong>1. Compréhension</strong> → <strong>2. Approfondissement &amp; Calculs</strong> → <strong>3. Compétences APC</strong>.
       </div>
-      <button type="button" class="btn-outline btn-sm" id="btn-gen-custom-ladder">${icon('sparkles', 13)} Générer 3 exercices (${cleanText(activePays)})</button>
+      <div style="display:flex; gap:8px; flex-wrap:wrap;">
+        <button type="button" class="btn-outline btn-sm" id="btn-fetch-official-exo">${icon('compass', 13)} Extraire un exercice officiel (Bac / Séquentiel)</button>
+        <button type="button" class="btn-primary btn-sm" id="btn-gen-custom-ladder">${icon('sparkles', 13)} Générer 3 exercices (${cleanText(activePays)})</button>
+      </div>
     </div>
+
+    ${officialExo ? `
+      <section class="card" style="margin-bottom:14px; border-color:var(--accent-border);">
+        <div class="section-label">
+          <span>${icon('compass', 13)} Exercice officiel extrait — ${cleanText(officialExo.titre)}</span>
+          <div style="display:flex; gap:6px; align-items:center;">
+            <span class="subtle-badge blue">${cleanText(officialExo.source_nom)} • ${cleanText(officialExo.annee_session)}</span>
+            <button type="button" class="btn-outline btn-xs" id="btn-clear-official-exo">${icon('x', 12)}</button>
+          </div>
+        </div>
+        <div style="font-size:13.5px; line-height:1.68; margin-bottom:10px;">${formatPedagogicalMathHtml(officialExo.enonce_complet, ctx)}</div>
+        ${officialExo.lien_source ? `<a href="${escapeHtml(officialExo.lien_source)}" target="_blank" rel="noopener" class="btn-outline btn-xs">Voir source officielle</a>` : ''}
+      </section>
+    ` : ''}
 
     <div style="display:flex; flex-direction:column; gap:12px;">
       ${ladder.map(ex => {
@@ -233,6 +252,45 @@ async function renderExoStageModule(stageEl, d, ctx) {
       }).join('')}
     </div>
   `;
+
+  stageEl.querySelector('#btn-clear-official-exo')?.addEventListener('click', () => {
+    state.officialPickedExo = null;
+    renderExoStageModule(stageEl, d, ctx);
+  });
+
+  stageEl.querySelector('#btn-fetch-official-exo')?.addEventListener('click', async e => {
+    const btn = e.currentTarget;
+    btn.disabled = true;
+    btn.textContent = 'Recherche officielle…';
+    try {
+      const topicFocus = typedTopic || activeNotion?.titre || '';
+      const res = await api('/api/epreuves/rechercher-en-ligne', {
+        method: 'POST',
+        body: JSON.stringify({
+          matiere: d.cours.matiere_detectee || 'Physique',
+          niveau: state.accueil?.utilisateur?.niveau || state.sante?.niveau || 'Terminale C/D',
+          theme: topicFocus,
+          pays: activePays,
+          langue: state.lang
+        })
+      });
+      const firstHit = (res.epreuves_en_ligne || []).find(x => String(x.enonce_complet || '').trim().length > 60);
+      if (firstHit) {
+        state.officialPickedExo = firstHit;
+        showToast('Exercice officiel Bac / Séquentiel extrait avec succès.');
+        renderExoStageModule(stageEl, d, ctx);
+      } else {
+        showToast('Aucune annale officielle exacte trouvée sur le web pour ce thème : clique sur « Générer 3 exercices ».');
+      }
+    } catch (err) {
+      showToast(err.message || 'Recherche officielle indisponible hors ligne.');
+    } finally {
+      if (btn.isConnected) {
+        btn.disabled = false;
+        btn.innerHTML = `${icon('compass', 13)} Extraire un exercice officiel (Bac / Séquentiel)`;
+      }
+    }
+  });
 
   stageEl.querySelectorAll('[data-exo-pdf]').forEach(b => {
     b.addEventListener('click', () => aller_a({ page: Number(b.dataset.exoPdf), notionId: activeNotion?.id, force: true }));

@@ -149,7 +149,7 @@ function createInitialDemoState() {
     utilisateurs: [
       {
         id: demoUserId,
-        prenom: 'Charles',
+        prenom: 'Apprenant',
         telephone: '+237690000000',
         pays: 'CM',
         niveau: 'Terminale',
@@ -422,6 +422,16 @@ function createInitialDemoState() {
 class LocalStore {
   constructor() {
     this.data = loadStoreFromSqlite(DB_JSON_PATH, createInitialDemoState);
+    let migrated = false;
+    for (const u of (this.data.utilisateurs || [])) {
+      if (u.prenom === 'Charles') {
+        u.prenom = 'Apprenant';
+        migrated = true;
+      }
+    }
+    if (migrated) {
+      saveStoreToSqlite(this.data);
+    }
   }
 
   nextId(key) {

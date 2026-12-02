@@ -481,24 +481,30 @@ export async function generateMasterStudySummary({
   const targetName = notion ? `Chapitre « ${notion.titre} »` : `Cours complet « ${cours.titre} »`;
   const modePrompt = mode === 'resume_cours'
     ? (longueur === 'court'
-        ? `Tu produis un RÉSUMÉ EXÉCUTIF ultra-clair et percutant de ${targetName}, lisible en 2 minutes, couvrant toutes les notions critiques sans blabla ni jargon académique creux.`
-        : `Tu produis un RÉSUMÉ DE COURS & FICHE DE LECTURE COMPLÈTE (A→Z) de ${targetName} : architecture logique complète section par section, sens réel des phénomènes/concepts, chaque définition clé expliquée clairement, toutes les formules avec mode d'emploi et exemple résolu sans saut d'étape.`)
-    : `Tu produis une FICHE DE RÉVISION D'ÉLITE « prête pour l'examen » sur ${targetName} : haute densité visuelle, zéro phrase vague, uniquement de la substance disciplinaire pure, hiérarchisée selon les vraies épreuves officielles (${user?.pays || ''} / ${user?.niveau || ''}) fournies ci-dessous, avec du LaTeX propre, des pièges d'examen et un mini auto-test actif.`;
+        ? `Tu produis une SYNTHÈSE ANALYTIQUE DE HAUT NIVEAU de ${targetName} : dense, explicative et rigoureuse (mécanismes causaux profonds, lois exactes, conditions de validité et exemple concret), zéro généralité creuse.`
+        : `Tu produis un RÉSUMÉ DE COURS & FICHE DE LECTURE APPROFONDIE (A→Z) de ${targetName} : décortique l'architecture logique complète section par section, explique les mécanismes profonds (causes -> effets -> conséquences), démontre le sens physique/disciplinaire de chaque notion, détaille chaque définition avec exemple concret, chaque formule avec unités SI et conditions d'application, et rédige un exemple type entièrement résolu sans sauter d'étape.`)
+    : `Tu produis une FICHE DE RÉVISION D'EXCELLENCE « prête pour l'examen » sur ${targetName} : exigence de professeur correcteur (${user?.pays || ''} / ${user?.niveau || ''}), profondeur conceptuelle maximale, zéro phrase vague de survol, dérivations et lois clés avec unités SI et hypothèses de validité, pièges classiques aux copies et auto-test exigeant.`;
 
   const iaRes = await appelerServiceIA({
     utilisateur: user,
     fonction: mode === 'resume_cours' ? 'generation_resume_cours_v7' : 'generation_fiche_revision_v7',
-    temperature: 0.22,
+    temperature: 0.25,
     roleSysteme: `${modePrompt}
-RÈGLES STRICTES DE QUALITÉ :
-1. Base-toi d'abord fidèlement sur les pages du PDF fournies en indiquant le vrai \`page_source\`, et appuie-toi sur les [PRIORITÉS DES ÉPREUVES OFFICIELLES EN LIGNE] pour classer chaque point en « Incontournable », « Utile » ou « Secondaire » dans \`priorites_examen\`. N'invente jamais une page.
-2. FORMATAGE LATEX PROPRE :
+RÈGLES STRICTES DE PROFONDEUR ET DE QUALITÉ :
+1. ANCRAGE SOURCE & EXAMENS : appuie-toi fidèlement sur les pages du PDF fournies avec leur vrai \`page_source\` (ne résume JAMAIS en surface ni une table des matières). Classe chaque point clé dans \`priorites_examen\` selon les [PRIORITÉS DES ÉPREUVES OFFICIELLES EN LIGNE].
+2. PROFONDEUR ANALYTIQUE OBLIGATOIRE :
+   - Dans \`plan_structure\`, produis 4 à 7 sections détaillées : chaque \`synthese_claire\` doit développer en profondeur le « comment » et le « pourquoi » (3 à 6 phrases riches, mécanisme exact, lien logique avec le reste du chapitre), accompagnée de \`points_cles\` précis et exploitables en copie.
+   - Dans \`definitions_essentielles\`, donne des définitions formelles rigoureuses avec un \`exemple_concret\` probant pour chacune.
+   - Dans \`formulaire_decode\`, détaille toutes les variables + unités SI, le domaine strict de validité (\`quand_utiliser\`) et l'erreur fréquente (\`piege_classique\`).
+   - Dans \`exemple_resolu_pas_a_pas\`, construis un véritable exercice d'application chiffré/argumenté avec \`exemple_donnees_si\`, toutes les étapes dans \`exemple_etapes_latex\` et une \`exemple_conclusion\` interprétée.
+   - Dans \`auto_test_flash\`, pose 4 à 5 vraies questions de réflexion/calcul d'examen avec des \`reponse_cachee\` détaillées.
+3. FORMATAGE LATEX PROPRE :
    - Dans \`equation_latex\` et \`exemple_etapes_latex\`, écris du LaTeX pur SANS entourer par \`$\` (ex: \`\\vec{F} = q\\,\\vec{v} \\times \\vec{B}\`).
-   - Dans les autres champs textuels, entoure les petites formules de \`$...$\`.
-3. INFOGRAPHIE SVG ANCRÉE : choisis le \`schema_type\` le plus pertinent parmi [concept_map, process_flow, vectors_forces, motion_trajectory, circuit, graph_curve, geometry, comparison_matrix, timeline_cycle, formula_triangle, scene_canvas] et remplis \`schema_config_json\` en JSON compact valide avec les grandeurs/lois RÉELLES du chapitre.
-4. Remplis toujours \`analogie_intuition\` (image mentale forte et réaliste) et \`tableau_comparatif\` (2 à 4 distinctions critiques ou cas d'application) + \`duree_lecture_min\`. Zéro emoji. Langue impérative : ${langue}.`,
+   - Dans les autres champs textuels, entoure les formules inline de \`$...$\`.
+4. INFOGRAPHIE SVG ANCRÉE : choisis le \`schema_type\` le plus pertinent parmi [concept_map, process_flow, vectors_forces, motion_trajectory, circuit, graph_curve, geometry, comparison_matrix, timeline_cycle, formula_triangle, scene_canvas] et remplis \`schema_config_json\` en JSON compact valide avec les grandeurs/lois RÉELLES du chapitre.
+5. Remplis toujours \`analogie_intuition\` (image mentale forte et rigoureuse) et \`tableau_comparatif\` (3 à 5 distinctions critiques ou cas limites) + \`duree_lecture_min\`. Zéro emoji. Langue impérative : ${langue}.`,
     contexte: contextText || String(cours.texte_nettoye || '').slice(0, 26000),
-    tache: `Construis la ${mode === 'resume_cours' ? `fiche de lecture / résumé (${longueur})` : 'fiche de révision hiérarchisée pour les examens'} pour : ${targetName}.`,
+    tache: `Construis la ${mode === 'resume_cours' ? `fiche de lecture approfondie (${longueur}) sans rien survoler` : 'fiche de révision d’examen ultra-approfondie'} pour : ${targetName}.`,
     jsonSchema: summarySchema,
     fallbackFn: () => buildLocalMasterStudySummary({ cours, notion, mode, longueur, selectedPages })
   });

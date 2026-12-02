@@ -127,6 +127,10 @@ const SVG_PATHS = {
     <circle cx="11" cy="11" r="7.5" />
     <path d="M20 20l-3.8-3.8M8 11h6" />
   `,
+  search: `
+    <circle cx="11" cy="11" r="7.5" />
+    <path d="M20.5 20.5l-4-4" />
+  `,
   volume2: `
     <polygon points="11 5 6 9 2.5 9 2.5 15 6 15 11 19 11 5" />
     <path d="M15.5 8.5a5 5 0 0 1 0 7M18.8 5.5a9 9 0 0 1 0 13" />
