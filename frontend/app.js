@@ -80,6 +80,7 @@ const state = {
   activeNotionId: null,
   // Sous-modes Étude PDF
   readerTab: 'cours', // 'cours' | 'visuel' | 'dossier'
+  studyMobilePane: 'doc', // 'doc' | 'tutor' (mobile <= 980px)
   drawerOpen: false,
   // Studio Fiches & Dossiers
   fichesMode: 'visuelles', // 'visuelles' | 'dossiers' | 'notes' | 'fsrs'
@@ -670,7 +671,11 @@ async function renderStudyWorkspace(root = document.getElementById('view-root'))
   const allReady = state.bibliotheque.cours.filter(c => c.statut === 'pret');
 
   root.innerHTML = `
-    <div class="study-split-workspace">
+    <div class="study-split-workspace" data-mobile-pane="${state.studyMobilePane || 'doc'}">
+      <div class="study-mobile-tabs" role="tablist" aria-label="Volet mobile">
+        <button type="button" class="seg-item ${(state.studyMobilePane || 'doc') === 'doc' ? 'active' : ''}" data-study-mpane="doc">${icon('fileText', 13)} Document PDF</button>
+        <button type="button" class="seg-item ${state.studyMobilePane === 'tutor' ? 'active' : ''}" data-study-mpane="tutor">${icon('sparkles', 13)} Tuteur WISE</button>
+      </div>
       <!-- VOLET GAUCHE : CADRE DU DOCUMENT PDF / GRAPHIFY / FICHES -->
       <section class="pane-frame" id="document-viewport-frame">
         <div class="pane-toolbar">
@@ -1236,6 +1241,15 @@ function bindStudyEvents(root) {
     btn.addEventListener('click', () => {
       state.readerTab = btn.dataset.stab;
       renderStudyWorkspace(root);
+    });
+  });
+
+  root.querySelectorAll('[data-study-mpane]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      state.studyMobilePane = btn.dataset.studyMpane || 'doc';
+      const splitEl = root.querySelector('.study-split-workspace');
+      if (splitEl) splitEl.dataset.mobilePane = state.studyMobilePane;
+      root.querySelectorAll('[data-study-mpane]').forEach(b => b.classList.toggle('active', b === btn));
     });
   });
 

@@ -96,13 +96,13 @@ export function renderCompositionStudio(root, ctx = _compCtx) {
       <div class="page-wrap">
         <div class="exam-bar">
           <div style="display:flex; align-items:center; gap:12px; flex-wrap:wrap;">
-            <div id="comp-clock" class="exam-clock">${state.compPaused ? 'EN PAUSE' : '04:00:00'}</div>
-            <span class="subtle-badge ${state.compPaused ? 'blue' : 'amber'}">${state.compPaused ? 'Minuteur en pause' : "Conditions d'examen"}</span>
+            <div id="comp-clock" class="exam-clock">${state.compPaused && !active.mode_concours ? 'EN PAUSE' : '04:00:00'}</div>
+            <span class="subtle-badge ${active.mode_concours ? 'amber' : (state.compPaused ? 'blue' : 'amber')}">${active.mode_concours ? 'Mode Concours • Chrono serveur bloquant' : (state.compPaused ? 'Minuteur en pause' : "Conditions d'examen")}</span>
             <span class="subtle-badge blue">${cleanText(active.titre_epreuve)}</span>
           </div>
           <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
             <span id="exam-word-count" class="subtle-badge">${countWords(draftVal)} mot(s)</span>
-            <button type="button" class="btn-outline btn-sm" id="btn-pause-comp">${icon(state.compPaused ? 'play' : 'pause', 13)} ${state.compPaused ? 'Reprendre' : 'Pause'}</button>
+            ${active.mode_concours ? '' : `<button type="button" class="btn-outline btn-sm" id="btn-pause-comp">${icon(state.compPaused ? 'play' : 'pause', 13)} ${state.compPaused ? 'Reprendre' : 'Pause'}</button>`}
             ${state.confirmStopComp ? `
               <span id="comp-stop-confirm" class="inline-confirm-pill">
                 <span>Arrêter l'épreuve ?</span>
@@ -139,22 +139,36 @@ export function renderCompositionStudio(root, ctx = _compCtx) {
 
             <div style="display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap; margin-top:8px;">
               <label class="btn-outline btn-sm" style="cursor:pointer;">
-                ${icon('camera', 14)} Joindre photo / scan manuscrit (OCR Vision)
-                <input type="file" id="input-copy-photo" accept="image/*" capture="environment" style="display:none;" />
+                ${icon('camera', 14)} Joindre photos / scans manuscrits (jusqu'à 8 pages)
+                <input type="file" id="input-copy-photo" accept="image/*" multiple style="display:none;" />
               </label>
-              <span id="copy-photo-status" style="font-size:12px; color:var(--green);">${state.stagedCopyImage ? 'Photo jointe prête pour Gemini Vision' : ''}</span>
+              <span id="copy-photo-status" style="font-size:12px; color:var(--green);">${(state.stagedCopyImages?.length || (state.stagedCopyImage ? 1 : 0)) ? `${state.stagedCopyImages?.length || 1} page(s) photo prête(s) pour Gemini Vision` : ''}</span>
             </div>
-            ${state.stagedCopyImage ? `
-              <div id="copy-photo-preview-box" style="margin-top:10px; display:flex; align-items:flex-start; gap:10px; padding:8px; border-radius:8px; background:var(--bg-muted); border:1px solid var(--border);">
-                <img id="copy-photo-thumb" src="${state.stagedCopyImage}" alt="Copie photographiée" style="max-height:92px; max-width:140px; border-radius:6px; object-fit:contain; background:#fff;" />
-                <div style="flex:1; font-size:12px; color:var(--text-muted);">
-                  Image compressée en JPEG haute lisibilité pour OCR Vision.
-                  <div style="margin-top:6px;">
-                    <button type="button" class="btn-outline btn-xs" id="btn-clear-copy-photo">${icon('x', 12)} Retirer la photo</button>
+            ${(() => {
+              const copyImgs = Array.isArray(state.stagedCopyImages) && state.stagedCopyImages.length
+                ? state.stagedCopyImages
+                : (state.stagedCopyImage ? [state.stagedCopyImage] : []);
+              if (!copyImgs.length) return '';
+              return `
+                <div id="copy-photo-preview-box" style="margin-top:10px; padding:8px; border-radius:8px; background:var(--bg-muted); border:1px solid var(--border);">
+                  <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:6px; font-size:12px; color:var(--text-muted);">
+                    <span>${copyImgs.length} / 8 page(s) manuscrite(s) compressée(s) en JPEG haute lisibilité</span>
+                    <button type="button" class="btn-outline btn-xs" id="btn-clear-copy-photo">${icon('x', 12)} Tout retirer</button>
+                  </div>
+                  <div style="display:flex; gap:8px; flex-wrap:wrap;">
+                    ${copyImgs.map((imgUrl, idx) => `
+                      <div style="position:relative; display:flex; flex-direction:column; align-items:center; gap:4px; padding:4px; border-radius:6px; background:var(--bg-surface); border:1px solid var(--border);">
+                        <img class="copy-photo-thumb" src="${imgUrl}" alt="Page ${idx + 1}" style="max-height:84px; max-width:110px; border-radius:4px; object-fit:contain; background:#fff;" />
+                        <div style="display:flex; align-items:center; gap:4px; font-size:11px;">
+                          <span>Page ${idx + 1}</span>
+                          <button type="button" class="btn-outline btn-xs" data-remove-copy-img="${idx}" title="Retirer cette page">${icon('x', 10)}</button>
+                        </div>
+                      </div>
+                    `).join('')}
                   </div>
                 </div>
-              </div>
-            ` : ''}
+              `;
+            })()}
           </div>
         </div>
       </div>
@@ -188,19 +202,32 @@ export function renderCompositionStudio(root, ctx = _compCtx) {
 
     const tick = () => {
       const el = document.getElementById('comp-clock');
-      if (state.compPaused) {
+      if (state.compPaused && !active.mode_concours) {
         if (el) el.textContent = formatClock(state.compPausedRemainingS ?? 0);
         return;
       }
       const rem = Math.max(0, Math.floor((active.fin_prevue_ms - (Date.now() + state.serverClockOffsetMs)) / 1000));
       if (el) el.textContent = formatClock(rem);
+      if (active.mode_concours && rem <= 0 && !active._concoursExpiredLocked) {
+        active._concoursExpiredLocked = true;
+        clearInterval(state.compInterval);
+        if (answerTa) answerTa.readOnly = true;
+        const valNow = (answerTa?.value || '').trim();
+        const hasImgs = (state.stagedCopyImages?.length || (state.stagedCopyImage ? 1 : 0)) > 0;
+        if (valNow.length >= 10 || hasImgs) {
+          root.querySelector('#btn-submit-exam-top')?.click();
+        } else {
+          showToast('Temps Concours écoulé ! Saisie verrouillée — remets ou annule la copie.');
+        }
+      }
     };
     tick();
-    if (!state.compPaused) {
+    if (!state.compPaused || active.mode_concours) {
       state.compInterval = setInterval(tick, 1000);
     }
 
     root.querySelector('#btn-pause-comp')?.addEventListener('click', () => {
+      if (active.mode_concours) return;
       if (!state.compPaused) {
         state.compPausedRemainingS = Math.max(0, Math.floor((active.fin_prevue_ms - (Date.now() + state.serverClockOffsetMs)) / 1000));
         state.compPaused = true;
@@ -232,6 +259,7 @@ export function renderCompositionStudio(root, ctx = _compCtx) {
       state.confirmStopComp = false;
       state.activeComp = null;
       state.stagedCopyImage = null;
+      state.stagedCopyImages = [];
       showToast('Composition arrêtée proprement.');
       await loadAndRenderComposition(root);
     });
@@ -247,40 +275,70 @@ export function renderCompositionStudio(root, ctx = _compCtx) {
       if (bodyEl) bodyEl.style.fontSize = `${state.examZoom}%`;
     });
     root.querySelector('#input-copy-photo')?.addEventListener('change', async e => {
-      const f = e.target.files?.[0];
+      const files = Array.from(e.target.files || []);
       e.target.value = '';
-      if (!f) return;
+      if (!files.length) return;
       try {
-        showToast('Préparation haute lisibilité de ta photo de copie…');
-        const { dataUrl } = await compressImageFileToJpeg(f, 1600, 0.86);
-        state.stagedCopyImage = dataUrl;
+        const current = Array.isArray(state.stagedCopyImages)
+          ? [...state.stagedCopyImages]
+          : (state.stagedCopyImage ? [state.stagedCopyImage] : []);
+        const remainingSlots = Math.max(0, 8 - current.length);
+        const batch = files.slice(0, remainingSlots);
+        if (!batch.length) {
+          showToast('Maximum 8 pages photo déjà atteintes.');
+          return;
+        }
+        showToast(`Compression haute lisibilité de ${batch.length} page(s)…`);
+        for (const f of batch) {
+          const { dataUrl } = await compressImageFileToJpeg(f, 1600, 0.86);
+          if (dataUrl) current.push(dataUrl);
+        }
+        state.stagedCopyImages = current.slice(0, 8);
+        state.stagedCopyImage = state.stagedCopyImages[0] || null;
         renderCompositionStudio(root);
-        showToast(`Photo « ${f.name} » prête pour la correction Vision.`);
+        showToast(`${state.stagedCopyImages.length} page(s) manuscrite(s) prête(s) pour Vision OCR.`);
       } catch (err) {
-        showToast(err.message || 'Impossible de charger la photo.');
+        showToast(err.message || 'Impossible de charger les photos.');
       }
+    });
+    root.querySelectorAll('[data-remove-copy-img]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const idx = Number(btn.dataset.removeCopyImg);
+        const current = Array.isArray(state.stagedCopyImages)
+          ? [...state.stagedCopyImages]
+          : (state.stagedCopyImage ? [state.stagedCopyImage] : []);
+        current.splice(idx, 1);
+        state.stagedCopyImages = current;
+        state.stagedCopyImage = current[0] || null;
+        renderCompositionStudio(root);
+      });
     });
     root.querySelector('#btn-clear-copy-photo')?.addEventListener('click', () => {
       state.stagedCopyImage = null;
+      state.stagedCopyImages = [];
       renderCompositionStudio(root);
     });
 
     root.querySelector('#btn-submit-exam-top')?.addEventListener('click', async e => {
       const btn = e.currentTarget;
       const copie_texte = root.querySelector('#exam-live-answer').value.trim();
-      if (copie_texte.length < 10 && !state.stagedCopyImage) {
-        showToast('Rédige la copie ou joins une image avant la remise.');
+      const copyImgs = Array.isArray(state.stagedCopyImages) && state.stagedCopyImages.length
+        ? state.stagedCopyImages
+        : (state.stagedCopyImage ? [state.stagedCopyImage] : []);
+      if (copie_texte.length < 10 && !copyImgs.length) {
+        showToast('Rédige la copie ou joins au moins une photo avant la remise.');
         return;
       }
       btn.disabled = true;
-      btn.textContent = state.stagedCopyImage ? 'Lecture Vision & Correction…' : 'Correction stricte…';
+      btn.textContent = copyImgs.length ? `Lecture Vision (${copyImgs.length} p.) & Correction…` : 'Correction stricte…';
 
       try {
         const graded = await api(`/api/compositions/${active.id}/rendre`, {
           method: 'POST',
           body: JSON.stringify({
             copie_texte: copie_texte || '',
-            copie_image_dataurl: state.stagedCopyImage,
+            copie_image_dataurl: copyImgs[0] || null,
+            copies_images_dataurls: copyImgs,
             langue: state.lang
           })
         });
@@ -288,6 +346,7 @@ export function renderCompositionStudio(root, ctx = _compCtx) {
         localStorage.removeItem(`wise_exam_draft_${active.id}`);
         state.activeComp = null;
         state.stagedCopyImage = null;
+        state.stagedCopyImages = [];
         state.compPaused = false;
         state.compPausedRemainingS = null;
         state.selectedGradedId = graded.composition?.id || null;
@@ -392,6 +451,10 @@ export function renderCompositionStudio(root, ctx = _compCtx) {
             </div>
             <button type="submit" class="btn-primary" id="btn-start-comp-main" ${epreuves.length ? '' : 'disabled'}>${icon('play', 13)} ${cleanText(t('exam_start'))}</button>
             <button type="button" class="btn-accent" id="btn-explain-selected-exam" ${epreuves.length ? '' : 'disabled'}>${icon('sparkles', 13)} Corriger étape par étape</button>
+            <label class="subtle-badge" style="display:inline-flex; align-items:center; gap:6px; cursor:pointer; height:36px; padding:0 10px;">
+              <input type="checkbox" id="chk-comp-concours" ${state.compModeConcours ? 'checked' : ''} />
+              <span>Mode Concours strict (sans pause)</span>
+            </label>
           </form>
         </section>
       ` : ''}
@@ -702,12 +765,17 @@ export function renderCompositionStudio(root, ctx = _compCtx) {
     root.querySelector('#btn-gen-apc-epreuve')?.click();
   });
 
+  root.querySelector('#chk-comp-concours')?.addEventListener('change', e => {
+    state.compModeConcours = Boolean(e.target.checked);
+  });
+
   root.querySelector('#btn-start-generated-now')?.addEventListener('click', async () => {
     if (!previewEp) return;
     const customMin = Number(root.querySelector('#inp-comp-duree-min')?.value || state.customCompMinutes || previewEp.duree_recommandee_min || 120);
+    const modeConcours = Boolean(root.querySelector('#chk-comp-concours')?.checked ?? state.compModeConcours);
     const res = await api('/api/compositions/demarrer', {
       method: 'POST',
-      body: JSON.stringify({ epreuve_id: previewEp.id, duree_minutes: customMin })
+      body: JSON.stringify({ epreuve_id: previewEp.id, duree_minutes: customMin, mode_concours: modeConcours })
     });
     state.compPaused = false;
     state.compPausedRemainingS = null;
@@ -721,7 +789,9 @@ export function renderCompositionStudio(root, ctx = _compCtx) {
     const epreuve_id = Number(root.querySelector('#sel-epreuve').value);
     if (!epreuve_id) return showToast('Importe ou génère d’abord une épreuve.');
     const duree_minutes = Math.min(300, Math.max(5, Number(root.querySelector('#inp-comp-duree-min')?.value || 180)));
-    const res = await api('/api/compositions/demarrer', { method: 'POST', body: JSON.stringify({ epreuve_id, duree_minutes }) });
+    const mode_concours = Boolean(root.querySelector('#chk-comp-concours')?.checked ?? state.compModeConcours);
+    state.compModeConcours = mode_concours;
+    const res = await api('/api/compositions/demarrer', { method: 'POST', body: JSON.stringify({ epreuve_id, duree_minutes, mode_concours }) });
     state.compPaused = false;
     state.compPausedRemainingS = null;
     state.generatedPreviewExam = null;
@@ -871,10 +941,19 @@ export function renderCompositionStudio(root, ctx = _compCtx) {
 }
 
 function renderGradedSplitView(comp) {
-  const { state, icon, cleanText, sanitizeLatexText } = _compCtx;
+  const { icon, cleanText, escapeHtml, sanitizeLatexText } = _compCtx;
   const c = comp.correction || {};
   const noteVal = Number(c.note_sur_20 ?? 0);
   const noteTone = noteVal >= 12 ? 'green' : noteVal >= 8 ? 'blue' : 'amber';
+  const apc = c.grille_apc || null;
+  const apcRows = apc
+    ? [apc.pertinence, apc.correction_outils, apc.coherence, apc.perfectionnement].filter(Boolean)
+    : [];
+  const copyGallery = Array.isArray(comp.copies_images_dataurls) && comp.copies_images_dataurls.length
+    ? comp.copies_images_dataurls
+    : (comp.copie_image_dataurl ? [comp.copie_image_dataurl] : []);
+  const safeCopyGallery = copyGallery.filter(u => /^data:image\/(png|jpeg|jpg|webp);base64,/i.test(String(u || '')));
+
   return `
     <div id="graded-split-root" class="bento-grid-2">
       <section class="card">
@@ -883,6 +962,30 @@ function renderGradedSplitView(comp) {
           <span class="subtle-badge ${noteTone}">${noteVal} / 20</span>
         </div>
         <div style="font-weight:600; margin-bottom:10px;">${cleanText(comp.titre_epreuve)}</div>
+
+        ${apcRows.length ? `
+          <div style="margin-bottom:14px; padding:10px 12px; border-radius:10px; background:var(--bg-muted); border:1px solid var(--border);">
+            <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap; margin-bottom:8px;">
+              <strong style="font-size:12.5px;">Grille officielle APC (4 critères)</strong>
+              <span class="subtle-badge ${apc.regle_deux_tiers_validee ? 'green' : 'amber'}">
+                Règle des 2/3 : ${apc.regle_deux_tiers_validee ? `Acquise (${apc.minimaux_valides}/3 minimaux)` : `Non acquise (${apc.minimaux_valides}/3 minimaux)`}
+              </span>
+            </div>
+            ${apcRows.map(row => {
+              const pct = Math.min(100, Math.max(0, Math.round((Number(row.note || 0) / Math.max(1, Number(row.max || 1))) * 100)));
+              return `
+                <div style="margin-bottom:7px;">
+                  <div style="display:flex; justify-content:space-between; font-size:12px; gap:8px;">
+                    <span>${cleanText(row.critere)}</span>
+                    <strong>${Number(row.note).toFixed(1)} / ${row.max}</strong>
+                  </div>
+                  <div class="prog-bar" style="margin:3px 0;"><div class="prog-fill ${pct >= 67 ? 'green' : 'blue'}" style="width:${Math.max(2, pct)}%"></div></div>
+                  <div style="font-size:11px; color:var(--text-muted);">${cleanText(sanitizeLatexText(row.appreciation))}</div>
+                </div>
+              `;
+            }).join('')}
+          </div>
+        ` : ''}
 
         ${(c.bareme || []).map(b => {
           const m = String(b).match(/(\d+(?:[.,]\d+)?)\s*\/\s*(\d+(?:[.,]\d+)?)/);
@@ -918,8 +1021,12 @@ function renderGradedSplitView(comp) {
       </section>
 
       <section class="card">
-        <div class="section-label"><span>Copie remise</span></div>
-        ${/^data:image\/(png|jpeg|jpg|webp);base64,/i.test(String(comp.copie_image_dataurl || '')) ? `<img src="${escapeHtml(comp.copie_image_dataurl)}" alt="Copie" style="width:100%; border-radius:8px; margin-bottom:10px;" />` : ''}
+        <div class="section-label"><span>Copie remise${safeCopyGallery.length ? ` (${safeCopyGallery.length} page(s))` : ''}</span></div>
+        ${safeCopyGallery.length ? `
+          <div style="display:flex; flex-direction:column; gap:8px; margin-bottom:10px;">
+            ${safeCopyGallery.map((imgUrl, idx) => `<img src="${escapeHtml(imgUrl)}" alt="Copie page ${idx + 1}" style="width:100%; border-radius:8px;" />`).join('')}
+          </div>
+        ` : ''}
         ${c.transcription_extrait ? `<div style="font-size:12.5px; padding:8px 10px; border-radius:6px; background:var(--bg-muted); margin-bottom:10px; line-height:1.55;"><strong>Lecture Vision :</strong> ${cleanText(sanitizeLatexText(c.transcription_extrait))}</div>` : ''}
         <div class="copy-sheet">
           <div style="white-space:pre-wrap;">${cleanText(sanitizeLatexText(comp.copie_texte))}</div>

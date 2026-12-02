@@ -117,39 +117,72 @@ export async function renderEditablePlanning(root, ctx = _workCtx) {
           <span class="subtle-badge">${state.schedule.filter(s => s.done).length} / ${state.schedule.length} effectuées</span>
         </div>
 
-        <div class="week-grid">
-          <div></div>
-          ${days.map(d => `<div style="text-align:center; font-weight:600; font-size:11.5px; color:var(--text-muted);">${d}</div>`).join('')}
+        <div class="week-grid-desktop">
+          <div class="week-grid">
+            <div></div>
+            ${days.map(d => `<div style="text-align:center; font-weight:600; font-size:11.5px; color:var(--text-muted);">${d}</div>`).join('')}
 
-          ${allTimes.map(time => `
-            <div style="font-size:11px; color:var(--text-muted); padding-top:14px; font-variant-numeric:tabular-nums;">${escapeHtml(time)}</div>
-            ${days.map(day => {
-              const slot = state.schedule.find(s => s.day === day && s.time === time);
-              if (!slot) {
+            ${allTimes.map(time => `
+              <div style="font-size:11px; color:var(--text-muted); padding-top:14px; font-variant-numeric:tabular-nums;">${escapeHtml(time)}</div>
+              ${days.map(day => {
+                const slot = state.schedule.find(s => s.day === day && s.time === time);
+                if (!slot) {
+                  return `
+                    <button type="button" class="cal-slot empty-slot" data-empty-day="${day}" data-empty-time="${escapeHtml(time)}" title="Ajouter un créneau ${day} ${escapeHtml(time)}">
+                      ${icon('plus', 12)}
+                    </button>
+                  `;
+                }
                 return `
-                  <button type="button" class="cal-slot empty-slot" data-empty-day="${day}" data-empty-time="${escapeHtml(time)}" title="Ajouter un créneau ${day} ${escapeHtml(time)}">
-                    ${icon('plus', 12)}
-                  </button>
+                  <div class="cal-slot ${slot.done ? 'done-slot' : 'active-slot'}">
+                    <div data-open-slot="${slot.id}">
+                      <div style="font-weight:600; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${cleanText(slot.subject)}</div>
+                      <div style="font-size:10.5px; color:var(--text-muted);">${cleanText(slot.mechanism)}</div>
+                    </div>
+                    <div style="display:flex; justify-content:space-between; align-items:center; margin-top:4px;">
+                      <button type="button" class="icon-btn-sm" data-toggle-done="${slot.id}" title="Marquer fait / à faire" style="width:18px; height:18px;">
+                        ${icon('checkCircle', 12)}
+                      </button>
+                      <button type="button" class="icon-btn-sm" data-del-slot="${slot.id}" title="Retirer" style="width:18px; height:18px;">
+                        ${icon('x', 11)}
+                      </button>
+                    </div>
+                  </div>
                 `;
-              }
-              return `
-                <div class="cal-slot ${slot.done ? 'done-slot' : 'active-slot'}">
-                  <div data-open-slot="${slot.id}">
-                    <div style="font-weight:600; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${cleanText(slot.subject)}</div>
-                    <div style="font-size:10.5px; color:var(--text-muted);">${cleanText(slot.mechanism)}</div>
-                  </div>
-                  <div style="display:flex; justify-content:space-between; align-items:center; margin-top:4px;">
-                    <button type="button" class="icon-btn-sm" data-toggle-done="${slot.id}" title="Marquer fait / à faire" style="width:18px; height:18px;">
-                      ${icon('checkCircle', 12)}
-                    </button>
-                    <button type="button" class="icon-btn-sm" data-del-slot="${slot.id}" title="Retirer" style="width:18px; height:18px;">
-                      ${icon('x', 11)}
-                    </button>
-                  </div>
+              }).join('')}
+            `).join('')}
+          </div>
+        </div>
+
+        <div class="week-mobile-agenda" aria-label="Agenda hebdomadaire mobile">
+          ${days.map(day => {
+            const daySlots = state.schedule
+              .filter(s => s.day === day)
+              .sort((a, b) => String(a.time || '').localeCompare(String(b.time || '')));
+            return `
+              <div class="week-mobile-day-card">
+                <div class="week-mobile-day-head">
+                  <strong>${day}</strong>
+                  <button type="button" class="btn-outline btn-xs" data-empty-day="${day}" data-empty-time="18:00" title="Ajouter une séance ${day}">${icon('plus', 12)} Ajouter</button>
                 </div>
-              `;
-            }).join('')}
-          `).join('')}
+                ${daySlots.length ? daySlots.map(slot => `
+                  <div class="week-mobile-slot ${slot.done ? 'done-slot' : 'active-slot'}">
+                    <div class="week-mobile-slot-body" data-open-slot="${slot.id}">
+                      <span class="subtle-badge">${escapeHtml(slot.time || '16:00')}</span>
+                      <div style="min-width:0;">
+                        <div style="font-weight:600; font-size:13px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">${cleanText(slot.subject)}</div>
+                        <div style="font-size:11.5px; color:var(--text-muted);">${cleanText(slot.mechanism)}</div>
+                      </div>
+                    </div>
+                    <div style="display:flex; gap:4px; align-items:center; flex-shrink:0;">
+                      <button type="button" class="icon-btn-sm" data-toggle-done="${slot.id}" title="Marquer fait / à faire">${icon('checkCircle', 13)}</button>
+                      <button type="button" class="icon-btn-sm" data-del-slot="${slot.id}" title="Retirer">${icon('x', 12)}</button>
+                    </div>
+                  </div>
+                `).join('') : '<div style="font-size:12px; color:var(--text-muted);">Aucune séance prévue.</div>'}
+              </div>
+            `;
+          }).join('')}
         </div>
       </section>
     </div>
@@ -345,13 +378,13 @@ export function renderBibliotheque(root, ctx = _workCtx) {
         <form id="bib-web-search-form" style="display:grid; grid-template-columns:repeat(auto-fit, minmax(160px, 1fr)); gap:8px; align-items:center;">
           <input id="bib-web-query" type="search" class="inp" style="height:36px;" value="${escapeHtml(state.bibWebQuery || '')}" placeholder="Ex: SVTEEHB Terminale D génétique, Maths Bac D, Concours ENSP..." />
           <select id="bib-web-type" class="inp" style="height:36px;" aria-label="Type de ressource">
-            <option value="tout" ${(!state.bibWebType || state.bibWebType === 'tout') ? 'selected' : ''}>Tout (cours + épreuves + APC)</option>
-            <option value="cours" ${state.bibWebType === 'cours' ? 'selected' : ''}>Cours complet</option>
-            <option value="epreuve_officielle" ${state.bibWebType === 'epreuve_officielle' ? 'selected' : ''}>Épreuve officielle</option>
-            <option value="epreuve_sequentielle" ${state.bibWebType === 'epreuve_sequentielle' ? 'selected' : ''}>Devoir séquentiel</option>
-            <option value="concours" ${state.bibWebType === 'concours' ? 'selected' : ''}>Concours grandes écoles</option>
-            <option value="corrige" ${state.bibWebType === 'corrige' ? 'selected' : ''}>Corrigé &amp; barème</option>
-            <option value="methodologie_apc" ${state.bibWebType === 'methodologie_apc' ? 'selected' : ''}>Méthodologie APC secondaire</option>
+            <option value="tout" ${(!state.bibWebType || state.bibWebType === 'tout') ? 'selected' : ''}>Tous types</option>
+            <option value="cours" ${state.bibWebType === 'cours' ? 'selected' : ''}>Cours &amp; fiches</option>
+            <option value="epreuve_officielle" ${state.bibWebType === 'epreuve_officielle' ? 'selected' : ''}>Examens officiels</option>
+            <option value="epreuve_sequentielle" ${state.bibWebType === 'epreuve_sequentielle' ? 'selected' : ''}>Devoirs &amp; séquences</option>
+            <option value="concours" ${state.bibWebType === 'concours' ? 'selected' : ''}>Concours &amp; corrigés</option>
+            <option value="corrige" ${state.bibWebType === 'corrige' ? 'selected' : ''}>Corrigés &amp; barèmes</option>
+            <option value="methodologie_apc" ${state.bibWebType === 'methodologie_apc' ? 'selected' : ''}>Méthode APC</option>
           </select>
           <input id="bib-web-niveau" type="text" class="inp" style="height:36px;" value="${escapeHtml(state.bibWebNiveau || state.user?.niveau || '')}" placeholder="Niveau (ex: Terminale D)" />
           <input id="bib-web-pays" type="text" list="bib-pays-list" class="inp" style="height:36px;" value="${escapeHtml(state.bibWebPays || state.user?.pays || 'Cameroun')}" placeholder="Pays" />
@@ -375,7 +408,7 @@ export function renderBibliotheque(root, ctx = _workCtx) {
             <option value="Nigeria"></option>
             <option value="Ghana"></option>
           </datalist>
-          <button type="submit" id="bib-web-search-btn" class="btn-primary btn-sm">Rechercher</button>
+          <button type="submit" id="bib-web-search-btn" class="btn-primary btn-sm" style="height:36px;">Rechercher</button>
         </form>
         <div style="display:flex; gap:6px; flex-wrap:wrap; margin-top:8px;">
           <button type="button" class="btn-outline btn-xs" data-bib-preset="Cours complet SVTEEHB Terminale D Cameroun" data-bib-preset-type="cours">SVTEEHB Tle D</button>

@@ -2747,6 +2747,7 @@ ${prisme_prompt ? `Focus demandé : ${prisme_prompt}` : ''}`,
         difficulte = 'mixte',
         format = 'mixte',
         mode = 'entrainement',
+        bareme_concours = false,
         langue = user.langue || 'fr'
       } = await readBody(req);
       const cours = store.data.cours.find(c => c.id === Number(cours_id) && c.utilisateur_id === user.id);
@@ -2878,6 +2879,7 @@ ${prisme_prompt ? `Focus demandé : ${prisme_prompt}` : ''}`,
         mode,
         format: fmt,
         difficulte,
+        bareme_concours: Boolean(bareme_concours),
         questions: validatedQuestions,
         cree_le: new Date().toISOString()
       };
@@ -2887,24 +2889,44 @@ ${prisme_prompt ? `Focus demandé : ${prisme_prompt}` : ''}`,
     }
 
     if (pathname === '/api/quiz/soumettre' && req.method === 'POST') {
-      const { quiz_id, reponses = {}, duree_s = 60 } = await readBody(req);
+      const { quiz_id, reponses = {}, duree_s = 60, bareme_concours = null } = await readBody(req);
       const quiz = store.data.quiz.find(q => q.id === Number(quiz_id) && q.utilisateur_id === user.id);
       if (!quiz) return sendJson(res, 404, { erreur: 'Quiz introuvable.' });
 
+      const useConcoursScoring = bareme_concours === null ? Boolean(quiz.bareme_concours) : Boolean(bareme_concours);
       let sumScore = 0;
+      let pointsBruts = 0;
       let bonnes = 0;
+      let mauvaises = 0;
+      let abstentions = 0;
       const parNotion = new Map();
       const details = [];
       let semanticArbitrations = 0;
 
       for (const q of quiz.questions) {
         const rep = String(reponses[q.id] || '');
-        let evalRes = evaluateSingleAssessmentItem(q, rep);
-        if (q.type === 'qrc' && semanticArbitrations < 3 && evalRes.score_01 > 0.2 && evalRes.score_01 < 0.78 && rep.trim().length >= 12) {
+        const isAbstention = !rep.trim();
+        let evalRes = isAbstention
+          ? { correct: false, score_01: 0, feedback: 'Abstention (0 pt).' }
+          : evaluateSingleAssessmentItem(q, rep);
+        if (!isAbstention && q.type === 'qrc' && semanticArbitrations < 3 && evalRes.score_01 > 0.2 && evalRes.score_01 < 0.78 && rep.trim().length >= 12) {
           semanticArbitrations += 1;
           evalRes = await evaluateQrcSemanticallyIfAmbiguous({ user, q, rawAnswer: rep, localEval: evalRes, langue: user.langue || 'fr' });
         }
-        if (evalRes.correct) bonnes += 1;
+
+        let pointsQuestion = evalRes.score_01;
+        if (isAbstention) {
+          abstentions += 1;
+          pointsQuestion = 0;
+        } else if (evalRes.correct) {
+          bonnes += 1;
+          pointsQuestion = 1;
+        } else {
+          mauvaises += 1;
+          pointsQuestion = useConcoursScoring ? -0.25 : evalRes.score_01;
+        }
+
+        pointsBruts += pointsQuestion;
         sumScore += evalRes.score_01;
 
         if (q.notion_id) {
@@ -2921,16 +2943,26 @@ ${prisme_prompt ? `Focus demandé : ${prisme_prompt}` : ''}`,
             score_01: evalRes.score_01,
             title: q.enonce,
             detail: `${evalRes.feedback} ${q.explication || ''}`.trim(),
-            votre_reponse: rep || 'Aucune réponse',
+            votre_reponse: rep || (isAbstention ? 'Abstention (0 pt)' : 'Aucune réponse'),
             bonne_reponse: q.bonne_reponse,
             page_source: q.page_source || 1,
             skip_mastery: true
           });
         }
-        details.push({ ...q, reponse_eleve: rep, correct: evalRes.correct, score_01: evalRes.score_01, feedback: evalRes.feedback });
+        details.push({
+          ...q,
+          reponse_eleve: rep,
+          abstention: isAbstention,
+          points_question: pointsQuestion,
+          correct: evalRes.correct,
+          score_01: evalRes.score_01,
+          feedback: evalRes.feedback
+        });
       }
 
-      const ratio = quiz.questions.length ? sumScore / quiz.questions.length : 0;
+      const ratio = quiz.questions.length
+        ? (useConcoursScoring ? Math.max(0, pointsBruts) : sumScore) / quiz.questions.length
+        : 0;
       const noteSur20 = Number((ratio * 20).toFixed(1));
 
       const notionsMisesAJour = [];
@@ -2954,9 +2986,13 @@ ${prisme_prompt ? `Focus demandé : ${prisme_prompt}` : ''}`,
         utilisateur_id: user.id,
         cours_id: quiz.cours_id,
         format: quiz.format || 'qcm',
+        bareme_concours: useConcoursScoring,
         score_sur_20: noteSur20,
         score_pct: scorePct,
+        points_bruts: Number(pointsBruts.toFixed(2)),
         bonnes,
+        mauvaises,
+        abstentions,
         total: quiz.questions.length,
         duree_s: Number(duree_s) || 60,
         cree_le: new Date().toISOString()
@@ -2967,6 +3003,11 @@ ${prisme_prompt ? `Focus demandé : ${prisme_prompt}` : ''}`,
 
       return sendJson(res, 200, {
         score_pct: scorePct,
+        bareme_concours: useConcoursScoring,
+        points_bruts: tentative.points_bruts,
+        bonnes,
+        mauvaises,
+        abstentions,
         tentative,
         details,
         notions_mises_a_jour: notionsMisesAJour,
@@ -3173,7 +3214,7 @@ ${prisme_prompt ? `Focus demandé : ${prisme_prompt}` : ''}`,
       if (active) {
         return sendJson(res, 200, { composition: active, reprise: true, heure_serveur: Date.now() });
       }
-      const { epreuve_id, duree_minutes = 120 } = await readBody(req);
+      const { epreuve_id, duree_minutes = 120, mode_concours = false } = await readBody(req);
       const ep = store.data.epreuves.find(e => e.id === Number(epreuve_id) && e.utilisateur_id === user.id)
         || store.data.epreuves.find(e => e.utilisateur_id === user.id);
       if (!ep) return sendJson(res, 404, { erreur: "Aucune épreuve trouvée. Importe d'abord un sujet réel en PDF." });
@@ -3187,6 +3228,7 @@ ${prisme_prompt ? `Focus demandé : ${prisme_prompt}` : ''}`,
         matiere: ep.matiere,
         enonce: ep.enonce,
         statut: 'en_cours',
+        mode_concours: Boolean(mode_concours),
         debut_ms: now,
         duree_minutes: cleanDuree,
         fin_prevue_ms: now + cleanDuree * 60000,
@@ -3237,14 +3279,14 @@ ${prisme_prompt ? `Focus demandé : ${prisme_prompt}` : ''}`,
     if (matchCompRendre && req.method === 'POST') {
       const comp = store.data.compositions.find(c => c.id === Number(matchCompRendre[1]) && c.utilisateur_id === user.id);
       if (!comp) return sendJson(res, 404, { erreur: 'Composition introuvable.' });
-      const { copie_texte = '', copie_image_dataurl = null, correction_navigateur = null, langue = user.langue || 'fr' } = await readBody(req);
+      const { copie_texte = '', copie_image_dataurl = null, copies_images_dataurls = [], langue = user.langue || 'fr' } = await readBody(req);
       try {
         const graded = await gradeCompositionSubmission({
           user,
           comp,
           copieTexte: copie_texte,
           copieImageDataUrl: copie_image_dataurl,
-          correctionNavigateur: correction_navigateur,
+          copiesImagesDataUrls: copies_images_dataurls,
           langue
         });
         return sendJson(res, 200, { composition: graded });

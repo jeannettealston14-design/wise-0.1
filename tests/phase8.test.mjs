@@ -742,3 +742,117 @@ test('Phase 8.11 — Correctifs audit critique (neurones IA, schémas Wikimedia,
   const appLines = fs.readFileSync(path.resolve('frontend/app.js'), 'utf8').split(/\r?\n/).length;
   assert.ok(appLines < 2000, `app.js doit rester < 2000 lignes (${appLines})`);
 });
+
+test('Phase 8.12 — Mode Concours (+1/-0.25/0 + chrono bloquant), Multi-photos 8 pages, Grille APC 4 critères & Mobile 390px', async () => {
+  const { computeApcRubricSummary } = await import('../backend/modules/composition-engine.mjs');
+
+  // 1. Grille officielle APC 4 critères + règle des 2/3
+  const apcOk = computeApcRubricSummary({
+    pertinence: { note: 4.5, max: 6 },
+    correction_outils: { note: 4.2, max: 6 },
+    coherence: { note: 2.5, max: 5 },
+    perfectionnement: { note: 2, max: 3 }
+  });
+  assert.equal(apcOk.minimaux_valides, 2);
+  assert.equal(apcOk.regle_deux_tiers_validee, true, '2/3 critères minimaux atteints => règle des 2/3 validée');
+  assert.equal(apcOk.total_apc_sur_20, 13.2);
+
+  const apcFail = computeApcRubricSummary({
+    pertinence: { note: 4.5, max: 6 },
+    correction_outils: { note: 2.0, max: 6 },
+    coherence: { note: 2.0, max: 5 },
+    perfectionnement: { note: 1.0, max: 3 }
+  });
+  assert.equal(apcFail.minimaux_valides, 1);
+  assert.equal(apcFail.regle_deux_tiers_validee, false, '1/3 critère minimal atteint => règle des 2/3 non acquise');
+
+  // 2. QCM Concours (+1 / -0.25 / 0 abstention) en direct HTTP
+  const bibRes = await fetch(`${BASE_URL}/api/bibliotheque`);
+  assert.equal(bibRes.status, 200);
+  const bib = await bibRes.json();
+  const activeCourse = (bib.cours || []).find(c => c.statut === 'pret') || (bib.cours || [])[0];
+  assert.ok(activeCourse?.id, 'Un cours actif doit exister pour tester le quiz Concours');
+
+  const qGenRes = await fetch(`${BASE_URL}/api/quiz/generer`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      cours_id: activeCourse.id,
+      nb_questions: 4,
+      format: 'qcm',
+      mode: 'concours',
+      bareme_concours: true,
+      langue: 'fr'
+    })
+  });
+  assert.equal(qGenRes.status, 201);
+  const qGen = await qGenRes.json();
+  assert.equal(qGen.quiz?.bareme_concours, true);
+  const qs = qGen.quiz?.questions || [];
+  assert.ok(qs.length >= 3, 'Au moins 3 questions générées');
+
+  const wrongChoice = (qs[1].choix || []).find(c => c !== qs[1].bonne_reponse) || 'Mauvaise réponse volontaire';
+  const subRes = await fetch(`${BASE_URL}/api/quiz/soumettre`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      quiz_id: qGen.quiz.id,
+      bareme_concours: true,
+      reponses: {
+        [qs[0].id]: qs[0].bonne_reponse,
+        [qs[1].id]: wrongChoice
+      },
+      duree_s: 45
+    })
+  });
+  assert.equal(subRes.status, 200);
+  const sub = await subRes.json();
+  assert.equal(sub.bareme_concours, true);
+  assert.equal(sub.bonnes, 1);
+  assert.equal(sub.mauvaises, 1);
+  assert.equal(sub.abstentions, qs.length - 2);
+  assert.equal(sub.points_bruts, 0.75);
+
+  // 3. Composition Mode Concours strict (sans pause)
+  const epRes = await fetch(`${BASE_URL}/api/epreuves`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      titre: 'Concours Test Chrono Strict 8.12',
+      matiere: 'Physique',
+      enonce: 'Exercice 1 (10 pts) : Mouvement rectiligne uniforme. Exercice 2 (10 pts) : Force de Lorentz.'
+    })
+  });
+  assert.equal(epRes.status, 201);
+  const epJson = await epRes.json();
+  const startRes = await fetch(`${BASE_URL}/api/compositions/demarrer`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ epreuve_id: epJson.epreuve.id, duree_minutes: 30, mode_concours: true })
+  });
+  assert.ok(startRes.status === 200 || startRes.status === 201);
+  const startJson = await startRes.json();
+  assert.equal(startJson.composition?.mode_concours, true);
+  const stopRes = await fetch(`${BASE_URL}/api/compositions/${startJson.composition.id}/arreter`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ copie_texte: '' })
+  });
+  assert.equal(stopRes.status, 200);
+
+  // 4. Vérifications statiques Mobile 390px, multi-photos & invariants
+  const appJs = fs.readFileSync(path.resolve('frontend/app.js'), 'utf8');
+  const workJs = fs.readFileSync(path.resolve('frontend/workspace-studios.js'), 'utf8');
+  const compJs = fs.readFileSync(path.resolve('frontend/composition-studio.js'), 'utf8');
+  const exoJs = fs.readFileSync(path.resolve('frontend/exercises-studio.js'), 'utf8');
+  const css = fs.readFileSync(path.resolve('frontend/styles.css'), 'utf8');
+
+  assert.ok(appJs.includes('study-mobile-tabs') && appJs.includes('data-study-mpane'));
+  assert.ok(workJs.includes('week-mobile-agenda') && workJs.includes('id="bib-web-search-btn" class="btn-primary btn-sm" style="height:36px;"'));
+  assert.ok(compJs.includes('copies_images_dataurls') && compJs.includes('grille_apc') && compJs.includes('chk-comp-concours'));
+  assert.ok(exoJs.includes('qz-concours-chk') && exoJs.includes('data-qid-clear'));
+  assert.ok(css.includes('.study-mobile-tabs') && css.includes('.week-mobile-agenda'));
+  assert.ok(appJs.split(/\r?\n/).length < 2000, 'app.js doit rester < 2000 lignes');
+  assert.ok((css.match(/(?<![-])backdrop-filter:\s*blur\(/g) || []).length <= 10);
+  assert.equal((css.match(/#(6366f1|8b5cf6|7c3aed|a855f7|9333ea)/gi) || []).length, 0);
+});

@@ -277,6 +277,17 @@ function parseImageInput(imageBase64) {
 
 function buildInteractionInput(prompt, imageBase64 = null) {
   if (!imageBase64) return prompt;
+  if (Array.isArray(imageBase64)) {
+    const validImgs = imageBase64
+      .slice(0, 8)
+      .map(img => parseImageInput(img))
+      .filter(p => Boolean(p.data));
+    if (!validImgs.length) return prompt;
+    return [
+      { type: 'text', text: prompt },
+      ...validImgs.map(({ mimeType, data }) => ({ type: 'image', mime_type: mimeType, data }))
+    ];
+  }
   const { mimeType, data } = parseImageInput(imageBase64);
   if (!data) return prompt;
   return [

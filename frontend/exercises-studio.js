@@ -474,6 +474,10 @@ function renderMultiFormatQuizModule(box, d, ctx) {
           <option value="9" ${Number(state.quizCount) === 9 ? 'selected' : ''}>9 questions</option>
           <option value="12" ${Number(state.quizCount) === 12 ? 'selected' : ''}>12 questions</option>
         </select>
+        <label class="subtle-badge" style="display:inline-flex; align-items:center; gap:6px; cursor:pointer; height:34px; padding:0 10px;">
+          <input type="checkbox" id="qz-concours-chk" ${state.quizConcours ? 'checked' : ''} />
+          <span>Concours (+1 / −0,25 / 0)</span>
+        </label>
         <button type="button" class="btn-primary btn-sm" id="qz-start-btn">${icon('play', 13)} Générer &amp; Démarrer</button>
       </div>
       <div id="qz-format-desc" style="font-size:12px; color:var(--text-muted);">${cleanText(levelDescriptions[activeLvl] || formatDescriptions[fmt] || formatDescriptions.mixte)} ${typedTopic ? `• Leçon ciblée : « ${cleanText(typedTopic)} »` : ''}</div>
@@ -486,6 +490,7 @@ function renderMultiFormatQuizModule(box, d, ctx) {
           <div class="card tone-blue" style="margin-bottom:12px; display:flex; justify-content:space-between; align-items:center; gap:12px; flex-wrap:wrap;">
             <div>
               <div style="font-weight:600; font-size:15px;">Score : ${sub.tentative.score_sur_20} / 20 (${sub.tentative.bonnes}/${sub.tentative.total} validées)</div>
+              ${sub.tentative.bareme_concours ? `<div style="font-size:12px; color:var(--accent); font-weight:600; margin-top:3px;">Barème Concours (${sub.tentative.points_bruts} pts bruts) : +${sub.tentative.bonnes} bonnes • −${sub.tentative.mauvaises || 0} erreurs (−0,25) • ${sub.tentative.abstentions || 0} abstention(s) (0 pt)</div>` : ''}
               <div style="color:var(--text-muted); font-size:12.5px; margin-top:4px;">${cleanText(sub.recommandations.join(' • ') || 'Maîtrise et FSRS mis à jour.')}</div>
             </div>
             ${activeLvl === '1' || activeLvl === '2' ? `
@@ -526,6 +531,11 @@ function renderMultiFormatQuizModule(box, d, ctx) {
                   }
                   return `<button type="button" class="quiz-choice ${cls}" data-qid="${q.id}" data-ch="${escapeHtml(ch)}" ${sub ? 'disabled' : ''}>${formatPedagogicalMathHtml(ch, ctx)}</button>`;
                 }).join('')}
+                ${!sub && qz.bareme_concours ? `
+                  <div style="margin-top:6px; display:flex; justify-content:flex-end;">
+                    <button type="button" class="btn-outline btn-xs" data-qid-clear="${q.id}">Passer / S'abstenir (0 pt)</button>
+                  </div>
+                ` : ''}
               ` : qType === 'cloze' ? `
                 ${!sub ? renderMathToolbarHtml(String(q.id)) : ''}
                 <input type="text" class="qz-text-input" data-qtext="${q.id}" value="${escapeHtml(chosen)}" placeholder="Saisis le mot ou la relation exacte manquante…" ${sub ? 'disabled' : ''} style="width:100%; height:38px; padding:7px 12px; border-radius:8px; background:var(--bg-input); border:1px solid var(--border-strong);" />
@@ -559,6 +569,10 @@ function renderMultiFormatQuizModule(box, d, ctx) {
     });
   });
 
+  box.querySelector('#qz-concours-chk')?.addEventListener('change', e => {
+    state.quizConcours = Boolean(e.target.checked);
+  });
+
   box.querySelector('#qz-format')?.addEventListener('change', e => {
     state.quizFormat = e.target.value;
     const desc = box.querySelector('#qz-format-desc');
@@ -575,6 +589,7 @@ function renderMultiFormatQuizModule(box, d, ctx) {
     state.quizCount = nb_questions;
     const format = box.querySelector('#qz-format').value || 'mixte';
     state.quizFormat = format;
+    state.quizConcours = Boolean(box.querySelector('#qz-concours-chk')?.checked);
     try {
       const res = await api('/api/quiz/generer', {
         method: 'POST',
@@ -586,7 +601,8 @@ function renderMultiFormatQuizModule(box, d, ctx) {
           pays: activePays,
           nb_questions,
           format,
-          mode: 'entrainement',
+          mode: state.quizConcours ? 'concours' : 'entrainement',
+          bareme_concours: state.quizConcours,
           langue: state.lang
         })
       });
@@ -624,6 +640,14 @@ function renderMultiFormatQuizModule(box, d, ctx) {
     sensory?.playEarcon?.('tap');
   }));
 
+  box.querySelectorAll('[data-qid-clear]').forEach(b => b.addEventListener('click', () => {
+    if (sub) return;
+    const qid = b.dataset.qidClear;
+    delete state.quizAnswers[qid];
+    box.querySelectorAll(`.quiz-choice[data-qid="${CSS.escape(qid)}"]`).forEach(choiceBtn => choiceBtn.classList.remove('selected'));
+    sensory?.playEarcon?.('tap');
+  }));
+
   box.querySelectorAll('.qz-text-input').forEach(inp => {
     inp.addEventListener('input', () => {
       state.quizAnswers[inp.dataset.qtext] = inp.value;
@@ -646,7 +670,12 @@ function renderMultiFormatQuizModule(box, d, ctx) {
     const duree_s = Math.round((Date.now() - state.quizStartMs) / 1000);
     state.quizSubmitted = await api('/api/quiz/soumettre', {
       method: 'POST',
-      body: JSON.stringify({ quiz_id: state.currentQuiz.id, reponses: state.quizAnswers, duree_s })
+      body: JSON.stringify({
+        quiz_id: state.currentQuiz.id,
+        reponses: state.quizAnswers,
+        duree_s,
+        bareme_concours: Boolean(state.currentQuiz?.bareme_concours || state.quizConcours)
+      })
     });
     sensory.playEarcon('success');
     const scorePct = Number(

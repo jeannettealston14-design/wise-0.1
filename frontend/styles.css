@@ -2428,7 +2428,7 @@ button:disabled {
   .deferred-jump-btn { bottom: 82px; max-width: calc(100vw - 24px); }
   .bento-grid-2, .sheet-grid, .form-row-2, .graphify-layout { grid-template-columns: minmax(0, 1fr); }
   .tier-stepper { grid-template-columns: repeat(auto-fit, minmax(115px, 1fr)); }
-  .study-split-workspace { grid-template-columns: minmax(0, 1fr); grid-template-rows: 50% 50%; }
+  .study-split-workspace { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); padding-bottom: 76px; }
   .outline-drawer { display: none; }
   .voice-hud { left: 50%; bottom: 84px; }
   .toast-container { bottom: 84px; right: 12px; left: 12px; max-width: none; }
@@ -5193,6 +5193,100 @@ textarea:focus-visible {
 }
 .citation-btn:hover {
   transform: translateY(-2px);
+}
+
+.study-mobile-tabs,
+.week-mobile-agenda {
+  display: none;
+}
+
+.week-mobile-day-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border);
+}
+
+[data-theme="light"] .week-mobile-day-card {
+  background: linear-gradient(180deg, #F6FAFF 0%, #EDF4FF 100%);
+  border-color: rgba(37, 99, 235, 0.16);
+}
+
+.week-mobile-day-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.week-mobile-slot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: var(--bg-muted);
+  border: 1px solid var(--border);
+}
+
+.week-mobile-slot.done-slot {
+  border-color: var(--green);
+  opacity: 0.85;
+}
+
+.week-mobile-slot-body {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex: 1;
+  cursor: pointer;
+}
+
+@media (max-width: 980px) {
+  .study-mobile-tabs {
+    display: flex;
+    gap: 6px;
+    padding: 4px;
+    background: var(--bg-muted);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+  }
+  .study-mobile-tabs .seg-item {
+    flex: 1;
+    justify-content: center;
+  }
+  .study-split-workspace[data-mobile-pane="doc"] #tutor-chat-frame {
+    display: none;
+  }
+  .study-split-workspace[data-mobile-pane="tutor"] #document-viewport-frame {
+    display: none;
+  }
+  .pdf-floating-bar {
+    max-width: calc(100% - 14px);
+    flex-wrap: wrap;
+    justify-content: center;
+    padding: 5px 8px;
+    gap: 4px;
+  }
+  .pdf-search-box input {
+    width: 96px;
+  }
+}
+
+@media (max-width: 768px) {
+  .week-grid-desktop {
+    display: none;
+  }
+  .week-mobile-agenda {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
 }
 
 /* Embellissement progressif Chromium 139+ : superellipses continues type Apple/iOS */
