@@ -53,11 +53,20 @@ const RETRYABLE_SPEECH_ERRORS = new Set(['no-speech', 'aborted', 'network', 'aud
 const ALLER_PAGE_RE = /\[ALLER_PAGE\s*[: ]?\s*(\d+)\]/i;
 
 export function toSafeWebSocketUrl(httpBase: string, wsPath: string): string {
-  const origin = httpBase.replace(/\/api\/v1\/?$/, '');
-  const wsOrigin = origin.replace(/^http/, 'ws');
-  // Strip any accidental query tokens so credentials never leak into URLs
   const cleanPath = wsPath.split('?')[0];
-  return `${wsOrigin}${cleanPath}`;
+  let resolvedBase = httpBase.trim();
+  if (!/^https?:\/\//i.test(resolvedBase)) {
+    const fallbackOrigin =
+      typeof window !== 'undefined' && window.location?.origin
+        ? window.location.origin
+        : 'http://localhost:8000';
+    resolvedBase = `${fallbackOrigin.replace(/\/$/, '')}/${resolvedBase.replace(/^\//, '')}`;
+  }
+  const origin = resolvedBase.replace(/\/api\/v1\/?$/, '').replace(/\/$/, '');
+  const wsOrigin = origin.replace(/^http/i, 'ws');
+  // Strip any accidental query tokens so credentials never leak into URLs
+  const normalizedPath = cleanPath.startsWith('/') ? cleanPath : `/${cleanPath}`;
+  return `${wsOrigin}${normalizedPath}`;
 }
 
 export function extractPdfPageCommand(text: string): number | null {
