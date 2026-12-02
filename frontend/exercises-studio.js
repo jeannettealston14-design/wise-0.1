@@ -351,26 +351,24 @@ async function renderExoStageModule(stageEl, d, ctx) {
         sensory.playEarcon(r.valide ? 'success' : 'tap');
         if (r.valide) {
           setWiseMascotState('bravo', 'Bravo', 3500);
-          triggerWiseReaction({
-            type: ex.echelon === 3 ? 'milestone' : 'success',
-            title: ex.echelon === 3 ? 'Palier franchi !' : 'Bien joué !',
-            subtitle: r.diagnostic || 'Raisonnement validé.',
-            anchorEl: stageEl
-          });
         } else {
           setWiseMascotState('hint', 'Indice', 2800);
-          triggerWiseReaction({
-            type: 'hint',
-            title: 'On corrige ensemble',
-            subtitle: r.prochaine_etape || 'Vérifie la piste ou le signe.',
-            anchorEl: stageEl
-          });
         }
         refreshCoreData().catch(() => {});
       } catch (err) {
         state.exoFeedback[k] = { ok: false, text: err.message };
       }
       renderExoStageModule(stageEl, d, ctx);
+      const fb = state.exoFeedback[k];
+      const targetCard = stageEl.querySelectorAll('.card')[idx] || stageEl;
+      if (fb) {
+        triggerWiseReaction({
+          type: fb.ok ? (ex.echelon === 3 ? 'milestone' : 'success') : 'hint',
+          title: fb.ok ? (ex.echelon === 3 ? 'Palier franchi !' : 'Bien joué !') : 'On corrige ensemble',
+          subtitle: fb.text.split('\n')[1] || fb.text,
+          anchorEl: fb.ok ? targetCard : targetCard
+        });
+      }
     });
   });
 
@@ -567,32 +565,44 @@ function renderMultiFormatQuizModule(box, d, ctx) {
   });
 
   box.querySelector('#qz-start-btn')?.addEventListener('click', async e => {
-    e.currentTarget.disabled = true;
+    const btn = e.currentTarget;
+    const origHtml = btn.innerHTML;
+    btn.disabled = true;
+    btn.textContent = 'Génération du quiz…';
     const notion_id = box.querySelector('#qz-scope').value || null;
     const nb_questions = Number(box.querySelector('#qz-nb').value);
     state.quizCount = nb_questions;
     const format = box.querySelector('#qz-format').value || 'mixte';
     state.quizFormat = format;
-    const res = await api('/api/quiz/generer', {
-      method: 'POST',
-      body: JSON.stringify({
-        cours_id: d.cours.id,
-        notion_id,
-        sujet_libre: String(state.exoTopicQuery || '').trim(),
-        niveau_quiz: state.quizLevel || 'progressif',
-        pays: activePays,
-        nb_questions,
-        format,
-        mode: 'entrainement',
-        langue: state.lang
-      })
-    });
-    state.currentQuiz = res.quiz;
-    state.quizAnswers = {};
-    state.quizHints = {};
-    state.quizSubmitted = null;
-    state.quizStartMs = Date.now();
-    renderMultiFormatQuizModule(box, d, ctx);
+    try {
+      const res = await api('/api/quiz/generer', {
+        method: 'POST',
+        body: JSON.stringify({
+          cours_id: d.cours.id,
+          notion_id,
+          sujet_libre: String(state.exoTopicQuery || '').trim(),
+          niveau_quiz: state.quizLevel || 'progressif',
+          pays: activePays,
+          nb_questions,
+          format,
+          mode: 'entrainement',
+          langue: state.lang
+        })
+      });
+      state.currentQuiz = res.quiz;
+      state.quizAnswers = {};
+      state.quizHints = {};
+      state.quizSubmitted = null;
+      state.quizStartMs = Date.now();
+      renderMultiFormatQuizModule(box, d, ctx);
+    } catch (err) {
+      showToast(err?.message || 'Impossible de générer le quiz.');
+    } finally {
+      if (btn.isConnected) {
+        btn.disabled = false;
+        btn.innerHTML = origHtml;
+      }
+    }
   });
 
   box.querySelector('#qz-next-level-btn')?.addEventListener('click', () => {
@@ -605,8 +615,12 @@ function renderMultiFormatQuizModule(box, d, ctx) {
 
   box.querySelectorAll('.quiz-choice').forEach(b => b.addEventListener('click', () => {
     if (sub) return;
-    state.quizAnswers[b.dataset.qid] = b.dataset.ch;
-    renderMultiFormatQuizModule(box, d, ctx);
+    const qid = b.dataset.qid;
+    state.quizAnswers[qid] = b.dataset.ch;
+    box.querySelectorAll(`.quiz-choice[data-qid="${CSS.escape(qid)}"]`).forEach(choiceBtn => {
+      choiceBtn.classList.toggle('selected', choiceBtn === b);
+    });
+    sensory?.playEarcon?.('tap');
   }));
 
   box.querySelectorAll('.qz-text-input').forEach(inp => {

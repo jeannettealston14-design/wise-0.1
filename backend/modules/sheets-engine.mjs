@@ -43,8 +43,8 @@ function parseDiagramBlock(rawType, rawTitle, rawLegend, rawConfigJson) {
   };
 }
 
-/** Sélectionne uniquement de vraies pages de leçon en excluant 100 % du sommaire (toc). */
-export function selectCleanChapterPages(cours, notion = null, maxPages = 8) {
+/** Sélectionne de vraies pages représentatives sur tout le chapitre/document en excluant 100 % du sommaire (toc). */
+export function selectCleanChapterPages(cours, notion = null, maxPages = 24) {
   const allPages = Array.isArray(cours?.pages) ? cours.pages : [];
   const excludedTocPages = [];
   const cleanAll = [];
@@ -339,9 +339,9 @@ export async function generateMasterStudySummary({
   langue = 'fr'
 }) {
   ensureBrainCollections();
-  const { selectedPages, excludedTocPages } = selectCleanChapterPages(cours, notion, 8);
+  const { selectedPages, excludedTocPages } = selectCleanChapterPages(cours, notion, 24);
   const scopeKey = notion?.id ? `n${notion.id}` : 'all';
-  const cacheKey = buildSemanticCacheKey('study_master_v7', [
+  const cacheKey = buildSemanticCacheKey('study_master_v8', [
     cours.empreinte || cours.id,
     scopeKey,
     mode,
@@ -356,18 +356,19 @@ export async function generateMasterStudySummary({
     }
   }
 
-  // Étape 0 : Ancrage sur les vraies épreuves d'examen en ligne pour les fiches de révision
-  const webPriorities = mode === 'fiche_revision'
-    ? await fetchExamPrioritiesFromWeb({ user, cours, notion, langue })
-    : { priorites_examen: [], sources_annales: [] };
+  // Étape 0 : Ancrage systématique sur les vraies épreuves officielles & séquentielles (MINESEC / OBC / GCE / Bac)
+  const webPriorities = await fetchExamPrioritiesFromWeb({ user, cours, notion, langue });
   const webExamContext = webPriorities.priorites_examen.length
-    ? `\n\n[PRIORITÉS DES ÉPREUVES OFFICIELLES EN LIGNE (${user?.pays || 'Programme officiel'} / ${user?.niveau || ''})]\n${webPriorities.priorites_examen.map(p => `- [${p.niveau_priorite}] ${p.point} (${p.frequence_annales} -> ${p.type_question_officielle})`).join('\n')}`
+    ? `\n\n[PRIORITÉS DES ÉPREUVES OFFICIELLES & SÉQUENTIELLES (${user?.pays || 'Programme officiel'} / ${user?.niveau || ''})]\n${webPriorities.priorites_examen.map(p => `- [${p.niveau_priorite}] ${p.point} (${p.frequence_annales} -> ${p.type_question_officielle})`).join('\n')}`
+    : '';
+  const globalDigest = cours?.comprehension_globale?.resume_global
+    ? `\n\n[COMPRÉHENSION GLOBALE A->Z DU DOCUMENT]\n${cours.comprehension_globale.resume_global}\n`
     : '';
 
-  const contextText = (selectedPages
-    .map(p => `[Page PDF ${p.page}]\n${String(p.text || '').trim()}`)
-    .join('\n\n---\n\n') + webExamContext)
-    .slice(0, 34000);
+  const contextText = (globalDigest
+    + selectedPages.map(p => `[Page PDF ${p.page}]\n${String(p.text || '').trim()}`).join('\n\n---\n\n')
+    + webExamContext)
+    .slice(0, 96000);
 
   const summarySchema = {
     type: 'OBJECT',

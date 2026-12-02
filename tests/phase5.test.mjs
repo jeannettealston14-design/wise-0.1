@@ -156,7 +156,10 @@ test('Phase 5.4 : Routes HTTP Phase 5 live + KaTeX Tableau Humain + invariants v
   const compJs = fs.readFileSync(path.join(ROOT, 'frontend/composition-studio.js'), 'utf8');
   const css = fs.readFileSync(path.join(ROOT, 'frontend/styles.css'), 'utf8');
   assert.ok((appJs + compJs).includes('#generated-exam-preview-body') && (appJs + compJs).includes('hydrateCorrectionBoard'));
-  assert.ok(!css.includes('backdrop-filter'));
+  const blurRules = css.match(/^\s*backdrop-filter\s*:\s*blur\(16px\)/gm) || [];
+  assert.ok(blurRules.length <= 10);
+  const cardRule = css.match(/\.card\s*\{[^}]*\}/);
+  assert.ok(cardRule && !cardRule[0].includes('backdrop-filter'));
   for (const hex of FORBIDDEN_PURPLES) {
     assert.ok(!css.toLowerCase().includes(hex), `Hex violet interdit dans styles.css: ${hex}`);
   }

@@ -68,7 +68,7 @@ export function openOnboardingWizard(ctx, { force = false } = {}) {
     ageId: state.calibration?.ageId || '16_18',
     tier: Number(state.calibration?.currentTier) || 3,
     prenom: userObj.prenom || 'Apprenant',
-    theme: document.documentElement.dataset.theme || 'light',
+    theme: document.documentElement.dataset.theme || 'dark',
     openUploadAfter: false
   };
 
@@ -201,8 +201,8 @@ export function openOnboardingWizard(ctx, { force = false } = {}) {
           <div class="field">
             <span>Apparence visuelle</span>
             <div style="display:flex; gap:8px;">
-              <button type="button" class="btn-outline btn-sm ${draft.theme === 'light' ? 'btn-primary' : ''}" data-pick-theme="light">Clair (Papier)</button>
-              <button type="button" class="btn-outline btn-sm ${draft.theme === 'dark' ? 'btn-primary' : ''}" data-pick-theme="dark">Sombre (Studio)</button>
+              <button type="button" class="btn-outline btn-sm ${draft.theme === 'dark' ? 'btn-primary' : ''}" data-pick-theme="dark">Sombre (#090B10)</button>
+              <button type="button" class="btn-outline btn-sm ${draft.theme === 'light' ? 'btn-primary' : ''}" data-pick-theme="light">Clair (#F8FAFC)</button>
             </div>
           </div>
         </div>
@@ -235,7 +235,7 @@ export function openOnboardingWizard(ctx, { force = false } = {}) {
         <div class="modal-actions" style="margin-top:16px; justify-content:space-between;">
           <button type="button" id="onboard-prev-btn" class="btn-outline" ${draft.step === 1 ? 'disabled' : ''}>Retour</button>
           <div style="font-size:12px; color:var(--text-muted);">Étape ${draft.step} / 5</div>
-          <button type="button" id="onboard-next-btn" class="btn-primary">${draft.step < 5 ? 'Continuer' : 'Démarrer WISE'}</button>
+          <button type="button" id="onboard-next-btn" class="btn-primary"><span class="auth-btn-label">${draft.step < 5 ? 'Continuer' : 'Démarrer WISE'}</span><span class="auth-btn-spinner" aria-hidden="true"></span></button>
         </div>
       </div>
     `;
@@ -346,12 +346,27 @@ export function openOnboardingWizard(ctx, { force = false } = {}) {
       }
     });
 
-    host.querySelector('#onboard-next-btn')?.addEventListener('click', async () => {
+    host.querySelector('#onboard-next-btn')?.addEventListener('click', async ev => {
       if (draft.step < 5) {
         draft.step += 1;
         renderStep();
         return;
       }
+      const prenomInp = host.querySelector('#onboard-prenom-inp');
+      const cleanPrenom = String(draft.prenom || '').trim();
+      if (prenomInp && cleanPrenom.length < 2) {
+        prenomInp.classList.add('field-invalid');
+        prenomInp.classList.remove('field-invalid-shake');
+        void prenomInp.offsetWidth;
+        prenomInp.classList.add('field-invalid-shake');
+        prenomInp.focus();
+        sensory.playEarcon('tap');
+        return;
+      }
+      const nextBtn = ev.currentTarget;
+      nextBtn.classList.add('btn-morph-loading');
+      nextBtn.disabled = true;
+
       const chosenSys = COUNTRY_SYSTEMS[draft.systemIdx] || COUNTRY_SYSTEMS[0];
       const chosenGoal = STUDY_GOALS.find(g => g.id === draft.objectif) || STUDY_GOALS[0];
 
@@ -372,27 +387,34 @@ export function openOnboardingWizard(ctx, { force = false } = {}) {
       localStorage.setItem('ap_user_prefs', JSON.stringify(nextPrefs));
 
       try {
-        await api('/api/utilisateur/profil', {
-          method: 'POST',
-          body: JSON.stringify({
-            prenom: String(draft.prenom || '').trim() || 'Apprenant',
-            pays: chosenSys.pays,
-            systeme_educatif: chosenSys.systeme,
-            niveau: draft.niveau,
-            objectif: chosenGoal.id,
-            langue: draft.langue,
-            onboarded: true
-          })
-        });
-      } catch {}
+        try {
+          await api('/api/utilisateur/profil', {
+            method: 'POST',
+            body: JSON.stringify({
+              prenom: String(draft.prenom || '').trim() || 'Apprenant',
+              pays: chosenSys.pays,
+              systeme_educatif: chosenSys.systeme,
+              niveau: draft.niveau,
+              objectif: chosenGoal.id,
+              langue: draft.langue,
+              onboarded: true
+            })
+          });
+        } catch {}
 
-      await applyUILanguage(draft.langue, true);
-      if (refreshCoreData) await refreshCoreData();
-      closeWizard(true);
-      sensory.playEarcon('success');
-      setWiseMascotState('bravo', 'Prêt', 3200);
-      showToast('Profil configuré avec succès.');
-      await renderApp();
+        await applyUILanguage(draft.langue, true);
+        if (refreshCoreData) await refreshCoreData();
+        closeWizard(true);
+        sensory.playEarcon('success');
+        setWiseMascotState('bravo', 'Prêt', 3200);
+        showToast('Profil configuré avec succès.');
+        await renderApp();
+      } finally {
+        if (nextBtn.isConnected) {
+          nextBtn.classList.remove('btn-morph-loading');
+          nextBtn.disabled = false;
+        }
+      }
       if (draft.openUploadAfter) openUploadModal?.();
     });
   };

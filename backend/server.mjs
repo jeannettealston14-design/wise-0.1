@@ -30,6 +30,8 @@ import {
   indexCourseEmbeddingsAsync,
   transcribeAndStructureAudioCourse,
   verifyCitationsInCourse,
+  extractRequestedPages,
+  buildCourseSemanticMap,
   tokenizeFr,
   normForMatch,
   classifyPageRole,
@@ -64,7 +66,8 @@ import {
   savePersonalNote,
   deletePersonalNote,
   buildCourseMarkdownExport,
-  generateMasterStudySummary
+  generateMasterStudySummary,
+  fetchExamPrioritiesFromWeb
 } from './modules/sheets-engine.mjs';
 import {
   validateMultiFormatQuestions,
@@ -363,6 +366,133 @@ function buildChunks3000(pages, notions) {
     });
   }
   return chunks;
+}
+
+/** Lecture holistique A -> Z : construit la carte sémantique de toutes les pages + synthèse globale du document. */
+async function buildGlobalCourseComprehension({ user, cours, notions = [], runAiDigest = true }) {
+  const semMap = buildCourseSemanticMap(cours, notions);
+  cours.carte_pages = semMap.carte_pages;
+
+  let resumeGlobal = semMap.digest_texte;
+  if (runAiDigest && (cours.pages?.length || 0) >= 2 && String(cours.texte_nettoye || '').length >= 120) {
+    const aiDigest = await appelerServiceIA({
+      utilisateur: user,
+      fonction: 'comprehension_globale_document',
+      temperature: 0.2,
+      roleSysteme: 'Tu viens de lire un document pédagogique complet de la première à la dernière page. Produis une carte mentale textuelle structurée couvrant : (1) le sujet central, (2) la progression des chapitres/parties avec numéros de pages, (3) les concepts/lois/formules clés, et (4) toutes les pages contenant des exercices, activités ou problèmes.',
+      contexte: `${semMap.digest_texte}\n\n${(cours.pages || []).map(p => `[PAGE_PDF ${p.page}]\n${String(p.text || '').slice(0, 1800)}`).join('\n\n').slice(0, 140000)}`,
+      tache: `Résume la compréhension complète A->Z de « ${cours.titre} » (${semMap.carte_pages.length} pages).`,
+      fallbackFn: () => ({ synthesis: semMap.digest_texte })
+    }).catch(() => null);
+    const candidate = aiDigest?.data?.synthesis || aiDigest?.rawText || '';
+    if (String(candidate).trim().length > 60) {
+      resumeGlobal = String(candidate).trim().slice(0, 12000);
+    }
+  }
+
+  cours.comprehension_globale = {
+    resume_global: resumeGlobal,
+    pages_exercices: semMap.pages_exercices,
+    nb_pages: semMap.carte_pages.length,
+    analyse_le: new Date().toISOString()
+  };
+  return cours.comprehension_globale;
+}
+
+/** Assemble un contexte complet A -> Z avec priorité absolue aux pages explicitement demandées par l'apprenant. */
+async function buildTutorCourseContext({ cours, notions = [], morceaux = [], texte = '', page_visible = 1 }) {
+  const maxPage = cours?.pages?.length || cours?.nb_pages || 999;
+  const requestedPages = extractRequestedPages(texte, maxPage);
+  if (!cours.comprehension_globale?.resume_global) {
+    const semMap = buildCourseSemanticMap(cours, notions);
+    cours.carte_pages = semMap.carte_pages;
+    cours.comprehension_globale = {
+      resume_global: semMap.digest_texte,
+      pages_exercices: semMap.pages_exercices,
+      nb_pages: semMap.carte_pages.length
+    };
+  }
+
+  const relevantChunks = await selectRelevantChunksHybrid(cours, morceaux, texte, 12);
+  const visiblePageObj = (cours.pages || []).find(p => Number(p.page) === Number(page_visible));
+
+  const priorityBlocks = [];
+  const addedPages = new Set();
+
+  for (const rp of requestedPages) {
+    for (const pNum of [rp, rp - 1, rp + 1]) {
+      if (pNum < 1 || pNum > maxPage || addedPages.has(pNum)) continue;
+      const pObj = (cours.pages || []).find(p => Number(p.page) === pNum);
+      if (!pObj) continue;
+      addedPages.add(pNum);
+      const tag = pNum === rp ? 'DEMANDÉE PAR L’ÉLÈVE' : 'VOISINE DE LA PAGE DEMANDÉE';
+      priorityBlocks.push(`[PAGE_PDF ${pObj.page} (${tag})]\n${pObj.text || ''}`);
+    }
+  }
+
+  if (visiblePageObj && !addedPages.has(Number(visiblePageObj.page))) {
+    addedPages.add(Number(visiblePageObj.page));
+    priorityBlocks.push(`[PAGE_PDF ${visiblePageObj.page} (ACTUELLEMENT AFFICHÉE)]\n${String(visiblePageObj.text || '').slice(0, 4000)}`);
+  }
+
+  const mapHeader = `[COMPRÉHENSION GLOBALE A->Z DU DOCUMENT (${cours.nb_pages || cours.pages?.length || 1} PAGES)]\n${cours.comprehension_globale.resume_global}`;
+  const fullPagesText = (cours.pages || []).map(p => `[PAGE_PDF ${p.page}]\n${p.text}`).join('\n\n---\n\n');
+
+  let courseContext;
+  if (fullPagesText.length <= 160000) {
+    courseContext = `${priorityBlocks.length ? priorityBlocks.join('\n\n') + '\n\n---\n\n' : ''}${mapHeader}\n\n---\n\n${fullPagesText}`;
+  } else {
+    const chunkBlocks = relevantChunks
+      .filter(m => !addedPages.has(Number(m.page)))
+      .map(m => `[PAGE_PDF ${m.page}]\n${m.texte}`);
+    courseContext = [
+      ...priorityBlocks,
+      mapHeader,
+      ...chunkBlocks
+    ].filter(Boolean).join('\n\n---\n\n').slice(0, 95000);
+  }
+
+  return { courseContext, relevantChunks, requestedPages, visiblePageObj };
+}
+
+/** Supprime proprement toutes les entités et conversations liées à un cours pour éviter tout mélange au changement de document. */
+function purgeCourseCascadeData(coursId, userId) {
+  const cId = Number(coursId);
+  const convIds = new Set(
+    store.data.conversations
+      .filter(cv => Number(cv.cours_id) === cId && Number(cv.utilisateur_id) === Number(userId))
+      .map(cv => cv.id)
+  );
+  const notionIds = new Set(
+    store.data.notions
+      .filter(n => Number(n.cours_id) === cId)
+      .map(n => n.id)
+  );
+  const removedCours = store.data.cours.find(x => Number(x.id) === cId && Number(x.utilisateur_id) === Number(userId));
+  if (removedCours?.chemin_fichier) {
+    try {
+      const fPath = path.join(UPLOADS_DIR, path.basename(removedCours.chemin_fichier));
+      if (fs.existsSync(fPath)) fs.unlinkSync(fPath);
+    } catch {}
+  }
+
+  store.data.cours = store.data.cours.filter(x => Number(x.id) !== cId);
+  store.data.notions = store.data.notions.filter(n => Number(n.cours_id) !== cId);
+  store.data.morceaux = store.data.morceaux.filter(m => Number(m.cours_id) !== cId);
+  store.data.cartes = store.data.cartes.filter(ca => Number(ca.cours_id) !== cId);
+  store.data.conversations = store.data.conversations.filter(cv => !convIds.has(cv.id));
+  store.data.messages = store.data.messages.filter(m => !convIds.has(m.conversation_id));
+  store.data.progression_notions = store.data.progression_notions.filter(
+    p => !(Number(p.utilisateur_id) === Number(userId) && notionIds.has(p.notion_id))
+  );
+  store.data.resumes = (store.data.resumes || []).filter(r => Number(r.cours_id) !== cId);
+  store.data.schemas = (store.data.schemas || []).filter(s => Number(s.cours_id) !== cId);
+  store.data.visual_sheets = (store.data.visual_sheets || []).filter(s => Number(s.cours_id) !== cId);
+  store.data.deep_dossiers = (store.data.deep_dossiers || []).filter(d => Number(d.cours_id) !== cId);
+  store.data.exercices_progressifs = (store.data.exercices_progressifs || []).filter(e => Number(e.cours_id) !== cId);
+  store.data.tentatives_quiz = (store.data.tentatives_quiz || []).filter(q => Number(q.cours_id) !== cId);
+  reindexCourseChunksFTS5(cId, []);
+  deleteCourseChunkEmbeddings(cId);
 }
 
 // Générateurs pédagogiques locaux de secours (100% ancrés dans les pages réelles du PDF !)
@@ -1368,6 +1498,10 @@ const server = http.createServer(async (req, res) => {
             });
           }
 
+          newCours.etape = 'comprehension_globale';
+          newCours.progression_import = 92;
+          await buildGlobalCourseComprehension({ user, cours: newCours, notions: createdNotions, runAiDigest: true });
+
           newCours.statut = 'pret';
           newCours.etape = 'pret';
           newCours.progression_import = 100;
@@ -1504,6 +1638,7 @@ const server = http.createServer(async (req, res) => {
         indexedRows.push(mRow);
       }
       reindexCourseChunksFTS5(coursId, indexedRows);
+      await buildGlobalCourseComprehension({ user, cours: newCours, notions: createdNotions, runAiDigest: true });
 
       const convId = store.nextId('conversation');
       store.data.conversations.push({ id: convId, utilisateur_id: user.id, cours_id: coursId, resume: '', cree_le: new Date().toISOString() });
@@ -1641,6 +1776,7 @@ const server = http.createServer(async (req, res) => {
         indexedRows.push(mRow);
       }
       reindexCourseChunksFTS5(coursId, indexedRows);
+      await buildGlobalCourseComprehension({ user, cours: newCours, notions: createdNotions, runAiDigest: true });
 
       const initCards = localGenerateFlashcards(newCours, createdNotions);
       for (const c of initCards) {
@@ -1715,6 +1851,7 @@ const server = http.createServer(async (req, res) => {
           indexedRows.push(row);
         }
         reindexCourseChunksFTS5(coursId, indexedRows);
+        await buildGlobalCourseComprehension({ user, cours: c, notions, runAiDigest: false });
         store.save();
       }
       return sendJson(res, 200, { ok: true, page: Number(page), texte_vision: ocr.text, mode_ia: ocr.mode_ia });
@@ -1731,18 +1868,13 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, 200, { query: q, results: hits });
     }
 
-    // Suppression propre d'un document de la bibliothèque
+    // Suppression propre d'un document de la bibliothèque (purge complète sans trace résiduelle)
     const matchDelCours = pathname.match(/^\/api\/cours\/(\d+)$/);
     if (matchDelCours && req.method === 'DELETE') {
       const coursId = Number(matchDelCours[1]);
       const c = store.data.cours.find(x => x.id === coursId && x.utilisateur_id === user.id);
       if (!c) return sendJson(res, 404, { erreur: 'Cours introuvable.' });
-      store.data.cours = store.data.cours.filter(x => x.id !== coursId);
-      store.data.notions = store.data.notions.filter(n => n.cours_id !== coursId);
-      store.data.morceaux = store.data.morceaux.filter(m => m.cours_id !== coursId);
-      store.data.cartes = store.data.cartes.filter(ca => ca.cours_id !== coursId);
-      reindexCourseChunksFTS5(coursId, []);
-      deleteCourseChunkEmbeddings(coursId);
+      purgeCourseCascadeData(coursId, user.id);
       store.save();
       return sendJson(res, 200, { ok: true, cours_id: coursId });
     }
@@ -1886,16 +2018,13 @@ const server = http.createServer(async (req, res) => {
       };
       store.data.messages.push(userMsg);
 
-      const relevantChunks = await selectRelevantChunksHybrid(cours, morceaux, texte, 6);
-      const visiblePageObj = (cours.pages || []).find(p => p.page === Number(page_visible));
-      const chunkPages = new Set(relevantChunks.map(m => Number(m.page)));
-      const contextBlocks = relevantChunks.map(m => `[PAGE_PDF ${m.page}]\n${m.texte}`);
-      if (visiblePageObj && !chunkPages.has(visiblePageObj.page)) {
-        contextBlocks.unshift(`[PAGE_PDF ${visiblePageObj.page} (actuellement affichée)]\n${visiblePageObj.text.slice(0, 2600)}`);
-      }
-      const courseContext = cours.texte_nettoye.length <= 45000
-        ? (cours.pages || []).map(p => `[PAGE_PDF ${p.page}]\n${p.text}`).join('\n\n---\n\n').slice(0, 45000)
-        : contextBlocks.join('\n\n---\n\n').slice(0, 26000);
+      const { courseContext, relevantChunks, requestedPages, visiblePageObj } = await buildTutorCourseContext({
+        cours,
+        notions,
+        morceaux,
+        texte,
+        page_visible
+      });
 
       const recentHistory = store.data.messages
         .filter(m => m.conversation_id === conv.id)
@@ -1927,6 +2056,8 @@ const server = http.createServer(async (req, res) => {
 INTERDICTION ABSOLUE : ne découpe JAMAIS mécaniquement ta réponse en étapes scolaires artificielles type « Phase 1 / Phase 2 / Étape 3 / Concept scientifique » ou titres robotiques imposés. Adapte ton développement naturellement à la question :
 
 1. **Si l'apprenant te demande d'expliquer une notion, un phénomène ou un chapitre**, traite-le **de A à Z en profondeur** dans un ensemble fluide et ultra-concret :
+   - **Compréhension globale & accès direct à toutes les pages** : tu disposes de la carte globale A->Z du document, de ses chapitres, des pages d'exercices et du texte des pages demandées (ex. \`[PAGE_PDF 30 (DEMANDÉE PAR L’ÉLÈVE)]\`). Ne prétends JAMAIS ne pas avoir accès à une page présente dans le document ; appuie-toi directement dessus.
+   - **Navigation intelligente sur le document** : dès que tu invites l'apprenant à regarder une page ou un passage précis (ou qu'il demande d'ouvrir/travailler une page précise), émets \`[ALLER_PAGE page=X extrait="6 à 14 mots exacts de cette page"]\` pour que WISE défile automatiquement jusque là.
    - **Figure authentique du support PDF** : si l'explication s'appuie sur un schéma, graphique ou illustration déjà présent sur une page du document PDF, émets la balise \`[FIGURE_PDF page=X x=4 y=10 w=92 h=52]\` (avec \`X\` le vrai numéro \`PAGE_PDF\` et des coordonnées approximatives en pourcentage) pour que WISE recadre et affiche directement l'image originale du manuel dans la conversation.
    - **Sens réel & ancrage PDF** : explique d'abord clairement le phénomène ou le concept (pourquoi il existe, ce qui se passe concrètement dans la discipline) en partant du document avec une citation exacte \`D'après votre cours (Page X) : « extrait exact de 6 à 14 mots »\` où X est STRICTEMENT le numéro de la balise \`[PAGE_PDF X]\` (jamais le numéro imprimé dans la marge du livre ni le sommaire), puis **va plus loin que le PDF** avec toute la richesse scientifique ou technique utile — sans jamais couper artificiellement avec un tic « Complément scientifique : ».
    - **Formules exactes & Mode d'emploi complet** : écris chaque formule clé en LaTeX propre (\`$$...$$\`), nomme chaque variable avec son **unité SI** et son **mode d'emploi concret** (quand l'utiliser, comment l'appliquer en exercice, conditions de validité et pièges à éviter).
@@ -1963,6 +2094,12 @@ ${prisme_prompt ? `Focus demandé : ${prisme_prompt}` : ''}`,
 
       const fullReply = String(streamRes.text || '').trim();
       const candidateCitations = [];
+      for (const navMatch of fullReply.matchAll(/\[ALLER_PAGE\s+page=(\d{1,3})(?:\s+extrait="([^"]{3,140})")?\]/gi)) {
+        const pNum = Number(navMatch[1]);
+        const pObj = (cours.pages || []).find(p => Number(p.page) === pNum);
+        const fallbackSnip = pObj ? String(pObj.text || '').replace(/\s+/g, ' ').trim().slice(0, 110) : '';
+        candidateCitations.push({ page: pNum, extrait: (navMatch[2] || fallbackSnip).trim() });
+      }
       const quoteMatches = [...fullReply.matchAll(/(?:PAGE_PDF|Page|p\.)\s*(\d{1,3})[^«\n]{0,30}«([^»]{6,140})»/gi)];
       for (const m of quoteMatches) {
         candidateCitations.push({ page: Number(m[1]), extrait: m[2].trim() });
@@ -1970,24 +2107,40 @@ ${prisme_prompt ? `Focus demandé : ${prisme_prompt}` : ''}`,
       if (candidateCitations.length === 0) {
         const plainQuotes = [...fullReply.matchAll(/«([^»]{8,140})»/g)];
         for (const m of plainQuotes) {
-          candidateCitations.push({ page: Number(relevantChunks[0]?.page || page_visible) || 1, extrait: m[1].trim() });
+          candidateCitations.push({ page: Number(requestedPages[0] || relevantChunks[0]?.page || page_visible) || 1, extrait: m[1].trim() });
         }
       }
 
       const citOpts = {
-        preferredPages: relevantChunks.map(c => Number(c.page)),
-        allowExercises: /\b(exercice|exo|probleme|corrige|entrainement|td|tp)\b/i.test(texte),
+        preferredPages: [...new Set([...requestedPages, ...relevantChunks.map(c => Number(c.page))])],
+        allowExercises: requestedPages.length > 0 || /\b(exercice|exo|probleme|corrige|entrainement|td|tp|epreuve|devoir|page\s*\d+)\b/i.test(texte),
         allowToc: /\b(sommaire|table des matieres|plan du livre)\b/i.test(texte)
       };
 
       let verifiedCitations = verifyCitationsInCourse(candidateCitations, cours, notions, citOpts);
+      if (verifiedCitations.length === 0 && requestedPages.length > 0) {
+        for (const rp of requestedPages.slice(0, 2)) {
+          const rpObj = (cours.pages || []).find(p => Number(p.page) === rp);
+          if (rpObj && String(rpObj.text || '').trim().length >= 8) {
+            const notionMatch = notions.find(n => rp >= Number(n.page_debut || 1) && rp <= Number(n.page_fin || n.page_debut || 1));
+            verifiedCitations.push({
+              page: rp,
+              extrait: String(rpObj.text || '').replace(/\s+/g, ' ').trim().slice(0, 120),
+              notion_id: notionMatch?.id || notions[0]?.id || null
+            });
+          }
+        }
+      }
       // Pas de citation forcée hors contexte : si aucune citation vérifiable n'appuie la réponse, n'invente pas de renvoi page trompeur.
 
       const verifMatch = fullReply.match(/Vérification active\s*:\s*(.+)$/im);
       const qVerif = verifMatch ? verifMatch[1].trim().slice(0, 220) : '';
       const schemaTagMatch = fullReply.match(/\[SCHEMA_WEB\s*:\s*([^\]]{2,80})\]/i);
       let cleanBody = qVerif ? fullReply.replace(/\n*Vérification active\s*:\s*.+$/im, '').trim() : fullReply;
-      cleanBody = cleanBody.replace(/\n?\[SCHEMA_WEB\s*:[^\]]+\]/gi, '').trim();
+      cleanBody = cleanBody
+        .replace(/\n?\[SCHEMA_WEB\s*:[^\]]+\]/gi, '')
+        .replace(/\n?\[ALLER_PAGE\s+[^\]]+\]/gi, '')
+        .trim();
 
       let schemasWeb = [];
       let extraWebSources = [];
@@ -2092,11 +2245,14 @@ ${prisme_prompt ? `Focus demandé : ${prisme_prompt}` : ''}`,
       };
       store.data.messages.push(userMsg);
 
-      // Section 2.5 : < 60 000 caractères -> tout le cours ; sinon top 6 morceaux les plus proches
-      const relevantChunks = await selectRelevantChunksHybrid(cours, morceaux, texte, 6);
-      const courseContext = cours.texte_nettoye.length <= 60000
-        ? (cours.pages || []).map(p => `[PAGE_PDF ${p.page}]\n${p.text}`).join('\n\n---\n\n')
-        : relevantChunks.map(m => `[PAGE_PDF ${m.page}]\n${m.texte}`).join('\n\n---\n\n');
+      // Lecture A -> Z : tout le cours jusqu'à 160 000 caractères + carte globale + pages explicitement demandées
+      const { courseContext, relevantChunks } = await buildTutorCourseContext({
+        cours,
+        notions,
+        morceaux,
+        texte,
+        page_visible
+      });
 
       const recentHistory = store.data.messages
         .filter(m => m.conversation_id === conv.id)
@@ -2428,10 +2584,10 @@ ${prisme_prompt ? `Focus demandé : ${prisme_prompt}` : ''}`,
         }
         return !/(?:table des mati[èe]res|\bsommaire\b|\btable of contents\b|(?:\.\s*){4,}\d+)/i.test(String(p.text || '').slice(0, 450));
       });
-      const carteContext = (scopedPages.length
+      const carteContext = ((cours.comprehension_globale?.resume_global ? `[COMPRÉHENSION GLOBALE]\n${cours.comprehension_globale.resume_global}\n\n` : '') + (scopedPages.length
         ? scopedPages.map(p => `[Page ${p.page}]\n${p.text}`).join('\n\n')
-        : String(cours.texte_nettoye || '')
-      ).slice(0, 35000);
+        : String(cours.texte_nettoye || ''))
+      ).slice(0, 110000);
 
       const iaRes = await appelerServiceIA({
         utilisateur: user,
@@ -2534,18 +2690,30 @@ ${prisme_prompt ? `Focus demandé : ${prisme_prompt}` : ''}`,
         });
         if (matchingNotions.length) notions = matchingNotions;
 
-        const ftsChunks = searchChunksFTS5(cours.id, cleanTopic, 14)
+        const ftsChunks = searchChunksFTS5(cours.id, cleanTopic, 18)
           .filter(ch => classifyPageRole(ch.texte || '', ch.page) !== 'toc');
         if (ftsChunks.length) {
-          quizContextSlice = ftsChunks.map(c => `[PAGE_PDF ${c.page}]\n${c.texte}`).join('\n\n---\n\n').slice(0, 28000);
+          quizContextSlice = ftsChunks.map(c => `[PAGE_PDF ${c.page}]\n${c.texte}`).join('\n\n---\n\n').slice(0, 95000);
         }
       }
       if (!quizContextSlice) {
-        const lessonPages = (cours.pages || []).filter(p => classifyPageRole(p.text || '', p.page) !== 'toc');
-        quizContextSlice = (lessonPages.length ? lessonPages : (cours.pages || []))
+        const nonTocPages = (cours.pages || []).filter(p => classifyPageRole(p.text || '', p.page) !== 'toc');
+        const digestHead = cours.comprehension_globale?.resume_global
+          ? `[COMPRÉHENSION GLOBALE A->Z]\n${cours.comprehension_globale.resume_global}\n\n`
+          : '';
+        quizContextSlice = (digestHead + (nonTocPages.length ? nonTocPages : (cours.pages || []))
           .map(p => `[PAGE_PDF ${p.page}]\n${p.text}`)
-          .join('\n\n---\n\n')
-          .slice(0, 38000) || cours.texte_nettoye.slice(0, 38000);
+          .join('\n\n---\n\n'))
+          .slice(0, 120000) || cours.texte_nettoye.slice(0, 120000);
+      }
+      const examPrioRes = await fetchExamPrioritiesFromWeb({
+        user: { ...user, pays: pays || user.pays },
+        cours,
+        notion: notions[0] || null,
+        langue
+      }).catch(() => ({ priorites_examen: [] }));
+      if (examPrioRes?.priorites_examen?.length) {
+        quizContextSlice += `\n\n[BENCHMARK ÉPREUVES OFFICIELLES & SÉQUENTIELLES (${countryCtx.pays} / ${countryCtx.examens_nationaux})]\n${examPrioRes.priorites_examen.map(p => `- [${p.niveau_priorite}] ${p.point} (${p.frequence_annales} -> ${p.type_question_officielle})`).join('\n')}`;
       }
 
       const count = Math.min(20, Math.max(3, Number(nb_questions) || 6));

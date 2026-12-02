@@ -84,7 +84,10 @@ test('5. Assets locaux PDF.js/KaTeX et zéro CDN ni backdrop-filter coûteux', (
   assert.ok(!appJs.includes('cdn.jsdelivr.net'));
   assert.ok(!geminiJs.includes('/api/config/cle-locale'));
   assert.ok(!geminiJs.includes('generativelanguage.googleapis.com'));
-  assert.ok(!stylesCss.includes('backdrop-filter'));
+  const blurRules = stylesCss.match(/^\s*backdrop-filter\s*:\s*blur\(16px\)/gm) || [];
+  assert.ok(blurRules.length >= 1 && blurRules.length <= 10, 'Glassmorphism strictement scopé aux barres flottantes et modals');
+  const cardRuleMatch = stylesCss.match(/\.card\s*\{[^}]*\}/);
+  assert.ok(cardRuleMatch && !cardRuleMatch[0].includes('backdrop-filter'), 'Zéro backdrop-filter sur .card');
 });
 
 test('6. Sécurité HTTP, relais IA backend et streaming SSE Gemini en direct', async () => {

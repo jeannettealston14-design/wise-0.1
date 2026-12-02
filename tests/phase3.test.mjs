@@ -73,11 +73,13 @@ test('Phase 3.4 : Flèches et zone Graphe supprimées, encadrement à l arrivée
   assert.equal(pdfJs.includes("classList.add('arrived')"), true, 'Encadrement doux à l arrivée actif dans pdf-viewer.js');
 });
 
-test('Phase 3.5 : Design 2026 blanc cassé + couleurs diluées + fiches colorées (0 violet, 0 backdrop-filter)', () => {
+test('Phase 3.5 : Design 2026–2028 Dark-First + glassmorphism scopé + fiches colorées (0 violet)', () => {
   const css = fs.readFileSync(path.join(ROOT, 'frontend/styles.css'), 'utf8');
-  assert.equal(/backdrop-filter\s*:/i.test(css), false, 'Zéro backdrop-filter pour Intel UHD 620');
-  assert.equal(/#(6366f1|8b5cf6|7c3aed|a855f7|9333ea)/i.test(css), false, 'Zéro hex violet');
-  assert.equal(css.includes('--bg-app: #f6f4ef'), true, 'Fond blanc cassé 2026 configuré');
+  const blurRules = css.match(/^\s*backdrop-filter\s*:\s*blur\(16px\)/gm) || [];
+  assert.equal(blurRules.length <= 10 && blurRules.length >= 1, true, 'Glassmorphism blur(16px) strictement scopé');
+  assert.equal(/#(6366f1|8b5cf6|7c3aed|a855f7|9333ea|d946ef|ec4899)/i.test(css), false, 'Zéro hex violet/magenta');
+  assert.equal(css.includes('--bg-base: #090B10'), true, 'Fond Dark-First #090B10 configuré');
+  assert.equal(css.includes('--bg-base: #F8FAFC'), true, 'Mode clair #F8FAFC configuré');
   for (const tone of ['tone-blue', 'tone-teal', 'tone-green', 'tone-amber', 'tone-slate']) {
     assert.equal(css.includes(`.sheet-cell.${tone}`), true, `Style ${tone} présent pour les fiches`);
   }
@@ -118,7 +120,7 @@ test('Phase 3.7 : Branding WISE, micro-interactions, diagramme SVG et notation s
   assert.equal(appJs.includes('buildMasteryCurveSvg'), true, 'Courbe SVG de maîtrise présente');
   assert.equal((appJs + compJs).includes('exam-answer-pad'), true, 'Zone rédaction composition stylée');
   assert.equal(css.includes('--glass-specular'), true, 'Translucidité lumineuse présente');
-  assert.equal(/backdrop-filter\s*:/i.test(css), false, 'Toujours zéro backdrop-filter');
+  assert.equal((css.match(/^\s*backdrop-filter\s*:\s*blur\(16px\)/gm) || []).length <= 10, true, 'Glassmorphism strictement scopé');
 
   const enonce = 'Exercice 1 : Déterminer la force de Lorentz F = q V vectoriel B agissant sur une particule chargée en mouvement dans un champ magnétique uniforme B en tesla.';
   const gib = evaluateCompositionLocally(enonce, 'asdfghjkl qwerty zxcvb dfgdfg dfgdfg');

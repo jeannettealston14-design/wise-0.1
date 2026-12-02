@@ -39,6 +39,7 @@ function wireSheetRevealChecks(box) {
       const ansEl = box.querySelector(`[data-check-ans="${idx}"]`);
       if (!ansEl) return;
       const hidden = ansEl.classList.toggle('hidden');
+      btn.setAttribute('aria-expanded', String(!hidden));
       btn.textContent = hidden ? 'Voir la réponse' : 'Masquer la réponse';
     });
   });
@@ -136,7 +137,7 @@ function renderStudyDeepBlocksHtml(s, ctx, opts = {}) {
                 <div class="flash-check-item">
                   <div style="font-size:13px; font-weight:600; margin-bottom:5px;">${idx + 1}. ${formatRichSheetText(qa.question || '', cleanText)}</div>
                   <div class="flash-check-answer hidden" data-check-ans="${idx}">${formatRichSheetText(qa.reponse_cachee || '', cleanText)} ${qa.page_source ? `<span class="subtle-badge">p.${qa.page_source}</span>` : ''}</div>
-                  <button type="button" class="btn-outline btn-xs" data-reveal-check="${idx}">Voir la réponse</button>
+                  <button type="button" class="btn-outline btn-xs" data-reveal-check="${idx}" aria-expanded="false">Voir la réponse</button>
                 </div>
               `).join('')}
             </div>
@@ -277,7 +278,10 @@ export async function renderFichesAndDossiersHubModule(root, ctx) {
   root.querySelectorAll('[data-fmode]').forEach(btn => {
     btn.addEventListener('click', () => {
       state.fichesMode = btn.dataset.fmode;
-      renderFichesAndDossiersHubModule(root, ctx);
+      root.querySelectorAll('[data-fmode]').forEach(b => {
+        b.classList.toggle('active', b === btn);
+      });
+      renderFichesHubStageModule(root.querySelector('#fiches-hub-stage'), d, ctx);
     });
   });
 
@@ -361,6 +365,7 @@ export async function renderVisualChapterSheetModule(box, d, ctx, hideSelector =
 
   box.querySelector('#btn-build-visual-sheet')?.addEventListener('click', async e => {
     const btn = e.currentTarget;
+    const origHtml = btn.innerHTML;
     btn.disabled = true;
     btn.textContent = 'Synthèse & infographie en cours…';
     try {
@@ -386,7 +391,10 @@ export async function renderVisualChapterSheetModule(box, d, ctx, hideSelector =
     } catch (err) {
       showToast(err.message || 'Erreur lors de la synthèse de la fiche.');
     } finally {
-      if (btn.isConnected) btn.disabled = false;
+      if (btn.isConnected) {
+        btn.disabled = false;
+        btn.innerHTML = origHtml;
+      }
     }
   });
 }
@@ -652,6 +660,7 @@ export async function renderDeepCognitiveDossierModule(box, d, ctx, inHub = fals
 
   box.querySelector('#btn-gen-deep-dossier')?.addEventListener('click', async e => {
     const btn = e.currentTarget;
+    const origHtml = btn.innerHTML;
     btn.disabled = true;
     btn.textContent = 'Génération du résumé structuré…';
     try {
@@ -676,7 +685,10 @@ export async function renderDeepCognitiveDossierModule(box, d, ctx, inHub = fals
     } catch (err) {
       showToast(err.message || 'Impossible de générer le résumé pour le moment.');
     } finally {
-      if (btn.isConnected) btn.disabled = false;
+      if (btn.isConnected) {
+        btn.disabled = false;
+        btn.innerHTML = origHtml;
+      }
     }
   });
 }
@@ -1001,12 +1013,12 @@ async function renderFlashcardsCenterModule(box, d, ctx) {
           </div>
         `
         : `
-          <div class="flashcard-box" id="fc-card-click">
+          <button type="button" class="flashcard-box" id="fc-card-click" aria-pressed="${state.fcFlipped}">
             <span class="subtle-badge blue" style="margin-bottom:12px;">${state.fcFlipped ? 'Réponse &amp; Explication' : 'Rappel actif'} • Page ${card.page_source || 1}</span>
             <div style="font-size:16px; font-weight:${state.fcFlipped ? '400' : '600'}; line-height:1.62;">
               ${formatRichSheetText(state.fcFlipped ? card.verso : card.recto, cleanText)}
             </div>
-          </div>
+          </button>
           ${state.fcFlipped
             ? `
               ${state.fcConfidence ? `<div style="text-align:center; margin-top:8px; font-size:12px; color:var(--text-muted);">Confiance déclarée avant réponse : <strong>${cleanText(state.fcConfidence)}</strong></div>` : ''}

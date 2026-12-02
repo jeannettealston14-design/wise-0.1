@@ -1,10 +1,10 @@
 <!DOCTYPE html>
-<html lang="fr" data-theme="light">
+<html lang="fr" data-theme="dark" data-radius="rounded" data-font-scale="md">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>WISE — Apprentissage Cognitif</title>
-  <meta name="theme-color" content="#2563eb" />
+  <meta name="theme-color" content="#090B10" />
   <link rel="manifest" href="/manifest.webmanifest" />
   <link rel="icon" type="image/svg+xml" href="/wise-icon.svg" />
   <link rel="stylesheet" href="/vendor/katex/katex.min.css" />
@@ -24,46 +24,56 @@
   <div id="deferred-jump-btn" class="deferred-jump-btn hidden" role="status" aria-live="polite"></div>
 
   <div class="app-shell">
-    <!-- Barre latérale macOS centrée à 100% sur l'apprentissage (icônes vectorielles pures, zéro titre superflu) -->
-    <aside id="main-sidebar" class="sidebar">
+    <!-- Dock flottant Liquid Glass / Fluent 2 (pilule compacte 54px -> déploiement ressort 244px) -->
+    <aside id="main-sidebar" class="sidebar sidebar-floating-dock">
       <div class="brand">
         <span class="brand-mark" id="brand-mark-slot"></span>
         <span class="brand-name">WISE</span>
+        <button type="button" id="btn-toggle-nav-dock" class="dock-expand-btn" title="Déployer / Réduire le menu (effet ressort)" aria-expanded="false" aria-controls="main-sidebar">
+          <span data-icon="sidebarLeft"></span>
+        </button>
       </div>
 
       <nav class="nav-links" aria-label="Navigation d'apprentissage">
         <div class="nav-group-label">Étude</div>
-        <button type="button" class="nav-item active" data-nav="accueil">
-          <span class="nav-ico" data-icon="home"></span><span data-i18n="nav_home">Suivi</span>
+        <button type="button" class="nav-item active" data-nav="accueil" title="Suivi" style="--nav-i:0;">
+          <span class="nav-ico" data-icon="home"></span><span class="nav-label"><span class="nav-label-full" data-i18n="nav_home">Suivi</span><span class="nav-label-short" aria-hidden="true">Suivi</span></span>
         </button>
-        <button type="button" class="nav-item" data-nav="etude">
-          <span class="nav-ico" data-icon="bookOpen"></span><span data-i18n="nav_study">Étude PDF</span>
+        <button type="button" class="nav-item" data-nav="etude" title="Étude PDF" style="--nav-i:1;">
+          <span class="nav-ico" data-icon="bookOpen"></span><span class="nav-label"><span class="nav-label-full" data-i18n="nav_study">Étude PDF</span><span class="nav-label-short" aria-hidden="true">Étude</span></span>
         </button>
-        <button type="button" class="nav-item" data-nav="fiches">
-          <span class="nav-ico" data-icon="layoutGrid"></span><span data-i18n="nav_sheets">Fiches & Dossiers</span>
+        <button type="button" class="nav-item" data-nav="fiches" title="Fiches & Dossiers" style="--nav-i:2;">
+          <span class="nav-ico" data-icon="layoutGrid"></span><span class="nav-label"><span class="nav-label-full" data-i18n="nav_sheets">Fiches & Dossiers</span><span class="nav-label-short" aria-hidden="true">Fiches</span></span>
         </button>
         <div class="nav-group-label">Entraînement</div>
-        <button type="button" class="nav-item" data-nav="exercices">
-          <span class="nav-ico" data-icon="listChecks"></span><span data-i18n="nav_exercises">Exercices & Quiz</span>
+        <button type="button" class="nav-item" data-nav="exercices" title="Exercices & Quiz" style="--nav-i:3;">
+          <span class="nav-ico" data-icon="listChecks"></span><span class="nav-label"><span class="nav-label-full" data-i18n="nav_exercises">Exercices & Quiz</span><span class="nav-label-short" aria-hidden="true">Quiz</span></span>
         </button>
-        <button type="button" class="nav-item" data-nav="composition">
+        <button type="button" class="nav-item" data-nav="composition" data-nav-secondary="1" title="Composition" style="--nav-i:4;">
           <span class="nav-ico" data-icon="clock"></span><span data-i18n="nav_exam">Composition</span>
         </button>
-        <button type="button" class="nav-item" data-nav="planning">
+        <button type="button" class="nav-item" data-nav="planning" data-nav-secondary="1" title="Planning" style="--nav-i:5;">
           <span class="nav-ico" data-icon="calendar"></span><span data-i18n="nav_planning">Planning</span>
         </button>
         <div class="nav-group-label">Espace</div>
-        <button type="button" class="nav-item" data-nav="bibliotheque">
+        <button type="button" class="nav-item" data-nav="bibliotheque" data-nav-secondary="1" title="Documents" style="--nav-i:6;">
           <span class="nav-ico" data-icon="library"></span><span data-i18n="nav_docs">Documents</span>
         </button>
-        <button type="button" class="nav-item" data-nav="cognitif">
+        <button type="button" class="nav-item" data-nav="cognitif" data-nav-secondary="1" title="Profil & Apparence" style="--nav-i:7;">
           <span class="nav-ico" data-icon="brain"></span><span data-i18n="nav_profile">Profil cognitif</span>
+        </button>
+        <button type="button" id="btn-mobile-nav-more" class="nav-item mobile-more-btn" aria-expanded="false" aria-controls="main-sidebar" title="Plus de vues" style="--nav-i:8;">
+          <span class="nav-ico" data-icon="sparkles"></span><span>Plus</span>
         </button>
       </nav>
 
       <div class="sidebar-bottom">
-        <button id="btn-open-upload" class="btn-sidebar-action" type="button">
+        <button id="btn-open-upload" class="btn-sidebar-action" type="button" title="Importer un PDF, photo ou audio">
           <span data-icon="plus"></span><span data-i18n="btn_import_pdf">Importer un PDF</span>
+        </button>
+
+        <button id="btn-open-auth" type="button" class="chip-ctrl" style="width:100%; margin-bottom:6px; justify-content:center;" title="Compte WISE (Connexion / Inscription)">
+          <span data-icon="shieldCheck"></span><span>Connexion / Compte</span>
         </button>
 
         <div class="sidebar-controls-row">
@@ -76,15 +86,16 @@
         </div>
       </div>
     </aside>
+    <div id="nav-dock-scrim" class="nav-dock-scrim hidden" aria-hidden="true"></div>
 
-    <!-- Colonne principale avec barre d'outils unifiée fine : Matières + Calibrage Âge/Palier + Minuteur -->
+    <!-- Colonne principale plein cadre avec barre d'outils flottante Liquid Glass -->
     <div class="workspace-column">
       <header id="subject-switcher-bar" class="window-toolbar">
         <div id="subject-pills-container" class="toolbar-segments"></div>
         <div class="topbar-right-tools">
-          <button type="button" id="btn-open-cmdk" class="cmdk-trigger" title="Palette de commandes (Ctrl+K)">
+          <button type="button" id="btn-open-cmdk" class="cmdk-trigger fluent-search-pill" title="Palette de commandes (Ctrl+K)">
             <span data-icon="search"></span>
-            <span class="cmdk-trigger-lbl">Rechercher…</span>
+            <span class="cmdk-trigger-lbl">Rechercher cours, chapitre…</span>
             <kbd class="cmdk-kbd">Ctrl K</kbd>
           </button>
           <div class="mobile-quick-actions">
@@ -178,6 +189,8 @@
       </form>
     </div>
   </div>
+
+  <div id="auth-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-label="Compte WISE"></div>
 
   <div id="wise-cmd-palette" class="cmdk-backdrop hidden" role="dialog" aria-modal="true" aria-label="Palette de commandes WISE"></div>
 

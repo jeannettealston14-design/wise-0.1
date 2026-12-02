@@ -163,11 +163,12 @@ test('Phase 8.4 : Schémas 2026, Compagnon articulé 8 états, Crop PDF authenti
   }
   assert.ok(renderWiseOwlSvg('idle', 34).includes('owl-eyelid-left'));
 
-  // 4. CSS : animations organiques + Quiet Sci-Fi minimaliste + zéro backdrop-filter
+  // 4. CSS : animations organiques + Quiet Sci-Fi minimaliste Dark-First + glassmorphism scopé
   const css = fs.readFileSync(path.join(ROOT, 'frontend/styles.css'), 'utf8');
-  assert.ok(!/backdrop-filter/i.test(css));
+  const blurRules = css.match(/^\s*backdrop-filter\s*:\s*blur\(16px\)/gm) || [];
+  assert.ok(blurRules.length >= 1 && blurRules.length <= 10);
   assert.ok(css.includes('wiseOwlGlideFlight') && css.includes('wiseOwlBlink') && css.includes('.pdf-extracted-fig'));
-  assert.ok(css.includes('--bg-app: #f6f4ef') && css.includes('#090a0f') && css.includes('#38bdf8') && css.includes('#10b981'));
+  assert.ok(css.includes('#090B10') && css.includes('#11151E') && css.includes('#3B82F6') && css.includes('#10B981'));
   assert.ok(css.includes('--font-mono') && css.includes('.ai-status-shimmer') && css.includes('.nav-slide-indicator'));
 
   const iconsJs = fs.readFileSync(path.join(ROOT, 'frontend/icons.js'), 'utf8');
@@ -303,8 +304,8 @@ test('Phase 8.6 : Design System 2026 (Command Palette, Studios, Bento KPI, Fiche
 
   const css = fs.readFileSync(path.join(ROOT, 'frontend/styles.css'), 'utf8');
   assert.ok(css.includes('.studio-header') && css.includes('.perplexity-prompt-bar') && css.includes('.studio-mode-tabs') && css.includes('.bento-kpi-strip'));
-  assert.equal(/backdrop-filter/i.test(css), false);
-  for (const hex of ['#6366f1', '#8b5cf6', '#7c3aed', '#a855f7', '#9333ea']) {
+  assert.equal((css.match(/^\s*backdrop-filter\s*:\s*blur\(16px\)/gm) || []).length <= 10, true);
+  for (const hex of ['#6366f1', '#8b5cf6', '#7c3aed', '#a855f7', '#9333ea', '#d946ef', '#ec4899']) {
     assert.equal(css.toLowerCase().includes(hex), false);
   }
 
@@ -320,10 +321,206 @@ test('Phase 8.6 : Design System 2026 (Command Palette, Studios, Bento KPI, Fiche
   assert.equal(shStudio.includes('id="vs-select-notion" class="field"'), false);
 
   const appJs = fs.readFileSync(path.join(ROOT, 'frontend/app.js'), 'utf8');
+  const homeHubJs = fs.readFileSync(path.join(ROOT, 'frontend/home-hub.js'), 'utf8');
   const appLineCount = appJs.split(/\r?\n/).length;
   assert.ok(appLineCount < 2000, `app.js line count (${appLineCount}) must stay < 2000`);
-  assert.ok(appJs.includes('bento-kpi-strip') && !appJs.includes('Charles'));
+  assert.ok((appJs + homeHubJs).includes('bento-kpi-strip') && !appJs.includes('Charles'));
 
   const sheetsEngine = fs.readFileSync(path.join(ROOT, 'backend/modules/sheets-engine.mjs'), 'utf8');
   assert.ok(sheetsEngine.includes('PROFONDEUR ANALYTIQUE OBLIGATOIRE'));
+});
+
+test('Phase 8.7 : WISE Design System 2026–2028 (Dark-First, Glassmorphism Scopé, Apparence Live, Auth Morphing & Accueil IA)', () => {
+  const designMd = fs.readFileSync(path.join(ROOT, 'DESIGN.md'), 'utf8');
+  for (const token of ['#090B10', '#11151E', '#181E2B', '#3B82F6', 'backdrop-filter: blur(16px)', 'Crisp', 'Soft', 'Rounded']) {
+    assert.ok(designMd.includes(token), `DESIGN.md doit contenir ${token}`);
+  }
+
+  const css = fs.readFileSync(path.join(ROOT, 'frontend/styles.css'), 'utf8');
+  for (const rule of [
+    '--bg-base: #090B10',
+    '--bg-surface: #11151E',
+    '--bg-elevated: #181E2B',
+    '--glass-bg: rgba(17, 21, 30, 0.65)',
+    '--accent: #3B82F6',
+    '--bg-base: #F8FAFC',
+    '[data-radius="crisp"]',
+    '[data-radius="soft"]',
+    '[data-radius="rounded"]',
+    '[data-font-scale="lg"]',
+    '.view-stage-enter',
+    '.btn-morph-loading',
+    '.field-invalid-shake',
+    '.wise-boot-owl-trace'
+  ]) {
+    assert.ok(css.includes(rule), `styles.css doit inclure ${rule}`);
+  }
+  const blurRules = css.match(/^\s*backdrop-filter\s*:\s*blur\(16px\)/gm) || [];
+  assert.ok(blurRules.length >= 4 && blurRules.length <= 10, 'Glassmorphism blur(16px) scopé uniquement sur surfaces flottantes');
+  const cardRule = css.match(/\.card\s*\{[^}]*\}/);
+  assert.ok(cardRule && !cardRule[0].includes('backdrop-filter'), 'Zéro backdrop-filter sur .card');
+  assert.equal(/#(6366f1|8b5cf6|7c3aed|a855f7|9333ea|d946ef|ec4899)/i.test(css), false, 'Zéro hex violet/magenta');
+
+  const appStudio = fs.readFileSync(path.join(ROOT, 'frontend/appearance-studio.js'), 'utf8');
+  for (const sym of [
+    'export function loadAppearancePrefs',
+    'export function applyAppearancePrefs',
+    'export function renderKnownProfileHtml',
+    'export function renderAppearanceStudioSection',
+    'Ce que WISE sait de toi',
+    'id="appearance-live-preview"',
+    'id="appearance-apply-bar"',
+    'id="btn-appearance-cancel"',
+    'id="btn-appearance-apply"'
+  ]) {
+    assert.ok(appStudio.includes(sym), `appearance-studio.js doit contenir ${sym}`);
+  }
+
+  const authJs = fs.readFileSync(path.join(ROOT, 'frontend/auth-modal.js'), 'utf8');
+  for (const sym of [
+    'export function openAuthModal',
+    'export function closeAuthModal',
+    '/api/auth/connexion',
+    '/api/auth/inscription',
+    'field-invalid-shake',
+    'btn-morph-loading'
+  ]) {
+    assert.ok(authJs.includes(sym), `auth-modal.js doit contenir ${sym}`);
+  }
+
+  const homeJs = fs.readFileSync(path.join(ROOT, 'frontend/home-hub.js'), 'utf8');
+  for (const sym of [
+    'export function renderHomeHubModule',
+    'home-ai-hero',
+    'home-shortcut-grid',
+    'shortcut-card',
+    'bento-kpi-strip',
+    'id="home-ai-floating-bar"'
+  ]) {
+    assert.ok(homeJs.includes(sym), `home-hub.js doit contenir ${sym}`);
+  }
+
+  const polishJs = fs.readFileSync(path.join(ROOT, 'frontend/ui-polish.js'), 'utf8');
+  assert.ok(polishJs.includes('wise-boot-owl-trace'));
+
+  const html = fs.readFileSync(path.join(ROOT, 'frontend/index.html'), 'utf8');
+  assert.ok(html.includes('id="auth-modal"') && html.includes('id="btn-open-auth"') && html.includes('data-theme="dark"'));
+  assert.ok(
+    html.includes('sidebar-floating-dock') &&
+    html.includes('id="btn-toggle-nav-dock"') &&
+    html.includes('id="btn-mobile-nav-more"') &&
+    html.includes('fluent-search-pill')
+  );
+
+  const springJs = fs.readFileSync(path.join(ROOT, 'frontend/spring-physics.js'), 'utf8');
+  assert.ok(springJs.includes('export function initSpringPhysics') && springJs.includes('export function toggleFloatingNavDock'));
+
+  for (const springRule of [
+    '--ease-spring',
+    '.sidebar-floating-dock',
+    '.sidebar-floating-dock.is-expanded',
+    '.nav-dock-scrim',
+    'wiseDockItemSpring',
+    'wiseBubbleEnter',
+    'wiseModalSpring'
+  ]) {
+    assert.ok(css.includes(springRule), `styles.css doit inclure ${springRule}`);
+  }
+
+  const frontendDir = path.join(ROOT, 'frontend');
+  for (const fname of fs.readdirSync(frontendDir)) {
+    if (!/\.(js|html|css)$/i.test(fname)) continue;
+    const raw = fs.readFileSync(path.join(frontendDir, fname), 'utf8');
+    assert.equal(raw.includes('Charles'), false, `Aucune mention de Charles autorisée dans frontend/${fname}`);
+  }
+});
+
+test('Phase 8.8 : Compréhension A->Z, accès explicite page 30, cascade suppression, squircle & UI polish', async () => {
+  const { extractRequestedPages, buildCourseSemanticMap, selectRelevantChunks } = await import('../backend/ia.mjs');
+  assert.deepEqual(extractRequestedPages('va à la page 30 voir p. 12-14', 50), [12, 13, 14, 30]);
+
+  const fakePages = Array.from({ length: 35 }, (_, idx) => {
+    const p = idx + 1;
+    return {
+      page: p,
+      text: p === 30
+        ? 'Exercices d’application sur la génétique et la synthèse des protéines. Exercice 4 : déterminer la séquence d’ARN messager.'
+        : `Chapitre ${Math.ceil(p / 5)} : contenu détaillé de biologie cellulaire page ${p}. La membrane plasmique régule les échanges.`
+    };
+  });
+  const synthCours = {
+    id: 99999,
+    titre: 'Biologie Cellulaire Complète',
+    nb_pages: 35,
+    pages: fakePages,
+    texte_nettoye: fakePages.map(p => `[Page ${p.page}]\n${p.text}`).join('\n\n')
+  };
+
+  const semMap = buildCourseSemanticMap(synthCours, []);
+  assert.equal(semMap.carte_pages.length, 35);
+  assert.ok(semMap.pages_exercices.includes(30), 'Page 30 exercices repérée dans carte sémantique');
+
+  const topChunks = selectRelevantChunks(synthCours, [], 'va à la page 30 il y a les exercices', 6);
+  assert.ok(topChunks.some(c => Number(c.page) === 30), 'Page 30 doit figurer en tête des morceaux sélectionnés');
+
+  const css = fs.readFileSync(path.join(ROOT, 'frontend/styles.css'), 'utf8');
+  const html = fs.readFileSync(path.join(ROOT, 'frontend/index.html'), 'utf8');
+  const onboardingJs = fs.readFileSync(path.join(ROOT, 'frontend/onboarding.js'), 'utf8');
+  const appJs = fs.readFileSync(path.join(ROOT, 'frontend/app.js'), 'utf8');
+
+  assert.ok(css.includes('corner-shape: squircle'));
+  assert.ok(css.includes('wiseApplyBarIn') && css.includes('wiseReactionOut'));
+  assert.ok(html.includes('nav-label-short'));
+  assert.ok(onboardingJs.includes('auth-btn-spinner'));
+  assert.ok(appJs.split('\n').length < 2000, `app.js doit rester < 2000 lignes (actuel : ${appJs.split('\n').length})`);
+
+  // Test HTTP bout en bout : upload 32 pages -> comprehension_globale -> question page 30 -> suppression propre
+  const importRes = await fetch(`${BASE_URL}/api/cours`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      titre: `Test Sémantique Page 30 ${Date.now()}`,
+      dossier_id: 'auto',
+      pages_extraites: fakePages
+    })
+  });
+  assert.equal(importRes.status, 202);
+  const imp = await importRes.json();
+  assert.ok(imp.cours_id);
+
+  let pret = false;
+  for (let i = 0; i < 30; i += 1) {
+    await new Promise(r => setTimeout(r, 250));
+    const stRes = await fetch(`${BASE_URL}/api/cours/${imp.cours_id}/etat`);
+    const st = await stRes.json();
+    if (st.statut === 'pret') {
+      pret = true;
+      break;
+    }
+  }
+  assert.equal(pret, true, 'Le cours 35 pages doit passer au statut pret');
+
+  const detailRes = await fetch(`${BASE_URL}/api/cours/${imp.cours_id}`);
+  assert.equal(detailRes.status, 200);
+  const detail = await detailRes.json();
+  assert.ok(detail.cours.comprehension_globale?.resume_global?.length > 20, 'Compréhension globale A->Z générée');
+  assert.ok(detail.cours.carte_pages?.length === 35, 'Carte des 35 pages générée');
+
+  const msgRes = await fetch(`${BASE_URL}/api/conversations/${detail.conversation.id}/messages`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      texte: 'Va à la page 30, il y a les exercices sur la synthèse des protéines.',
+      page_visible: 1,
+      autoriser_web: false
+    })
+  });
+  assert.equal(msgRes.status, 200);
+  const msgJson = await msgRes.json();
+  assert.ok(msgJson.message_tuteur?.texte_reponse?.length > 10);
+
+  const delRes = await fetch(`${BASE_URL}/api/cours/${imp.cours_id}`, { method: 'DELETE' });
+  assert.equal(delRes.status, 200);
+  const afterDel = await fetch(`${BASE_URL}/api/cours/${imp.cours_id}`);
+  assert.equal(afterDel.status, 404, 'Suppression complète du cours vérifiée');
 });

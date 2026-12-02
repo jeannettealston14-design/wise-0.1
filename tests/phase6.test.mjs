@@ -94,7 +94,10 @@ test('Phase 6.3 : Routes HTTP Phase 6 (/generer-fiche & /resumes) + épuration U
   assert.ok(sheetsStudio.includes('renderMathInElementSafe(box.querySelector(\'#resume-reader-stage\'))'));
   assert.ok(!html.includes('btn-topbar-theme'), 'Bouton thème doublon supprimé');
   assert.ok(!appJs.includes("prompt('Nouvelle matière"), 'Plus de prompt() natif navigateur');
-  assert.ok(!css.includes('backdrop-filter'));
+  const blurRules = css.match(/^\s*backdrop-filter\s*:\s*blur\(16px\)/gm) || [];
+  assert.ok(blurRules.length <= 10);
+  const cardRule = css.match(/\.card\s*\{[^}]*\}/);
+  assert.ok(cardRule && !cardRule[0].includes('backdrop-filter'));
   for (const hex of FORBIDDEN_PURPLES) {
     assert.ok(!css.toLowerCase().includes(hex), `Hex violet interdit détecté: ${hex}`);
   }

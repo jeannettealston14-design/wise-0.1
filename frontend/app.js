@@ -47,6 +47,10 @@ import { liveWhiteboard, GeminiLiveSession } from './live-whiteboard.js';
 import { loadAndRenderComposition } from './composition-studio.js';
 import { renderEditablePlanning, renderBibliotheque, renderCognitiveAndSettings } from './workspace-studios.js';
 import { initCommandPalette, openCommandPalette } from './command-palette.js';
+import { loadAppearancePrefs, applyAppearancePrefs } from './appearance-studio.js';
+import { openAuthModal } from './auth-modal.js';
+import { renderHomeHubModule } from './home-hub.js';
+import { initSpringPhysics } from './spring-physics.js';
 
 function loadCustomSchedule() {
   try {
@@ -469,9 +473,13 @@ async function refreshCoreData() {
     state.planningExams = planData.examens || [];
   }
 
+  if (state.activeDossierId && !bib.cours.some(c => c.statut === 'pret' && c.dossier_id === state.activeDossierId)) {
+    state.activeDossierId = null;
+  }
+
   if (!state.activeCoursId && bib.cours.length > 0) {
     const ready = bib.cours.filter(c => c.statut === 'pret');
-    state.activeCoursId = (ready[ready.length - 1] || ready[0])?.id || 1;
+    state.activeCoursId = (ready[ready.length - 1] || ready[0])?.id || null;
   }
 
   renderSubjectBar();
@@ -528,8 +536,24 @@ function getStudioCtxExtra() {
     COGNITIVE_TIERS,
     COGNITIVE_PHASES,
     PROVEN_RESEARCH_PROTOCOLS,
-    GEMINI_VOICE_PRESETS
+    GEMINI_VOICE_PRESETS,
+    openAuthModal
   };
+}
+
+async function launchPromptInStudy(promptText) {
+  const txt = String(promptText || '').trim();
+  if (!txt) return;
+  const ready = state.bibliotheque?.cours?.filter(c => c.statut === 'pret') || [];
+  if (!ready.length) {
+    showToast('Importe d’abord un document PDF ou une photo pour interroger WISE.');
+    openUploadModal?.();
+    return;
+  }
+  state.view = 'etude';
+  state.readerTab = 'cours';
+  await renderApp();
+  await askNeuroCognitiveTutor(txt, false);
 }
 
 async function renderApp() {
@@ -539,6 +563,27 @@ async function renderApp() {
   syncSlidingNavIndicator();
 
   const root = document.getElementById('view-root');
+  if (root) {
+    if (root._viewEnterTimer) {
+      clearTimeout(root._viewEnterTimer);
+      root._viewEnterTimer = null;
+    }
+    root.classList.remove('view-stage-enter');
+    void root.offsetWidth;
+    root.classList.add('view-stage-enter');
+    const clearStageEnter = () => {
+      root.classList.remove('view-stage-enter');
+      if (root._viewEnterTimer) {
+        clearTimeout(root._viewEnterTimer);
+        root._viewEnterTimer = null;
+      }
+    };
+    root.addEventListener('animationend', clearStageEnter, { once: true });
+    root._viewEnterTimer = setTimeout(clearStageEnter, 260);
+  }
+  if (state.view !== 'cognitif') {
+    document.getElementById('appearance-apply-bar')?.remove();
+  }
   if (!state.accueil) await refreshCoreData();
 
   if (state.view !== 'etude') {
@@ -590,203 +635,10 @@ function buildMasteryCurveSvg(themes = []) {
 }
 
 function renderAccueil(root) {
-  const a = state.accueil;
-  const br = state.brainSnapshot;
-  const shortDays = ['Dim', 'Lun', 'Mar', 'Mer', 'Jeu', 'Ven', 'Sam'];
-  const tierObj = COGNITIVE_TIERS.find(t => t.level === state.calibration.currentTier) || COGNITIVE_TIERS[1];
-  const prenom = a.utilisateur?.prenom || 'Apprenant';
-  const sysBadge = a.utilisateur?.systeme_educatif || state.userPrefs?.systeme || a.utilisateur?.pays || '';
-  const goalView = state.userPrefs?.landingView || 'etude';
-  const goalLabel = state.userPrefs?.ctaLabel || 'Étudier le PDF';
-  const dateLabel = new Date().toLocaleDateString('fr-FR', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
-
-  const filteredPlan = state.activeDossierId
-    ? a.plan_du_jour.filter(t => {
-        const c = state.bibliotheque.cours.find(x => x.id === t.cours_id);
-        return c?.dossier_id === state.activeDossierId;
-      })
-    : a.plan_du_jour;
-
-  const reco = br?.recommended_action || null;
-
-  root.innerHTML = `
-    <div class="page-wrap">
-      <section class="hero-welcome-bar">
-        <div>
-          <h1 class="hero-greeting">Bonjour, ${cleanText(prenom)}</h1>
-          <div class="hero-date-sub" style="text-transform:capitalize;">
-            ${escapeHtml(dateLabel)} • ${escapeHtml(tierObj.shortLabel)}${sysBadge ? ` • ${cleanText(sysBadge)}` : ''}
-          </div>
-        </div>
-        <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
-          ${br?.open_errors_count ? `<button type="button" class="btn-outline btn-sm" id="home-goto-errors">${icon('alertTriangle', 13)} ${br.open_errors_count} erreur(s)</button>` : ''}
-          <button type="button" class="btn-primary btn-sm" id="home-goto-study" data-goal-view="${escapeHtml(goalView)}">${icon('bookOpen', 13)} ${cleanText(goalLabel)}</button>
-        </div>
-      </section>
-
-      <div class="bento-kpi-strip">
-        <div class="kpi-tile">
-          <div class="kpi-tile-lbl">${icon('flame', 13)} Série active</div>
-          <div class="kpi-tile-val">${a.serie} j</div>
-        </div>
-        <div class="kpi-tile">
-          <div class="kpi-tile-lbl">${icon('activity', 13)} Préparation</div>
-          <div class="kpi-tile-val">${br ? `${br.readiness_score}%` : '—'}</div>
-        </div>
-        <div class="kpi-tile">
-          <div class="kpi-tile-lbl">${icon('layers', 13)} Cartes FSRS dues</div>
-          <div class="kpi-tile-val">${br ? br.due_flashcards_count : 0}</div>
-        </div>
-        <div class="kpi-tile">
-          <div class="kpi-tile-lbl">${icon('bookOpen', 13)} Cours prêts</div>
-          <div class="kpi-tile-val">${a.nb_cours || 0}</div>
-        </div>
-      </div>
-
-      ${reco ? `
-        <section class="brain-reco-bar">
-          <div style="display:flex; align-items:center; gap:10px; min-width:0;">
-            <span class="subtle-badge blue">${icon('brain', 12)} Priorité du Cerveau WISE</span>
-            <span style="font-size:13px; font-weight:500;">${cleanText(reco.label)}</span>
-          </div>
-          <button type="button" class="btn-accent btn-sm" id="home-launch-reco">${icon('arrowUpRight', 13)} Commencer maintenant</button>
-        </section>
-      ` : ''}
-
-      <div class="bento-grid-2">
-        <div style="display:flex; flex-direction:column; gap:16px;">
-          <section class="card">
-            <div class="section-label">
-              <span>${icon('activity', 13)} Discipline & Régularité</span>
-              <span class="subtle-badge green">${a.serie} jour${a.serie > 1 ? 's' : ''}</span>
-            </div>
-            <div class="metric-large">${a.serie} jour${a.serie > 1 ? 's' : ''} d'entraînement</div>
-            <div class="week-rings">
-              ${a.sept_derniers_jours.map(d => {
-                const label = shortDays[new Date(d.jour + 'T12:00:00Z').getUTCDay()];
-                return `
-                  <div class="day-col">
-                    <span>${label}</span>
-                    <svg width="26" height="26" viewBox="0 0 26 26" aria-hidden="true">
-                      <circle cx="13" cy="13" r="10" fill="${d.actif ? 'var(--green-soft)' : 'var(--bg-muted)'}" stroke="${d.actif ? 'var(--green)' : 'var(--border-strong)'}" stroke-width="1.8" />
-                      ${d.actif ? '<path d="M8.8 13.2l2.8 2.8 5.6-5.8" fill="none" stroke="var(--green)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />' : ''}
-                    </svg>
-                  </div>
-                `;
-              }).join('')}
-            </div>
-            <div style="display:flex; gap:6px; margin-top:14px; flex-wrap:wrap; align-items:center;">
-              <button type="button" class="btn-outline btn-xs" id="home-goto-exos">${icon('listChecks', 12)} Exercices</button>
-              <button type="button" class="btn-outline btn-xs" id="home-goto-plan">${icon('calendar', 12)} Planning</button>
-              ${br ? `<span class="subtle-badge">${br.due_flashcards_count} carte(s) FSRS due(s)</span>` : ''}
-              ${br?.fsrs_summary?.tracked_notions_count ? `<span class="subtle-badge blue">Rappel FSRS : ${br.fsrs_summary.avg_retrievability_pct}% • Stabilité moy. ${br.fsrs_summary.avg_stability_days}j</span>` : ''}
-            </div>
-          </section>
-
-          <section class="card">
-            <div class="section-label">
-              <span>${icon('clock', 13)} Séquence prioritaire (${filteredPlan.length})</span>
-              <div style="display:flex; gap:4px;">
-                <button type="button" class="btn-outline btn-xs" id="home-plan-30">30 min</button>
-                <button type="button" class="btn-outline btn-xs" id="home-plan-60">60 min</button>
-              </div>
-            </div>
-            ${filteredPlan.length === 0
-              ? `<div style="color:var(--text-muted); font-size:13px;">Aucune révision urgente dans cette matière.</div>`
-              : filteredPlan.slice(0, 5).map(t => `
-                  <div class="list-row">
-                    <div>
-                      <div style="font-weight:500; margin-bottom:3px;">${cleanText(t.titre)}</div>
-                      <span class="subtle-badge">${cleanText(t.matiere)}</span>
-                      <span style="font-size:11.5px; color:var(--text-muted); margin-left:6px;">${t.minutes} min</span>
-                    </div>
-                    <button type="button" class="btn-outline btn-sm" data-plan-cours="${t.cours_id}" data-plan-notion="${t.notion_id}">${icon('arrowUpRight', 13)} Lancer</button>
-                  </div>
-                `).join('')
-            }
-          </section>
-        </div>
-
-        <div style="display:flex; flex-direction:column; gap:16px;">
-          <section class="card">
-            <div class="section-label">
-              <span>${icon('brain', 13)} Progression cognitive active</span>
-              <button type="button" class="btn-outline btn-xs" id="home-cal-btn">Calibrer</button>
-            </div>
-            <div style="font-weight:600; font-size:14px; margin-bottom:4px;">${escapeHtml(tierObj.shortLabel)}</div>
-            <div style="font-size:12px; color:var(--text-muted); margin-bottom:10px;">${escapeHtml(tierObj.desc)}</div>
-            ${buildMasteryCurveSvg(a.comprehension_themes)}
-            ${a.progression_matieres.map(m => `
-              <div style="margin-bottom:11px;">
-                <div style="display:flex; justify-content:space-between; font-size:12.5px; font-weight:500; margin-bottom:4px;">
-                  <span>${cleanText(m.matiere)}</span>
-                  <span style="color:var(--text-muted); font-variant-numeric:tabular-nums;">${m.etat === 'non_evaluee' ? 'Non évalué' : `${m.pourcentage}%`}</span>
-                </div>
-                <div class="prog-bar">
-                  <div class="prog-fill blue" style="width:${m.etat === 'non_evaluee' ? 4 : Math.max(4, m.pourcentage)}%"></div>
-                </div>
-              </div>
-            `).join('')}
-          </section>
-
-          <section class="card">
-            <div class="section-label"><span>${icon('layers', 13)} Maîtrise par chapitre</span></div>
-            ${a.comprehension_themes.slice(0, 5).map(th => {
-              const tone = th.etat === 'non_evaluee' ? '' : th.pourcentage < 45 ? 'amber' : 'green';
-              const txt = th.etat === 'non_evaluee' ? 'Non évalué' : `${th.pourcentage}%`;
-              return `
-                <div class="list-row">
-                  <div style="min-width:0; flex:1;">
-                    <div style="font-weight:500; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${cleanText(th.titre)}</div>
-                    <div style="font-size:11.5px; color:var(--text-muted);">${cleanText(th.matiere)}</div>
-                  </div>
-                  <span class="subtle-badge ${tone}">${txt}</span>
-                </div>
-              `;
-            }).join('')}
-          </section>
-        </div>
-      </div>
-    </div>
-  `;
-
-  root.querySelector('#home-goto-study')?.addEventListener('click', e => {
-    state.view = e.currentTarget.dataset.goalView || 'etude';
-    renderApp();
-  });
-  root.querySelector('#home-goto-fiches')?.addEventListener('click', () => { state.view = 'fiches'; renderApp(); });
-  root.querySelector('#home-goto-exos')?.addEventListener('click', () => { state.view = 'exercices'; renderApp(); });
-  root.querySelector('#home-goto-errors')?.addEventListener('click', () => { state.view = 'exercices'; state.exoMode = 'erreurs'; renderApp(); });
-  root.querySelector('#home-goto-plan')?.addEventListener('click', () => { state.view = 'planning'; renderApp(); });
-  root.querySelector('#home-cal-btn')?.addEventListener('click', () => { state.view = 'cognitif'; renderApp(); });
-
-  root.querySelector('#home-launch-reco')?.addEventListener('click', () => {
-    if (!reco) return;
-    if (reco.cours_id) state.activeCoursId = Number(reco.cours_id);
-    if (reco.notion_id) state.activeNotionId = Number(reco.notion_id);
-    state.activeCoursData = null;
-    if (reco.submode && reco.view === 'exercices') state.exoMode = reco.submode;
-    if (reco.submode && reco.view === 'fiches') state.fichesMode = reco.submode;
-    state.view = reco.view || 'etude';
-    renderApp();
-  });
-
-  root.querySelector('#home-plan-30')?.addEventListener('click', async () => {
-    state.accueil = await api('/api/accueil?minutes=30');
-    renderAccueil(root);
-  });
-  root.querySelector('#home-plan-60')?.addEventListener('click', async () => {
-    state.accueil = await api('/api/accueil?minutes=60');
-    renderAccueil(root);
-  });
-  root.querySelectorAll('[data-plan-notion]').forEach(btn => {
-    btn.addEventListener('click', () => {
-      state.activeCoursId = Number(btn.dataset.planCours);
-      state.activeNotionId = Number(btn.dataset.planNotion);
-      state.view = 'etude';
-      state.readerTab = 'cours';
-      aller_a({ notionId: state.activeNotionId, force: true });
-    });
+  renderHomeHubModule(root, {
+    ...getStudioCtxExtra(),
+    buildMasteryCurveSvg,
+    launchPromptInStudy
   });
 }
 
@@ -911,6 +763,15 @@ async function renderStudyWorkspace(root = document.getElementById('view-root'))
         </div>
 
         <div id="chat-messages-box" class="chat-messages">
+          ${d.messages.length <= 1 ? `
+            <div class="chat-calm-empty-banner">
+              <span data-wise-mascot="idle" data-size="36">${renderWiseOwlSvg('idle', 36)}</span>
+              <div>
+                <div style="font-weight:600; font-size:13px;">Hibou WISE à l’écoute</div>
+                <div style="font-size:12px; color:var(--text-muted);">Sélectionne un passage du PDF à gauche ou pose directement ta question ci-dessous.</div>
+              </div>
+            </div>
+          ` : ''}
           ${d.messages.map(m => renderBubble(m)).join('')}
         </div>
 
@@ -1240,7 +1101,11 @@ async function askNeuroCognitiveTutor(texte, modeVocal = false) {
           streamedBuffer += dataObj.text;
           if (liveTextEl) {
             liveTextEl.style.color = 'inherit';
-            liveTextEl.textContent = stripKeyboardEmojis(streamedBuffer.replace(/\[TABLEAU_ECRAN\]/gi, '\n\n--- Tableau visuel ---\n'));
+            liveTextEl.textContent = stripKeyboardEmojis(
+              streamedBuffer
+                .replace(/\[ALLER_PAGE\s+[^\]]+\]/gi, '')
+                .replace(/\[TABLEAU_ECRAN\]/gi, '\n\n--- Tableau visuel ---\n')
+            );
             scrollChatBottom();
           }
         } else if (currentEvent === 'done') {
@@ -1295,13 +1160,17 @@ async function askNeuroCognitiveTutor(texte, modeVocal = false) {
   const cit = Array.isArray(tutorMsg.citations) && tutorMsg.citations.length ? tutorMsg.citations[0] : null;
   syncCognitivePhaseStrip(d.messages);
 
+  const explicitNavIntent = /\b(va\s+[àa]\s+la\s+page|page\s+\d+|p\.\s*\d+|montre|affiche|ouvre|scroll|roule|exercice|exo|situat)\b/i.test(String(texte || ''));
+  const scrolledVeryRecently = Date.now() - state.lastUserScrollAt < 3500;
+  const shouldScrollDirect = state.view === 'etude' && state.readerTab === 'cours' && (explicitNavIntent || !scrolledVeryRecently);
+
   if (cit?.page) {
     setTimeout(() => {
       aller_a({
         page: cit.page,
         notionId: cit.notion_id || tutorMsg.notion_principale || activeNotion?.id,
         extrait: cit.extrait || activeNotion?.titre || '',
-        force: false
+        force: shouldScrollDirect
       });
     }, 120);
   }
@@ -1833,8 +1702,17 @@ document.getElementById('form-upload-cours')?.addEventListener('submit', async e
         if (et.statut === 'pret') break;
       }
     }
+    pdfViewer.destroy();
     state.activeCoursId = res.cours_id;
     state.activeCoursData = null;
+    state.activeNotionId = null;
+    state.visualSheetsCache = {};
+    state.deepDossiersCache = {};
+    state.exerciseLaddersCache = {};
+    state.currentQuiz = null;
+    state.quizAnswers = {};
+    state.quizSubmitted = null;
+    state.flashcards = [];
     stagedPdf = null;
     closeUploadModal();
     sensory.playEarcon('success');
@@ -1882,7 +1760,12 @@ async function applyUILanguage(code, persistRemote = false) {
 
   const lblSlot = document.getElementById('lbl-sound-slot');
   if (lblSlot) lblSlot.textContent = sensory.soundEnabled ? t('sound_on') : t('sound_muted');
-  applyTheme(document.documentElement.dataset.theme || 'light');
+  applyAppearancePrefs(loadAppearancePrefs(), {
+    persist: false,
+    iconFn: icon,
+    tFn: t,
+    cleanTextFn: cleanText
+  });
 
   if (persistRemote) {
     api('/api/utilisateur/langue', {
@@ -1894,13 +1777,13 @@ async function applyUILanguage(code, persistRemote = false) {
 
 function applyTheme(themeName) {
   const normalized = themeName === 'light' ? 'light' : 'dark';
-  document.documentElement.dataset.theme = normalized;
-  localStorage.setItem('ap_theme', normalized);
-
-  const sideThemeBtn = document.getElementById('btn-theme-toggle');
-  if (sideThemeBtn) {
-    sideThemeBtn.innerHTML = `<span data-icon="sunMoon">${icon('sunMoon', 15)}</span><span>${cleanText(normalized === 'dark' ? t('theme_day') : t('theme_night'))}</span>`;
-  }
+  const cur = loadAppearancePrefs();
+  applyAppearancePrefs({ ...cur, theme: normalized }, {
+    persist: true,
+    iconFn: icon,
+    tFn: t,
+    cleanTextFn: cleanText
+  });
 }
 
 function toggleTheme() {
@@ -1911,6 +1794,7 @@ function toggleTheme() {
 document.getElementById('btn-theme-toggle')?.addEventListener('click', toggleTheme);
 document.getElementById('btn-mobile-theme')?.addEventListener('click', toggleTheme);
 document.getElementById('btn-mobile-upload')?.addEventListener('click', openUploadModal);
+document.getElementById('btn-open-auth')?.addEventListener('click', () => openAuthModal(getStudioCtxExtra(), 'connexion'));
 document.getElementById('btn-open-cmdk')?.addEventListener('click', openCommandPalette);
 document.getElementById('topbar-lang-select')?.addEventListener('change', async e => {
   await applyUILanguage(e.target.value, true);
@@ -1980,8 +1864,14 @@ sensory.setSpeechFetcher(({ text, voice, lang }) =>
 hydrateStaticIcons();
 populateVoicePicker();
 applyUILanguage(state.lang, false);
-applyTheme(localStorage.getItem('ap_theme') || 'light');
+applyAppearancePrefs(loadAppearancePrefs(), {
+  persist: false,
+  iconFn: icon,
+  tFn: t,
+  cleanTextFn: cleanText
+});
 initUiPolish();
+initSpringPhysics();
 initCommandPalette(getStudioCtxExtra());
 renderApp().then(() => {
   openOnboardingWizard(getOnboardingCtx(), { force: false });

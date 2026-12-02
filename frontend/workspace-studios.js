@@ -1,4 +1,6 @@
 // Studios Planning Hebdomadaire FSRS-6, Bibliothèque Documents & Calibrage Cognitif
+import { renderKnownProfileHtml, renderAppearanceStudioSection } from './appearance-studio.js';
+import { openAuthModal } from './auth-modal.js';
 const _workCtx = {};
 
 // ================= 6. PLANNING HEBDOMADAIRE PERSISTANT, EXAMENS & AUTO-PLANIFICATEUR FSRS-6 =================
@@ -359,9 +361,17 @@ export function renderBibliotheque(root, ctx = _workCtx) {
   root.querySelectorAll('[data-bib-del]').forEach(b => b.addEventListener('click', async () => {
     const id = Number(b.dataset.bibDel);
     await api(`/api/cours/${id}`, { method: 'DELETE' });
+    state.visualSheetsCache = {};
+    state.deepDossiersCache = {};
+    state.exerciseLaddersCache = {};
+    state.currentQuiz = null;
+    state.quizAnswers = {};
+    state.quizSubmitted = null;
+    state.flashcards = [];
     if (state.activeCoursId === id) {
       state.activeCoursId = null;
       state.activeCoursData = null;
+      state.activeNotionId = null;
     }
     await refreshCoreData();
     renderBibliotheque(root);
@@ -377,6 +387,16 @@ export async function renderCognitiveAndSettings(root, ctx = _workCtx) {
 
   root.innerHTML = `
     <div class="page-wrap">
+      <div class="studio-header">
+        <div>
+          <h1 class="studio-title">${icon('brain', 18)} Profil &amp; Apparence</h1>
+          <p class="studio-subtitle">Identité cognitive, aperçu d’apparence en direct et préférences système</p>
+        </div>
+      </div>
+
+      ${renderKnownProfileHtml(_workCtx)}
+      <div id="appearance-studio-host"></div>
+
       <!-- Calibrage temps réel Âge & Palier de raisonnement -->
       <section class="card" style="margin-bottom:16px;">
         <div class="section-label">
@@ -483,6 +503,8 @@ export async function renderCognitiveAndSettings(root, ctx = _workCtx) {
       </div>
     </div>
   `;
+
+  renderAppearanceStudioSection(root.querySelector('#appearance-studio-host'), { ..._workCtx, openAuthModal });
 
   root.querySelector('#btn-save-prof-pays')?.addEventListener('click', async () => {
     const newPays = root.querySelector('#prof-pays-input')?.value?.trim() || 'Cameroun';

@@ -264,7 +264,10 @@ test('Phase 7.6 : Compagnon Chouette WISE (8 états), icône ICO bureau, onboard
   const workSrc = fs.readFileSync(path.join(ROOT, 'frontend/workspace-studios.js'), 'utf8');
 
   assert.ok(!bannedRe.test(mascotSrc) && !bannedRe.test(owlIconSvg) && !bannedRe.test(stylesCss));
-  assert.ok(!/backdrop-filter/i.test(stylesCss));
+  const blurRules = stylesCss.match(/^\s*backdrop-filter\s*:\s*blur\(16px\)/gm) || [];
+  assert.ok(blurRules.length <= 10);
+  const cardRule = stylesCss.match(/\.card\s*\{[^}]*\}/);
+  assert.ok(cardRule && !cardRule[0].includes('backdrop-filter'));
 
   // 2. Icône PNG 256px & en-tête Windows ICO valide (00 00 01 00)
   const pngPath = path.join(ROOT, 'frontend/wise-icon-256.png');

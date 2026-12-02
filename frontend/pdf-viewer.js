@@ -262,19 +262,22 @@ export class VisualDocumentViewer {
       </div>
     `;
 
-    this.container.addEventListener('scroll', () => {
-      const mid = this.container.scrollTop + this.container.clientHeight * 0.35;
-      for (const el of this.container.querySelectorAll('.pdf-page-sheet')) {
-        if (el.offsetTop <= mid && el.offsetTop + el.offsetHeight >= mid) {
-          const p = Number(el.dataset.pageCard);
-          if (p !== this.currentPage) {
-            this.currentPage = p;
-            if (this.onPageChange) this.onPageChange(p, this.totalPages);
+    if (this.container.dataset.fallbackScrollBound !== '1') {
+      this.container.dataset.fallbackScrollBound = '1';
+      this.container.addEventListener('scroll', () => {
+        const mid = this.container.scrollTop + this.container.clientHeight * 0.35;
+        for (const el of this.container.querySelectorAll('.pdf-page-sheet')) {
+          if (el.offsetTop <= mid && el.offsetTop + el.offsetHeight >= mid) {
+            const p = Number(el.dataset.pageCard);
+            if (p !== this.currentPage) {
+              this.currentPage = p;
+              if (this.onPageChange) this.onPageChange(p, this.totalPages);
+            }
+            break;
           }
-          break;
         }
-      }
-    }, { passive: true });
+      }, { passive: true });
+    }
   }
 
   async setZoom(newZoom) {
@@ -299,7 +302,9 @@ export class VisualDocumentViewer {
     this.currentPage = p;
     if (this.onPageChange) this.onPageChange(p, this.totalPages);
     const targetTop = Math.max(0, sheetEl.offsetTop - 16);
-    this.container.scrollTo({ top: targetTop, behavior });
+    const reduced = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+    const normalizedBehavior = reduced ? 'instant' : (behavior === 'auto' ? 'instant' : behavior);
+    this.container.scrollTo({ top: targetTop, behavior: normalizedBehavior });
     return sheetEl;
   }
 
@@ -425,7 +430,8 @@ export class VisualDocumentViewer {
       const desiredTop = Math.max(0, anchorTop - this.container.clientHeight * 0.26);
       const dist = (!onlyIfOutOfView || !alreadyVisible) ? Math.abs(viewTop - desiredTop) : 0;
       if (!onlyIfOutOfView || !alreadyVisible) {
-        this.container.scrollTo({ top: desiredTop, behavior: 'smooth' });
+        const reduced = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+        this.container.scrollTo({ top: desiredTop, behavior: reduced ? 'instant' : 'smooth' });
         this.currentPage = targetPage;
         if (this.onPageChange) this.onPageChange(targetPage, this.totalPages);
       }
@@ -533,7 +539,8 @@ export class VisualDocumentViewer {
     const dist = (!onlyIfOutOfView || !alreadyVisible) ? Math.abs(viewTop - desiredScroll) : 0;
     if (!onlyIfOutOfView || !alreadyVisible) {
       const targetScroll = hasPreciseTarget ? desiredScroll : Math.max(0, sheetEl.offsetTop - 8);
-      this.container.scrollTo({ top: targetScroll, behavior: 'smooth' });
+      const reduced = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+      this.container.scrollTo({ top: targetScroll, behavior: reduced ? 'instant' : 'smooth' });
       this.currentPage = targetPage;
       if (this.onPageChange) this.onPageChange(targetPage, this.totalPages);
     }

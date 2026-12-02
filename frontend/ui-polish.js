@@ -35,8 +35,24 @@ export function syncSlidingNavIndicator() {
 
   nav.classList.add('has-slide-indicator');
   indicator.style.opacity = '1';
-  indicator.style.transform = `translateY(${active.offsetTop + 6}px)`;
-  indicator.style.height = `${Math.max(18, active.offsetHeight - 12)}px`;
+  const topOffset = active.offsetTop + 6;
+  const indHeight = Math.max(18, active.offsetHeight - 12);
+  indicator.style.transform = `translate3d(0, ${topOffset}px, 0)`;
+  indicator.style.height = `${indHeight}px`;
+
+  if (!window.__wiseDockResizeBound) {
+    window.__wiseDockResizeBound = true;
+    const dockEl = document.getElementById('main-sidebar');
+    dockEl?.addEventListener('transitionend', ev => {
+      if (ev.target === dockEl && (ev.propertyName === 'width' || ev.propertyName === 'padding')) {
+        requestAnimationFrame(syncSlidingNavIndicator);
+      }
+    });
+    window.addEventListener('wise:dock-resize', () => {
+      requestAnimationFrame(syncSlidingNavIndicator);
+      setTimeout(() => requestAnimationFrame(syncSlidingNavIndicator), 340);
+    });
+  }
 }
 
 /** Joue l'animation d'ouverture contemplative du logo WISE (~8 secondes non bloquante : deux boules orbitales + chouette + approche douce + fondu bleu). */
@@ -62,6 +78,12 @@ export function playBootLogoSequence() {
             <circle class="wise-boot-orb-a" cx="64" cy="8" r="4.2" />
             <circle class="wise-boot-orb-b" cx="64" cy="120" r="3.6" />
           </g>
+        </svg>
+        <svg class="wise-boot-owl-trace" viewBox="0 0 64 64" width="78" height="78" aria-hidden="true">
+          <path d="M18.5 16.5 C15 9.5 21 9.5 25.5 14 C27.6 13.7 29.8 13.5 32 13.5 C34.2 13.5 36.4 13.7 38.5 14 C43 9.5 49 9.5 45.5 16.5 C50 20.5 52.4 26.8 52.4 34 A20.4 20.4 0 1 1 11.6 34 C11.6 26.8 14 20.5 18.5 16.5 Z" />
+          <circle cx="24" cy="30.2" r="8.1" />
+          <circle cx="40" cy="30.2" r="8.1" />
+          <path d="M32 34 L35.6 38.2 L32 42.1 L28.4 38.2 Z" />
         </svg>
         <div class="wise-boot-owl">${renderWiseOwlSvg('idle', 78)}</div>
       </div>
@@ -183,7 +205,7 @@ export function initUiPolish() {
 
   document.addEventListener('pointermove', e => {
     if (prefersReduced()) return;
-    const host = e.target?.closest?.('.card, .pane-frame, .onboard-choice-card, .btn-primary, .btn-accent');
+    const host = e.target?.closest?.('.card, .onboard-choice-card');
     if (!host) return;
     pendingPointer = { host, x: e.clientX, y: e.clientY };
     if (pointerRaf) return;

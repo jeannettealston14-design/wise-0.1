@@ -1,7 +1,9 @@
-// Palette de commandes globale Ctrl+K (Linear / Vercel / Craft pattern, 0 Ko réseau)
+// Palette de commandes globale Ctrl+K (Windows 2026 Fluent Pill & Accessibilité Clavier Complète)
 let _cmdCtx = null;
 let _isOpen = false;
 let _activeIdx = 0;
+let _filteredCache = [];
+let _previousFocus = null;
 
 function collectCommands() {
   if (!_cmdCtx) return [];
@@ -15,6 +17,8 @@ function collectCommands() {
     { id: 'v-plan', group: 'Navigation', label: 'Planning hebdomadaire', ico: 'calendar', hint: 'Vue', run: () => { state.view = 'planning'; renderApp(); } },
     { id: 'v-docs', group: 'Navigation', label: 'Documents & Bibliothèque', ico: 'library', hint: 'Vue', run: () => { state.view = 'bibliotheque'; renderApp(); } },
     { id: 'v-prof', group: 'Navigation', label: 'Profil cognitif & Pays', ico: 'brain', hint: 'Vue', run: () => { state.view = 'cognitif'; renderApp(); } },
+    { id: 'a-appear', group: 'Actions', label: 'Apparence & Thème (Aperçu en direct)', ico: 'sliders', hint: 'Apparence', run: () => { state.view = 'cognitif'; renderApp(); } },
+    { id: 'a-auth', group: 'Actions', label: 'Connexion / Inscription (Compte WISE)', ico: 'shieldCheck', hint: 'Compte', run: () => _cmdCtx.openAuthModal?.(_cmdCtx, 'connexion') },
     { id: 'a-up', group: 'Actions', label: 'Importer un PDF, photo ou audio', ico: 'uploadCloud', hint: 'Import', run: () => openUploadModal?.() },
     { id: 'a-theme', group: 'Actions', label: 'Basculer le thème Clair / Sombre', ico: 'sunMoon', hint: 'Thème', run: () => toggleTheme?.() },
     { id: 'a-quiz', group: 'Actions', label: 'Démarrer un Quiz niveau par niveau', ico: 'sparkles', hint: 'Quiz', run: () => { state.view = 'exercices'; state.exoMode = 'quiz'; renderApp(); } },
@@ -36,88 +40,122 @@ function collectCommands() {
   return items;
 }
 
-function renderPaletteModal(query = '') {
+function triggerIdx(idx) {
+  const chosen = _filteredCache[idx];
+  if (!chosen) return;
+  closeCommandPalette(false);
+  chosen.run();
+}
+
+function renderCommandList(query = '') {
+  const host = document.getElementById('wise-cmd-palette');
+  const listEl = host?.querySelector('#cmdk-list');
+  const inp = host?.querySelector('#cmdk-input');
+  if (!listEl || !_cmdCtx) return;
+
+  const { icon, cleanText } = _cmdCtx;
+  const q = String(query || '').trim().toLowerCase();
+  _filteredCache = collectCommands().filter(it => !q || `${it.label} ${it.group}`.toLowerCase().includes(q));
+  if (_activeIdx >= _filteredCache.length) _activeIdx = Math.max(0, _filteredCache.length - 1);
+
+  listEl.innerHTML = _filteredCache.length
+    ? _filteredCache.map((it, idx) => `
+        <button type="button" role="option" id="cmdk-opt-${idx}" aria-selected="${idx === _activeIdx}" class="cmdk-item ${idx === _activeIdx ? 'active' : ''}" data-cmd-idx="${idx}">
+          <span class="cmdk-item-left">${icon(it.ico, 14)}<span>${cleanText(it.label)}</span></span>
+          <span class="cmdk-item-meta">${cleanText(it.hint)}</span>
+        </button>
+      `).join('')
+    : '<div style="padding:18px; text-align:center; font-size:12.5px; color:var(--text-muted);">Aucun résultat correspondant.</div>';
+
+  const activeOpt = listEl.querySelector('.cmdk-item.active');
+  if (inp) {
+    inp.setAttribute('aria-activedescendant', activeOpt ? activeOpt.id : '');
+  }
+  activeOpt?.scrollIntoView({ block: 'nearest' });
+
+  listEl.querySelectorAll('[data-cmd-idx]').forEach(btn => {
+    btn.addEventListener('click', () => triggerIdx(Number(btn.dataset.cmdIdx)));
+  });
+}
+
+function mountPaletteShell() {
   const host = document.getElementById('wise-cmd-palette');
   if (!host || !_cmdCtx) return;
-  const { icon, cleanText, escapeHtml } = _cmdCtx;
-  const q = String(query || '').trim().toLowerCase();
-  const filtered = collectCommands().filter(it => !q || `${it.label} ${it.group}`.toLowerCase().includes(q));
-  if (_activeIdx >= filtered.length) _activeIdx = Math.max(0, filtered.length - 1);
+  const { icon } = _cmdCtx;
 
   host.innerHTML = `
-    <div class="cmdk-dialog">
+    <div class="cmdk-dialog cmdk-spring-in">
       <div class="cmdk-search-row">
         ${icon('search', 15)}
-        <input id="cmdk-input" type="text" value="${escapeHtml(query)}" placeholder="Aller à une vue, un chapitre du cours ou une action…" autocomplete="off" />
+        <input id="cmdk-input" type="text" role="combobox" aria-autocomplete="list" aria-expanded="true" aria-controls="cmdk-list" placeholder="Aller à une vue, un chapitre du cours ou une action…" autocomplete="off" />
         <kbd class="cmdk-kbd">Esc</kbd>
       </div>
-      <div class="cmdk-list" id="cmdk-list">
-        ${filtered.length
-          ? filtered.map((it, idx) => `
-              <button type="button" class="cmdk-item ${idx === _activeIdx ? 'active' : ''}" data-cmd-idx="${idx}">
-                <span class="cmdk-item-left">${icon(it.ico, 14)}<span>${cleanText(it.label)}</span></span>
-                <span class="cmdk-item-meta">${cleanText(it.hint)}</span>
-              </button>
-            `).join('')
-          : '<div style="padding:18px; text-align:center; font-size:12.5px; color:var(--text-muted);">Aucun résultat correspondant.</div>'
-        }
-      </div>
+      <div class="cmdk-list" id="cmdk-list" role="listbox" aria-label="Commandes WISE"></div>
     </div>
   `;
 
+  const dialog = host.querySelector('.cmdk-dialog');
   const inp = host.querySelector('#cmdk-input');
-  inp?.focus();
-  try { inp?.setSelectionRange(inp.value.length, inp.value.length); } catch {}
-
-  const triggerIdx = idx => {
-    const chosen = filtered[idx];
-    if (!chosen) return;
-    closeCommandPalette();
-    chosen.run();
-  };
 
   inp?.addEventListener('input', e => {
     _activeIdx = 0;
-    renderPaletteModal(e.target.value);
+    renderCommandList(e.target.value);
   });
 
-  inp?.addEventListener('keydown', e => {
+  dialog?.addEventListener('keydown', e => {
     if (e.key === 'ArrowDown') {
       e.preventDefault();
-      if (filtered.length) _activeIdx = (_activeIdx + 1) % filtered.length;
-      renderPaletteModal(inp.value);
+      if (_filteredCache.length) _activeIdx = (_activeIdx + 1) % _filteredCache.length;
+      renderCommandList(inp?.value || '');
     } else if (e.key === 'ArrowUp') {
       e.preventDefault();
-      if (filtered.length) _activeIdx = (_activeIdx - 1 + filtered.length) % filtered.length;
-      renderPaletteModal(inp.value);
-    } else if (e.key === 'Enter') {
+      if (_filteredCache.length) _activeIdx = (_activeIdx - 1 + _filteredCache.length) % _filteredCache.length;
+      renderCommandList(inp?.value || '');
+    } else if (e.key === 'Enter' && document.activeElement === inp) {
       e.preventDefault();
       triggerIdx(_activeIdx);
     } else if (e.key === 'Escape') {
       e.preventDefault();
       closeCommandPalette();
+    } else if (e.key === 'Tab') {
+      const focusables = [...dialog.querySelectorAll('input, button:not([disabled])')];
+      if (!focusables.length) return;
+      const first = focusables[0];
+      const last = focusables[focusables.length - 1];
+      if (e.shiftKey && document.activeElement === first) {
+        e.preventDefault();
+        last.focus();
+      } else if (!e.shiftKey && document.activeElement === last) {
+        e.preventDefault();
+        first.focus();
+      }
     }
   });
 
-  host.querySelectorAll('[data-cmd-idx]').forEach(btn => {
-    btn.addEventListener('click', () => triggerIdx(Number(btn.dataset.cmdIdx)));
-  });
+  renderCommandList('');
+  inp?.focus();
 }
 
 export function openCommandPalette() {
   const host = document.getElementById('wise-cmd-palette');
   if (!host) return;
+  _previousFocus = document.activeElement;
   _isOpen = true;
   _activeIdx = 0;
   host.classList.remove('hidden');
-  renderPaletteModal('');
+  mountPaletteShell();
 }
 
-export function closeCommandPalette() {
+export function closeCommandPalette(restoreFocus = true) {
   const host = document.getElementById('wise-cmd-palette');
   if (!host) return;
   _isOpen = false;
   host.classList.add('hidden');
+  host.innerHTML = '';
+  if (restoreFocus && _previousFocus && typeof _previousFocus.focus === 'function') {
+    try { _previousFocus.focus(); } catch {}
+  }
+  _previousFocus = null;
 }
 
 export function initCommandPalette(ctx) {

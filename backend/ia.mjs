@@ -787,14 +787,86 @@ export function tokenizeFr(text) {
     .filter(w => w.length > 2);
 }
 
+export function extractRequestedPages(query, maxPage = 999) {
+  const txt = String(query || '');
+  const found = new Set();
+  for (const m of txt.matchAll(/\b(?:pages?|p\.?)\s*(\d{1,3})\s*(?:-|à|au|to)\s*(\d{1,3})\b/gi)) {
+    const a = Math.max(1, Math.min(maxPage, Number(m[1])));
+    const b = Math.max(a, Math.min(maxPage, Number(m[2])));
+    for (let p = a; p <= b && found.size < 12; p += 1) found.add(p);
+  }
+  for (const m of txt.matchAll(/\b(?:page|pages|p\.?)\s*(\d{1,3})\b/gi)) {
+    const p = Number(m[1]);
+    if (p >= 1 && p <= maxPage) found.add(p);
+  }
+  return [...found].sort((a, b) => a - b).slice(0, 12);
+}
+
+/** Analyse sémantique A -> Z de chaque page du cours pour la compréhension globale et la navigation ciblée. */
+export function buildCourseSemanticMap(cours, notions = []) {
+  const pages = Array.isArray(cours?.pages) ? cours.pages : [];
+  const cartePages = pages.map(p => {
+    const pNum = Number(p.page) || 1;
+    const raw = String(p.text || '').trim();
+    const role = classifyPageRole(raw, pNum);
+    const lines = raw.split(/\r?\n/).map(l => l.trim()).filter(l => l.length >= 6);
+    const firstHeading = lines.find(l => !/^\[?page\s*\d+/i.test(l)) || '';
+    const hasExercises = /\b(exercice|exo|probl[èe]me|corrig[ée]|activit[ée]|tp|td|situat|application)\b/i.test(raw);
+    const formulasCount = (raw.match(/[=∑Δ√±×·≤≥]|->|→/g) || []).length;
+    const notionMatch = notions.find(n => pNum >= Number(n.page_debut || 1) && pNum <= Number(n.page_fin || n.page_debut || 1));
+    return {
+      page: pNum,
+      role,
+      has_exercises: hasExercises,
+      formulas_count: formulasCount,
+      notion: notionMatch?.titre || '',
+      resume_ligne: firstHeading.slice(0, 110)
+    };
+  });
+
+  const exPages = cartePages.filter(c => c.has_exercises || c.role === 'exercises').map(c => c.page);
+  const tocPages = cartePages.filter(c => c.role === 'toc').map(c => c.page);
+  const digestLines = cartePages
+    .filter(c => c.role !== 'toc' && c.resume_ligne)
+    .slice(0, 140)
+    .map(c => `p.${c.page}${c.has_exercises ? ' [EXO]' : ''}: ${c.resume_ligne}${c.notion ? ` (${c.notion.slice(0, 40)})` : ''}`);
+
+  return {
+    carte_pages: cartePages,
+    pages_exercices: exPages,
+    pages_sommaire: tocPages,
+    digest_texte: `Document « ${cours?.titre || 'Cours'} » (${pages.length} pages)${exPages.length ? ` | Exercices repérés p.${exPages.slice(0, 15).join(', ')}` : ''}.\n${digestLines.join('\n')}`.slice(0, 14000)
+  };
+}
+
 export function selectRelevantChunks(cours, morceaux, query, topK = 6) {
-  const wantsExercises = /\b(exercice|exo|probleme|corrige|entrainement|td|tp)\b/i.test(String(query || ''));
+  const maxPage = cours?.pages?.length || cours?.nb_pages || 999;
+  const requestedPages = extractRequestedPages(query, maxPage);
+  const wantsExercises = requestedPages.length > 0 || /\b(exercice|exo|probleme|corrige|entrainement|td|tp|epreuve)\b/i.test(String(query || ''));
   const wantsToc = /\b(sommaire|table des matieres|plan du livre|chapitres)\b/i.test(String(query || ''));
 
   const wideLimit = Math.max(topK * 4, 24);
   const ftsHits = cours?.id ? searchChunksFTS5(cours.id, query, wideLimit) : [];
   const candidates = [];
   const seenKey = new Set();
+
+  if (requestedPages.length && Array.isArray(cours?.pages)) {
+    for (const rp of requestedPages) {
+      for (const offset of [0, -1, 1]) {
+        const target = rp + offset;
+        const pageObj = cours.pages.find(p => Number(p.page) === target);
+        if (!pageObj) continue;
+        const key = `${pageObj.page}:${String(pageObj.text || '').slice(0, 48)}`;
+        if (!seenKey.has(key)) {
+          seenKey.add(key);
+          candidates.push({
+            morceau: { page: pageObj.page, notion_id: null, texte: pageObj.text },
+            baseScore: offset === 0 ? 3.0 : 1.6
+          });
+        }
+      }
+    }
+  }
 
   ftsHits.forEach((h, idx) => {
     const key = `${h.page}:${String(h.texte || '').slice(0, 48)}`;
@@ -852,11 +924,14 @@ export function selectRelevantChunks(cours, morceaux, query, topK = 6) {
     }
   }
 
+  const requestedSet = new Set(requestedPages);
   const ranked = candidates.map(item => {
-    const role = classifyPageRole(item.morceau.texte, item.morceau.page);
+    const pNum = Number(item.morceau.page);
+    const role = classifyPageRole(item.morceau.texte, pNum);
     let roleAdj = 0;
-    if (role === 'lesson') roleAdj = 0.45;
-    else if (role === 'exercises') roleAdj = wantsExercises ? 0.25 : -0.35;
+    if (requestedSet.has(pNum)) roleAdj = 2.0;
+    else if (role === 'lesson') roleAdj = 0.45;
+    else if (role === 'exercises') roleAdj = wantsExercises ? 0.45 : -0.25;
     else if (role === 'toc') roleAdj = wantsToc ? 0.20 : -0.80;
     return {
       morceau: item.morceau,
@@ -1040,7 +1115,21 @@ export async function selectRelevantChunksHybrid(cours, morceaux, query, topK = 
   vecRanked.forEach((item, rank) => addScore(item.morceau, 1.15 / (60 + rank + 1)));
 
   const fused = Array.from(rrfMap.values()).sort((a, b) => b.rrf - a.rrf);
-  return fused.slice(0, topK).map(x => x.morceau);
+  const merged = fused.slice(0, topK).map(x => x.morceau);
+  const requestedPages = extractRequestedPages(query, cours?.pages?.length || cours?.nb_pages || 999);
+  if (requestedPages.length) {
+    const firstPriority = lexicalResults.filter(m => requestedPages.includes(Number(m.page)));
+    const seen = new Set(firstPriority.map(m => `${m.page}:${String(m.texte || '').slice(0, 48)}`));
+    for (const m of merged) {
+      const k = `${m.page}:${String(m.texte || '').slice(0, 48)}`;
+      if (!seen.has(k)) {
+        seen.add(k);
+        firstPriority.push(m);
+      }
+    }
+    return firstPriority.slice(0, Math.max(topK, requestedPages.length + 4));
+  }
+  return merged;
 }
 
 /** Transcrit et structure un cours audio (.mp3/.wav/.m4a) via Gemini Interactions multimodal audio. */
@@ -1150,11 +1239,11 @@ export function verifyCitationsInCourse(citations, cours, notions, opts = {}) {
       let score = exactHit ? 120 : prefixHit ? 65 : Math.round(tokenRatio * 24);
       const role = classifyPageRole(p.text, p.page);
       if (role === 'lesson') score += 18;
-      else if (role === 'exercises') score += allowExercises ? 8 : -15;
+      else if (role === 'exercises') score += allowExercises ? 16 : -10;
       else if (role === 'toc') score += allowToc ? 4 : -90;
 
-      if (preferredPages.has(Number(p.page))) score += 8;
-      if (cit.page && Number(cit.page) === Number(p.page)) score += 6;
+      if (preferredPages.has(Number(p.page))) score += 16;
+      if (cit.page && Number(cit.page) === Number(p.page)) score += 10;
       else if (cit.page && Math.abs(Number(cit.page) - Number(p.page)) <= 2) score += 2;
 
       if (!bestCandidate || score > bestCandidate.score) {
