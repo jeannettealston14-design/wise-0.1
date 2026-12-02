@@ -524,3 +524,87 @@ test('Phase 8.8 : Compréhension A->Z, accès explicite page 30, cascade suppres
   const afterDel = await fetch(`${BASE_URL}/api/cours/${imp.cours_id}`);
   assert.equal(afterDel.status, 404, 'Suppression complète du cours vérifiée');
 });
+
+test('Phase 8.9 : Gemini 3.8 Live Voice — lecture intégrale A->Z, outils read_pdf_pages / point_pdf_page / search_course_document (Page 31 Exercice 13)', async () => {
+  const {
+    LIVE_TUTOR_TOOL_DECLARATIONS,
+    buildCourseLiveContext,
+    executeLiveDocumentTool
+  } = await import('../backend/modules/live-ws-bridge.mjs');
+
+  const toolMap = new Map(LIVE_TUTOR_TOOL_DECLARATIONS.map(t => [t.name, t]));
+  assert.ok(toolMap.has('point_pdf_page') && toolMap.get('point_pdf_page').behavior === 'BLOCKING');
+  assert.ok(toolMap.has('read_pdf_pages') && toolMap.get('read_pdf_pages').behavior === 'BLOCKING');
+  assert.ok(toolMap.has('search_course_document') && toolMap.get('search_course_document').behavior === 'BLOCKING');
+  assert.ok(toolMap.has('draw_whiteboard_diagram') && toolMap.get('draw_whiteboard_diagram').behavior === 'NON_BLOCKING');
+  assert.ok(toolMap.has('animate_parametric_motion') && toolMap.get('animate_parametric_motion').behavior === 'NON_BLOCKING');
+  assert.ok(toolMap.has('write_equation_step') && toolMap.get('write_equation_step').behavior === 'NON_BLOCKING');
+
+  const syntheticPages = Array.from({ length: 35 }, (_, idx) => {
+    const p = idx + 1;
+    if (p === 31) {
+      return {
+        page: 31,
+        text: 'Exercice 13 : Un solide de masse m = 2 kg glisse sans frottement sur un plan incliné d’angle alpha = 30 degrés. Calculer son accélération et sa vitesse après 4 m.'
+      };
+    }
+    if (p === 32) {
+      return {
+        page: 32,
+        text: 'Suite de la fiche d’exercices page 32 : Exercice 14 sur la conservation de l’énergie mécanique.'
+      };
+    }
+    return {
+      page: p,
+      text: `Chapitre ${Math.ceil(p / 8)} (Page ${p}) : lois fondamentales de la mécanique et dynamique du point matériel.`
+    };
+  });
+
+  const mockStore = {
+    data: {
+      cours: [{
+        id: 777,
+        titre: 'Physique Terminale C',
+        matiere_detectee: 'Physique',
+        statut: 'pret',
+        nb_pages: 35,
+        chemin_fichier: null,
+        pages: syntheticPages,
+        texte_nettoye: syntheticPages.map(p => `[Page ${p.page}]\n${p.text}`).join('\n\n')
+      }],
+      notions: [{
+        id: 888,
+        cours_id: 777,
+        titre: 'Dynamique et Plan Incliné',
+        page_debut: 25,
+        page_fin: 35
+      }],
+      morceaux: []
+    }
+  };
+
+  const liveCtx = buildCourseLiveContext(mockStore, 777, 1);
+  assert.ok(liveCtx.includes('35 pages') && liveCtx.includes('Exercice 13'), 'Contexte initial Live doit couvrir tout le cours et les exercices p.31');
+
+  const ptRes = executeLiveDocumentTool(mockStore, 777, 'point_pdf_page', { page: 31, excerpt: 'Exercice 13' }, 1);
+  assert.equal(ptRes.response.ok, true);
+  assert.equal(ptRes.response.page, 31);
+  assert.ok(ptRes.response.content.includes('Exercice 13'), 'point_pdf_page doit renvoyer le texte exact de la page 31');
+  assert.equal(ptRes.clientAction.type, 'point_pdf_page');
+  assert.equal(ptRes.clientAction.captureImage, true);
+
+  const readRes = executeLiveDocumentTool(mockStore, 777, 'read_pdf_pages', { start_page: 31, end_page: 32 }, 1);
+  assert.equal(readRes.response.ok, true);
+  assert.equal(readRes.response.start_page, 31);
+  assert.equal(readRes.response.end_page, 32);
+  assert.ok(readRes.response.content.includes('Exercice 13') && readRes.response.content.includes('Exercice 14'));
+
+  const searchRes = executeLiveDocumentTool(mockStore, 777, 'search_course_document', { query: 'exercice 13' }, 1);
+  assert.equal(searchRes.response.ok, true);
+  assert.ok(searchRes.response.matches.some(m => m.page === 31 && m.snippet.includes('Exercice 13')), 'search_course_document doit localiser Exercice 13 sur page 31');
+
+  const statusRes = await fetch(`${BASE_URL}/api/live/status`);
+  assert.equal(statusRes.status, 200);
+  const statusJson = await statusRes.json();
+  assert.ok(statusJson.tools.includes('read_pdf_pages') && statusJson.tools.includes('search_course_document'));
+});

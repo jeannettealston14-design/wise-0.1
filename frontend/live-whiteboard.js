@@ -419,7 +419,7 @@ export class GeminiLiveSession {
     this.active = false;
   }
 
-  async connect({ token = '', coursId = null, voice = 'Sulafat', langue = 'fr', pageVisible = 1, onStatus, renderMathFn, onPointPdf }) {
+  async connect({ token = '', coursId = null, voice = 'Sulafat', langue = 'fr', pageVisible = 1, onStatus, renderMathFn, onPointPdf, onCapturePageImage }) {
     liveWhiteboard.ensurePanel({ renderMathFn, onNavigatePage: onPointPdf });
     liveWhiteboard.show('Connexion Gemini 3.8 Live (WebSocket temps réel)…');
 
@@ -489,6 +489,23 @@ export class GeminiLiveSession {
           if (msg.turnComplete) {
             onStatus?.('listening', 'Gemini 3.8 Live à l’écoute', 'Tu peux intervenir ou poser la suite.');
           }
+        }
+
+        if (msg.type === 'client_action' && Array.isArray(msg.actions)) {
+          for (const action of msg.actions) {
+            if (action.type === 'point_pdf_page') {
+              try {
+                if (onPointPdf) await onPointPdf({ page: action.page, excerpt: action.excerpt || '' });
+              } catch {}
+              if (action.captureImage && onCapturePageImage) {
+                try {
+                  const b64 = await onCapturePageImage(action.page);
+                  if (b64) this.sendVideoFrame(b64, action.page);
+                } catch {}
+              }
+            }
+          }
+          return;
         }
 
         if (msg.type === 'tool_call' && Array.isArray(msg.functionCalls)) {
@@ -589,6 +606,23 @@ export class GeminiLiveSession {
     }
     this.activeSources = [];
     this.nextPlayTime = 0;
+  }
+
+  sendVideoFrame(base64Jpeg, page = 1) {
+    if (this.ws && this.ws.readyState === WebSocket.OPEN && base64Jpeg) {
+      this.ws.send(JSON.stringify({
+        type: 'video_frame',
+        page: Number(page) || 1,
+        data: String(base64Jpeg),
+        mimeType: 'image/jpeg'
+      }));
+    }
+  }
+
+  notifyPageChanged(page = 1) {
+    if (this.ws && this.ws.readyState === WebSocket.OPEN && page) {
+      this.ws.send(JSON.stringify({ type: 'page_changed', page: Number(page) || 1 }));
+    }
   }
 
   sendText(text) {

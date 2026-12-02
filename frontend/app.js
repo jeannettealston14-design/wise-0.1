@@ -975,6 +975,9 @@ async function renderStudyCenterTab() {
         if (lbl) lbl.textContent = `Page ${cur} / ${tot}`;
         updatePdfScanBannerNotice();
         setWiseMascotState('reading', 'Lecture PDF', 2400);
+        if (activeGeminiLive?.active) {
+          activeGeminiLive.notifyPageChanged(cur);
+        }
       }
     });
     await state.pdfMountPromise;
@@ -1454,7 +1457,8 @@ async function openContinuousVoiceCall() {
     pageVisible: pdfViewer.currentPage || 1,
     onStatus: onLiveStatus,
     renderMathFn: renderMathInElementSafe,
-    onPointPdf: args => aller_a({ page: Number(args?.page) || 1, extrait: args?.excerpt || '', force: true })
+    onPointPdf: args => aller_a({ page: Number(args?.page) || 1, extrait: args?.excerpt || '', force: true }),
+    onCapturePageImage: page => pdfViewer.capturePageImageBase64?.(page)
   }).catch(() => false);
 
   if (connected) {
