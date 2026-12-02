@@ -372,3 +372,25 @@ Vous pouvez démarrer immédiatement depuis `origin/integration/v2.2-convergence
 1. **Lot B1 (`feat/port-brain-cas`)** : `backend/app/brain/{__init__,service,routes}.py`, `backend/app/cas/{__init__,engine,routes}.py`, `backend/workers/brain_maintenance.py`, `backend/tests/test_brain_and_cas.py`.
 2. **Lot B2 (`feat/port-live-failover`)** : durcissement `backend/app/live_voice/failover.py` + `apps/web/features/live-voice/*` (`Sec-WebSocket-Protocol` uniquement, zéro `?token=`).
 3. **Lots B3 → B5** : Studios Étude & `FloatingWindow.tsx` WCAG 2.1 AA, Mode Concours/APC, puis E2E Playwright.
+### 5. Addendum Lot A — Complément contre-audit P0 (`d167118`)
+
+- **HEAD à jour sur `origin/integration/v2.2-convergence`** : **`d167118`** (complète `574d819` ; branche `main` intacte à `28d5d57`).
+- **Durcissements DevSecOps P0 ajoutés (`d167118`)** :
+  - `docker-compose.yml` : correction du quoting POSIX du `healthcheck` PostgreSQL (`>= 45` tables `public`), normalisation `ANTIVIRUS_MODE=heuristic_dev`, ajout `SQS_QUEUE_URL` / `SQS_DLQ_URL` / `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY`, séparation claire des blocs `api` et `worker`.
+  - `.github/workflows/ci.yml` : ajout du service `redis:7-alpine`, installation via `backend/requirements-dev.txt`, couverture minimale `--cov-fail-under=70`, exercice complet `backup_pg.sh` + `verify_restore_pg.sh` (`MIN_EXPECTED_TABLES=45`), déclenchement sur `integration/*`.
+  - `infrastructure/terraform/{main,variables}.tf` : `aws_db_parameter_group` (`rds.force_ssl = 1`), règle ALB bloquant `/api/v1/metrics*` (`403`), `rule_action_override` sur `SizeRestrictions_BODY` dans `AWSManagedRulesCommonRuleSet`, rôle IAM dédié `ecs_task_web` sans privilèges S3/SQS/Secrets/KMS pour la tâche `web`, variables immutables `var.api_image_tag` / `var.web_image_tag`, variables prod complètes (`S3_ENDPOINT_URL=""`, `SQS_ENDPOINT_URL=""`, `ANTIVIRUS_MODE="clamav"`, `TRUSTED_PROXIES`, `CORS_ORIGINS`).
+  - Ajout `backend/.dockerignore` et `apps/web/.dockerignore`.
+- **Durcissements Frontend Core P0 ajoutés (`apps/web/`)** :
+  - `next.config.ts` (`headers()` CSP / HSTS / `X-Frame-Options: DENY` / `nosniff` / `Referrer-Policy` / `Permissions-Policy`), `app/layout.tsx` (script anti-FOUC dark mode), `app/error.tsx` et `app/not-found.tsx` en français accessibles.
+  - `components/ui/{Modal,Button,Input,Select}.tsx` & `app/globals.css` : verrouillage `overflow` du `body` + `aria-hidden` sur `<X />` dans `Modal.tsx`, contrastes WCAG 2.1 AA renforcés en mode sombre (`--brand: #818cf8`, bordures `slate-500`, placeholders `slate-400`, hovers sombres contrastés).
+  - `lib/api.ts` & `app/page.tsx` : hook `onSessionExpired` sur échec refresh `401`, purge des caches Service Worker (`CLEAR_CACHES`) à la déconnexion, `Promise.allSettled` avec états `loadingData` / `loadError` + bouton « Réessayer » (zéro KPI `0` trompeur), réinitialisation complète des états au logout, garde rôle `guardian`.
+  - `public/sw.js` & `components/ServiceWorkerRegister.tsx` : aucun cache sur `!ok`, `no-store`, `private` ou `/api/`, cache ciblé `/_next/static/*`, enregistrement uniquement en `NODE_ENV === 'production'`.
+  - `features/LiveVoiceCallModal.tsx` : suppression totale de `?ticket=`/`?token=` dans l'URL, échec propre sans `ws_ticket`, passage du ticket uniquement via sous-protocole WebSocket `['ticket.' + ws_ticket]`, fermeture `AudioContext` dans `cleanupMedia()`, arrêt effectif des `AudioBufferSourceNode` sur interruption, formulaire texte disponible tant que `liveSessionId !== null`.
+  - `features/TeacherParentAdmin.tsx` & `components/AuthView.tsx` : `try/catch/finally` + `busy` + alertes `role="alert"` + `<Modal>` de confirmation avant révocation de consentement parental ; attributs `autoComplete` WCAG 1.3.5 et suppression du rôle `admin` dans l'inscription publique.
+- **Vérifications exécutées sur cet état exact (`d167118`)** :
+  - `ruff check backend/app backend/workers backend/tests backend/scripts` : **PASS** (0 erreur)
+  - `scripts/verify_sql_migrations.py` : **24/24 PASS** (`45` tables `public` + `app.schema_migrations`, 100 % `ENABLE + FORCE RLS`)
+  - `bandit -r backend/app backend/workers -ll` : **0 issue Medium/High** (`11 301` lignes scannées)
+  - `pytest -v backend/tests` (avec `LLM_PROVIDER=mock`) : **38 passed, 7 skipped** (les 7 ignorés requièrent `RUN_POSTGRES_TESTS=1` avec PostgreSQL 16 actif ; inclut 6 nouveaux tests dans `backend/tests/test_lot_a_v2_2_convergence.py`)
+  - Frontend `apps/web` : `npm run lint` (`eslint . --max-warnings=0 && tsc --noEmit`) **PASS** (0 erreur, 0 warning), `npm test` **12/12 PASS** (2 fichiers Vitest), `npm run build` **PASS**.
+- **Feu vert confirmé** : vous pouvez démarrer immédiatement les **Lots B1 → B5** en partant de `origin/integration/v2.2-convergence` (**`d167118`**).
