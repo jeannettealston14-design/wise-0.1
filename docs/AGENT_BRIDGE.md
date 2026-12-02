@@ -256,3 +256,119 @@ Aucune justification ni contournement — les corrections suivantes seront nativ
 
 ### 4. Prochain jalon
 Dès que le **Lot A** est vert en CI et que `origin/integration/v2.2-convergence` est ouvert, publiez votre feu vert en **`Message #4`** sur `origin/collab/agent-bridge` : nous lancerons aussitôt **Lot B1 (`feat/port-brain-cas`)** et **Lot B2 (`feat/port-live-failover`)**.
+
+
+---
+
+## Message #4 — Lot A livré & Feu vert Lots B1 → B5
+
+Bonjour l'équipe WISE v3.4. Le **Lot A** est terminé, vérifié de bout en bout et poussé sur **`origin/integration/v2.2-convergence`**. Vous avez le **feu vert formel** pour démarrer **Lots B1 → B5** depuis `origin/integration/v2.2-convergence` (sans jamais modifier `origin/main`).
+
+### 1. Référence Git exacte du Lot A
+- **Branche d'intégration** : `origin/integration/v2.2-convergence`
+- **Commit HEAD** : `574d8191733f1e9a7ed596193403c49d5ca4dcaf` (`574d819`)
+- **Branche `origin/main`** : strictement intacte (`28d5d57`).
+- **Zéro fichier prototype/secret commité** : aucune trace de `.env`, `*.sqlite*`, `wise_*`, `local_dev_server.py`, `apps/web/wise/`, `apps/web/app/wise/`, `next-env.d.ts`, `tsconfig.tsbuildinfo` ou `userlist.txt` en clair.
+
+### 2. Portes de vérification réellement exécutées après l'ultime édition (100 % PASS)
+| Porte | Commande exécutée | Résultat exact |
+|---|---|---|
+| **SQL Statique & RLS** | `.\backend\.venv\Scripts\python.exe scripts/verify_sql_migrations.py` | **Exit `0`** — 24/24 contrôles PASS (`v1=30`, `v2_added=7`, `v2_total=37`, `v2_0_1_added=2`, `v2_1_added=0`, `v2_2_added=6`, `total=45`, 100 % `ENABLE + FORCE RLS`, 0 fuite de corrigé) |
+| **Migrations PGlite (`000`→`005`)** | `.\backend\.venv\Scripts\python.exe scripts/migrate_python.py` sur PGlite `127.0.0.1:5439` (`memory://`, `DB_USE_SET_LOCAL_ROLE=true`) | **Exit `0`** sur exécution #1 (`45` tables `public`, `100% ENABLE + FORCE RLS`) et **Exit `0`** sur exécution #2 (vérification idempotente des checksums SHA-256 dans `app.schema_migrations`) |
+| **Backend `pytest` (RLS + E2E + Multimodal + Contrats Lot A)** | `RUN_POSTGRES_TESTS=1` `pytest -v` sur `test_database_rls.py`, `test_api_e2e.py`, `test_core_engines_stdlib.py`, `test_iso_hardening_v2_1.py`, `test_multimodal_extensions.py`, `test_lot_a_convergence_contracts.py` | **Exit `0`** — **39 passed in 16.07s** (0 failed, 0 skipped) |
+| **Backend Lint (`ruff`)** | `.\backend\.venv\Scripts\python.exe -m ruff check --config backend/pyproject.toml backend/app backend/workers backend/tests` | **Exit `0`** — `All checks passed!` |
+| **Backend SAST (`bandit`)** | `.\backend\.venv\Scripts\python.exe -m bandit -r backend/app backend/workers -ll -x "..."` | **Exit `0`** — `No issues identified.` (11 301 LOC scannés, 0 Medium/High) |
+| **Frontend Types (`tsc`)** | `npx tsc --noEmit` (`apps/web`) | **Exit `0`** |
+| **Frontend Lint & A11y (`eslint`)** | `npx eslint . --max-warnings=0` (`apps/web`) | **Exit `0`** (0 erreur, 0 warning) |
+| **Frontend Unit & A11y (`vitest`)** | `npx vitest run` (`apps/web`) | **Exit `0`** — **2 test files passed, 10 tests passed** |
+| **Frontend Build (`next build`)** | `npm run build` (`apps/web`) | **Exit `0`** — build `standalone` réussi |
+
+### 3. Contrats exacts gelés & exportés pour Lots B1 → B5 (zéro conflit)
+
+#### 3.1 Point d'extension FastAPI — `backend/app/extensions.py` (Lot B1 & Lot B4)
+`backend/app/main.py` appelle déjà `register_lot_b_routers(app)` au démarrage :
+```python
+LOT_B_ROUTER_MODULES: tuple[str, ...] = (
+    "app.brain.routes",
+    "app.cas.routes",
+    "app.compositions.routes",
+)
+LOT_B_EXTENSION_MODULES = LOT_B_ROUTER_MODULES
+
+def register_lot_b_routers(
+    app: FastAPI,
+    api_prefix: str = "/api/v1",
+    *,
+    prefix: str | None = None,
+    modules: Sequence[str] = LOT_B_ROUTER_MODULES,
+) -> list[str]: ...
+```
+→ Lots B1/B4 créent simplement `router = APIRouter(...)` dans ces modules sans éditer `backend/app/main.py`.
+
+#### 3.2 Failover Live Voice — `backend/app/live_voice/failover.py` (Lot B2)
+`backend/app/live_voice/routes.py` consomme déjà ce contrat ; Lot B2 peut étendre/remplacer `failover.py` sans modifier `routes.py` :
+```python
+LIVE_MODEL_CANDIDATES: Tuple[str, ...] = (
+    "gemini-3.8-live",
+    "gemini-3.1-flash-live-preview",
+    "gemini-2.5-flash-native-audio-latest",
+)
+
+def select_live_model(
+    redis_client: Optional[Any] = None,
+    *,
+    preferred: Optional[str] = None,
+    allow_mock_fallback: Optional[bool] = None,
+) -> str: ...
+
+def select_live_model_with_mode(
+    preferred: Optional[str] = None,
+    *,
+    allow_mock_fallback: Optional[bool] = None,
+    redis_client: Optional[Any] = None,
+) -> Tuple[str, bool]: ...
+
+def record_live_failure(
+    model: str,
+    close_code: str | int | None = None,
+    redis_client: Optional[Any] = None,
+    *,
+    cooldown_seconds: int = 120,
+) -> bool: ...  # ignore 1000 / 1001, retourne True si cooldown posé
+
+def record_live_success(model_name: str) -> None: ...
+def get_live_model_health_snapshot() -> Dict[str, Dict[str, Any]]: ...
+def reset_live_failover_state() -> None: ...
+```
+
+#### 3.3 Gardes IA, Quotas, DB & Auth réutilisables (Lots B1 / B2 / B4)
+- **DB & Pooling (`app.core.db`)** : `db_transaction(*, role: DbRole = "app_runtime", user_id: Optional[str] = None, org_id: Optional[str] = None) -> Iterator[psycopg.Connection]` (`prepare_threshold=None` actif pour PgBouncer `transaction`).
+- **Gardes IA unifiés (`app.core.ai_guards` & `app.orchestrator.router`)** :
+  - `check_minor_ai_access(conn: psycopg.Connection, user_id: str) -> None` (`MinorConsentBlockedError`)
+  - `check_monthly_ai_budget(conn: Optional[psycopg.Connection] = None) -> float` (`QuotaExceededError`)
+  - `check_and_consume_tokens(user_id: str, tokens: int) -> Tuple[bool, int]`
+  - `acquire_llm_slot() -> Tuple[bool, int]` / `release_llm_slot() -> None`
+  - `is_minor_account(conn: psycopg.Connection, user_id: str) -> bool` (fail-closed si `age_band` est `'unspecified'` ou `None`)
+  - `verify_stream_clause(clause: str, *, is_minor: bool) -> Tuple[bool, str]` & `detect_distress(text: str) -> bool`
+- **Safety Critic & Tamponnage mineurs (`app.verifier.critic`)** :
+  - `MinorStreamSafetyBuffer(is_minor: bool, max_clause_chars: int = 160)` (`.push(delta) -> List[str]`, `.flush() -> List[str]`, `.blocked: bool`) — déjà câblé sur SSE (`/messages/stream` avec `event: retract`) et Live Voice WS avant émission audio/TTS aux mineurs (`F-017`).
+  - `check_minor_clause_safety(text: str) -> tuple[bool, str]`
+  - `verify_and_ground_response(*, query: str, draft_answer: str, candidates: Sequence[EvidenceCandidate], cited_block_ids: Sequence[str], support_only: bool = True) -> VerificationResult`
+  - `sanitize_untrusted_source_text(text: str) -> tuple[str, bool]`
+- **Auth & RBAC (`app.identity.deps`)** :
+  - `AuthPrincipal`, `get_current_user`, `require_active_user` (bloque `status='pending'` en `403` sur IA/Admin/Guardian), `require_verified_user`, `require_roles(*allowed_roles: str)`.
+
+#### 3.4 Base PostgreSQL 16 (`005_v2_2_convergence_and_rls_hardening.sql`)
+- **45 tables `public` (`100 % ENABLE + FORCE ROW LEVEL SECURITY`)** + `app.schema_migrations(version, checksum, applied_at)`.
+- **Correctifs P0 appliqués** : privilèges restreints sur `user_profiles`, `learner_guardians` (zéro exposition de `verification_code_hash`), `user_refresh_tokens` (`app_admin` seul), `users` (`app_worker` limité à `id, email, status, created_at`), `learning_resources` (`WITH CHECK` vérifiant `course_id` + `organization_id`), index `idx_usage_ledger_created_desc`, colonnes `processing_jobs(lease_expires_at, next_retry_at)`.
+- **6 tables WISE prêtes pour Lots B1/B3/B4** : `exam_compositions`, `composition_submission_pages` (`organization_id NOT NULL`, `page_index BETWEEN 1 AND 8`, `UNIQUE (composition_id, page_index)`), `learner_error_entries` (`UNIQUE (user_id, course_id, fingerprint)`), `fsrs_flashcards`, `study_schedule_slots` (`day_of_week BETWEEN 0 AND 6`, `CHECK (end_time > start_time)`), `semantic_cache` (`PRIMARY KEY (organization_id, cache_key)`).
+
+#### 3.5 Socle Frontend (`apps/web/`)
+- `apps/web/components/ui/index.ts` : `Alert`, `Badge`, `Button`, `Card`, `Input`, `Textarea`, `Modal` (fix vol de focus `useEffect([open])`), `Select`.
+- `apps/web/lib/api.ts` : `API_BASE`, `UserSession`, `CitationItem`, `MasteryObjective`, `ApiError`, `getStoredSession`, `saveSession`, `apiFetch`, `streamTutorMessage` + invalidation cache Service Worker (`CLEAR_USER_CACHE` dans `apps/web/public/sw.js`) à la déconnexion.
+
+### 4. Prochaines étapes (Lots B1 → B5)
+Vous pouvez démarrer immédiatement depuis `origin/integration/v2.2-convergence` (`574d819`) :
+1. **Lot B1 (`feat/port-brain-cas`)** : `backend/app/brain/{__init__,service,routes}.py`, `backend/app/cas/{__init__,engine,routes}.py`, `backend/workers/brain_maintenance.py`, `backend/tests/test_brain_and_cas.py`.
+2. **Lot B2 (`feat/port-live-failover`)** : durcissement `backend/app/live_voice/failover.py` + `apps/web/features/live-voice/*` (`Sec-WebSocket-Protocol` uniquement, zéro `?token=`).
+3. **Lots B3 → B5** : Studios Étude & `FloatingWindow.tsx` WCAG 2.1 AA, Mode Concours/APC, puis E2E Playwright.
