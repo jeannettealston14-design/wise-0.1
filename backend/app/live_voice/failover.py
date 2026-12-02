@@ -32,6 +32,10 @@ LIVE_MODEL_CANDIDATES: Tuple[str, ...] = (
 )
 
 _NORMAL_CLOSE_CODES = frozenset({1000, 1001})
+_QUOTA_CLOSE_CODES = frozenset({1008, 1011, 429, "resource_exhausted", "quota_exceeded"})
+_TRANSIENT_CLOSE_CODES = frozenset({1006, 1013, 503, 504, "unavailable", "deadline_exceeded"})
+DEFAULT_COOLDOWN_SECONDS = 120
+MAX_COOLDOWN_SECONDS = 900
 
 _lock = threading.Lock()
 _cooldowns: Dict[str, float] = {}
@@ -162,27 +166,59 @@ def select_live_model(
     return model_name
 
 
+def classify_live_close_code(close_code: str | int | None) -> str:
+    """Classify a Live Voice WebSocket / RPC close reason into normal, quota, transient, or error."""
+    if close_code is None:
+        return "error"
+    if isinstance(close_code, int):
+        if close_code in _NORMAL_CLOSE_CODES:
+            return "normal"
+        if close_code in _QUOTA_CLOSE_CODES:
+            return "quota"
+        if close_code in _TRANSIENT_CLOSE_CODES:
+            return "transient"
+        return "error"
+    raw = str(close_code).strip().lower()
+    if raw.isdigit():
+        return classify_live_close_code(int(raw))
+    if any(tok in raw for tok in ("quota", "resource_exhausted", "1011", "429", "1008")):
+        return "quota"
+    if any(tok in raw for tok in ("1013", "503", "504", "unavailable", "timeout", "deadline")):
+        return "transient"
+    if raw in ("1000", "1001", "normal"):
+        return "normal"
+    return "error"
+
+
 def record_live_failure(
     model: str,
     close_code: str | int | None = None,
     redis_client: Optional[Any] = None,
     *,
-    cooldown_seconds: int = 120,
+    cooldown_seconds: int = DEFAULT_COOLDOWN_SECONDS,
 ) -> bool:
-    """Place a Live Voice model in temporary cooldown after a transport/quota error."""
+    """Place a Live Voice model in bounded exponential cooldown after a transport/quota error."""
     global _redis_down_until
     if not model:
         return False
-    if isinstance(close_code, int) and close_code in _NORMAL_CLOSE_CODES:
+    kind = classify_live_close_code(close_code)
+    if kind == "normal":
         return False
 
-    ttl = max(5, int(cooldown_seconds))
-    until = time.time() + ttl
-    reason_str = str(close_code or "error")[:240]
+    base_ttl = max(5, int(cooldown_seconds))
+    if kind == "quota":
+        base_ttl = max(base_ttl, DEFAULT_COOLDOWN_SECONDS)
+
+    now_wall = time.time()
+    reason_str = f"{kind}:{str(close_code or 'error')}"[:240]
     with _lock:
+        failures = _failure_counts.get(model, 0) + 1
+        _failure_counts[model] = failures
+        exponent = min(4, max(0, failures - 1))
+        ttl = min(MAX_COOLDOWN_SECONDS, base_ttl * (2**exponent))
+        until = now_wall + ttl
         _cooldowns[model] = until
         _last_failures[model] = reason_str
-        _failure_counts[model] = _failure_counts.get(model, 0) + 1
 
     r = redis_client if redis_client is not None else _get_redis()
     if r is not None:
@@ -194,12 +230,31 @@ def record_live_failure(
     return True
 
 
-def record_live_success(model_name: str) -> None:
-    """Clear cooldown after a successful Gemini Live session handshake/turn."""
+def next_fallback_model(
+    failed_model: str,
+    close_code: str | int | None = None,
+    redis_client: Optional[Any] = None,
+    *,
+    preferred: Optional[str] = None,
+    allow_mock_fallback: Optional[bool] = None,
+) -> str:
+    """Record failure on ``failed_model`` and return the next healthiest Live candidate."""
+    record_live_failure(failed_model, close_code=close_code, redis_client=redis_client)
+    model_name, _ = select_live_model_with_mode(
+        preferred=preferred,
+        allow_mock_fallback=allow_mock_fallback,
+        redis_client=redis_client,
+    )
+    return model_name
+
+
+def record_live_success(model_name: str, redis_client: Optional[Any] = None) -> None:
+    """Clear cooldown and consecutive failure streak after a successful Live session handshake/turn."""
     global _redis_down_until
     with _lock:
         _cooldowns.pop(model_name, None)
-    r = _get_redis()
+        _failure_counts.pop(model_name, None)
+    r = redis_client if redis_client is not None else _get_redis()
     if r is not None:
         try:
             r.delete(f"live:cooldown:{model_name}")
@@ -208,20 +263,35 @@ def record_live_success(model_name: str) -> None:
             _redis_down_until = time.monotonic() + 10.0
 
 
-def get_live_model_health_snapshot() -> Dict[str, Dict[str, Any]]:
+def get_live_model_health_snapshot(redis_client: Optional[Any] = None) -> Dict[str, Dict[str, Any]]:
     """Return current health & cooldown metadata for each candidate Live Voice model."""
+    global _redis_down_until
     now_wall = time.time()
+    r = redis_client if redis_client is not None else _get_redis()
     snapshot: Dict[str, Dict[str, Any]] = {}
     for model_name in _ordered_candidates():
-        in_cd = _is_in_cooldown(model_name, now_wall)
+        in_cd = _is_in_cooldown(model_name, now_wall, redis_client=r)
+        redis_ttl = 0
+        if r is not None and in_cd:
+            try:
+                raw_ttl = r.ttl(f"live:cooldown:{model_name}")
+                if isinstance(raw_ttl, int) and raw_ttl > 0:
+                    redis_ttl = raw_ttl
+            except (RedisError, OSError) as exc:
+                _logger.debug("Redis TTL unavailable in snapshot: %s", exc)
+                _redis_down_until = time.monotonic() + 10.0
+
         with _lock:
             until = _cooldowns.get(model_name, 0.0)
             failures = _failure_counts.get(model_name, 0)
             last_err = _last_failures.get(model_name)
+
+        mem_ttl = max(0, int(round(until - now_wall))) if until > now_wall else 0
+        remaining = max(mem_ttl, redis_ttl) if in_cd else 0
         snapshot[model_name] = {
             "healthy": not in_cd,
             "in_cooldown": in_cd,
-            "cooldown_remaining_seconds": max(0, int(round(until - now_wall))) if in_cd else 0,
+            "cooldown_remaining_seconds": remaining,
             "failure_count": failures,
             "last_error": last_err,
         }
