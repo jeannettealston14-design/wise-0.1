@@ -5,6 +5,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { store } from '../backend/db.mjs';
+import { getSimoFixture } from './_fixtures.mjs';
 import { cleanTextForNaturalSpeech } from '../backend/ia.mjs';
 import {
   MINISTRY_EXAM_PROTOTYPES,
@@ -31,9 +32,9 @@ test('Phase 5.1 : Normes officielles APC / LMD / GCE / Libres & exclusion strict
   assert.equal(findExamPrototype('proto_universite_hors_canevas').id, 'proto_univ_lmd_partiel');
   assert.equal(findExamPrototype('proto_minesec_apc_maths').total_points, 20);
 
-  const simo = store.data.cours.find(c => /simo/i.test(c.titre)) || store.data.cours[0];
+  const { simo } = getSimoFixture(store);
   assert.ok(simo, 'Le cours Simo doit être présent');
-  const ctx = selectCompliantCourseContext({ userId: 1, cours: simo, modeCiblage: 'faibles' });
+  const ctx = selectCompliantCourseContext({ userId: simo.utilisateur_id || 1, cours: simo, modeCiblage: 'faibles' });
   assert.ok(ctx.selectedPages.length >= 2, 'Doit sélectionner de vraies pages de leçon');
   assert.ok(!ctx.sliceText.includes('Table des matières'), 'Le sommaire doit être strictement exclu');
   for (const p of ctx.selectedPages) {

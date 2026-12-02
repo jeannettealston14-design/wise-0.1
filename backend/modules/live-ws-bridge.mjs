@@ -9,9 +9,12 @@ import {
   normForMatch,
   tokenizeFr
 } from '../ia.mjs';
+import { searchScientificVisuals } from './scientific-visuals.mjs';
+import { searchOnlineCoursesAndResources } from './exam-studio-engine.mjs';
 
 const WS_GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11';
 const DOC_TOOL_NAMES = new Set(['point_pdf_page', 'read_pdf_pages', 'search_course_document']);
+const ASYNC_WEB_TOOL_NAMES = new Set(['fetch_scientific_visual', 'search_online_courses_and_exams']);
 
 function encodeWsFrame(opcode, payloadBuf = Buffer.alloc(0)) {
   const len = payloadBuf.length;
@@ -99,6 +102,12 @@ function createFrameDecoder(onMessage, onClose, onPing) {
 
       if (opcode === 0x1 || opcode === 0x0) {
         fragChunks.push(unmasked);
+        const totalFragBytes = fragChunks.reduce((acc, c) => acc + c.length, 0);
+        if (totalFragBytes > 2 * 1024 * 1024) {
+          fragChunks = [];
+          onClose(1009, 'Frame payload too large');
+          return;
+        }
         if (fin) {
           const full = Buffer.concat(fragChunks).toString('utf8');
           fragChunks = [];
@@ -200,15 +209,51 @@ export const LIVE_TUTOR_TOOL_DECLARATIONS = [
       },
       required: ['step_title', 'latex']
     }
+  },
+  {
+    name: 'fetch_scientific_visual',
+    description: 'Recherche sur le web académique (Wikimedia Commons, LibreTexts, CNRS, Stanford, Khan Academy, NASA) un schéma scientifique réel (anatomie, biologie, cellule, génétique, physique, chimie, mécanique, optique, maths) illustrant la notion expliquée et l’affiche directement dans le panneau visuel flottant de l’élève.',
+    behavior: 'BLOCKING',
+    parameters: {
+      type: 'OBJECT',
+      properties: {
+        query: { type: 'STRING', description: 'Nom précis du schéma ou phénomène scientifique recherché (ex: schéma mitochondrie biologie, coupe neurone synapse, lentille convergente optique).' },
+        matiere: { type: 'STRING', description: 'Discipline (ex: SVTEEHB / Biologie, Physique, Chimie, Mathématiques).' },
+        langue: { type: 'STRING', description: 'Langue des légendes (fr ou en).' }
+      },
+      required: ['query']
+    }
+  },
+  {
+    name: 'search_online_courses_and_exams',
+    description: 'Recherche à la demande sur Google et les portails éducatifs de référence (sujetexa.com, camerecole.org, epreuvesetcorriges.com, scribd.com, grandprof.org, portails officiels du pays) des cours, exercices, épreuves officielles, devoirs séquentiels, concours, corrigés et repères méthodologie APC pour les afficher immédiatement sans alourdir l’appareil.',
+    behavior: 'BLOCKING',
+    parameters: {
+      type: 'OBJECT',
+      properties: {
+        query: { type: 'STRING', description: 'Notion, chapitre, examen ou concours recherché (ex: SVTEEHB Terminale D génétique APC Cameroun, Maths Bac D sujetexa).' },
+        matiere: { type: 'STRING', description: 'Matière ciblée (ex: SVTEEHB, Physique, Mathématiques).' },
+        niveau: { type: 'STRING', description: 'Classe ou examen visé (ex: Terminale D, 3e BEPC, Concours ENSP).' },
+        pays: { type: 'STRING', description: 'Pays du programme scolaire (ex: Cameroun, Sénégal, Côte d’Ivoire, France).' },
+        resource_type: {
+          type: 'STRING',
+          description: 'Type de ressource souhaité : tout, cours, epreuve_officielle, epreuve_sequentielle, concours, corrige, ou methodologie_apc.'
+        }
+      },
+      required: ['query']
+    }
   }
 ];
 
-function resolveActiveLiveCourse(store, coursId) {
-  const list = Array.isArray(store?.data?.cours) ? store.data.cours : [];
+function resolveActiveLiveCourse(store, coursId, userId = null) {
+  const rawList = Array.isArray(store?.data?.cours) ? store.data.cours : [];
+  const list = userId !== null && userId !== undefined
+    ? rawList.filter(c => Number(c.utilisateur_id) === Number(userId))
+    : rawList;
   if (!list.length) return null;
   if (coursId !== null && coursId !== undefined) {
     const exact = list.find(c => Number(c.id) === Number(coursId));
-    if (exact) return exact;
+    return exact || null;
   }
   const ready = list.filter(c => c.statut === 'pret');
   return ready[ready.length - 1] || list[list.length - 1];
@@ -238,8 +283,8 @@ function isPageLowText(pageObj) {
 }
 
 /** Construit le contexte initial A -> Z envoyé au modèle Live dès l'ouverture de l'appel. */
-export function buildCourseLiveContext(store, coursId, pageVisible = 1) {
-  const cours = resolveActiveLiveCourse(store, coursId);
+export function buildCourseLiveContext(store, coursId, pageVisible = 1, userId = null) {
+  const cours = resolveActiveLiveCourse(store, coursId, userId);
   if (!cours) return 'Aucun document chargé pour le moment.';
 
   const pages = Array.isArray(cours.pages) ? cours.pages : [];
@@ -283,8 +328,8 @@ export function buildCourseLiveContext(store, coursId, pageVisible = 1) {
 }
 
 /** Exécute côté serveur les outils d'accès, de lecture et de recherche sur tout le PDF actif. */
-export function executeLiveDocumentTool(store, coursId, callName, args = {}, fallbackPage = 1) {
-  const cours = resolveActiveLiveCourse(store, coursId);
+export function executeLiveDocumentTool(store, coursId, callName, args = {}, fallbackPage = 1, userId = null) {
+  const cours = resolveActiveLiveCourse(store, coursId, userId);
   if (!cours) {
     return {
       response: { ok: false, error: 'Aucun document actif chargé dans WISE.' },
@@ -451,11 +496,108 @@ export function executeLiveDocumentTool(store, coursId, callName, args = {}, fal
   };
 }
 
-export function attachGeminiLiveWebSocket(httpServer, { loadEnv, store, getAuthUser, isLoopbackAddress, GEMINI_TTS_VOICES }) {
+/** Exécute côté serveur les outils web asynchrones (schémas scientifiques & cours/épreuves/corrigés en ligne). */
+async function executeLiveWebTool(call, { store, activeCoursId, user, lang }) {
+  const args = call.args || {};
+  const cours = resolveActiveLiveCourse(store, activeCoursId, user?.id);
+  try {
+    if (call.name === 'fetch_scientific_visual') {
+      const query = String(args.query || '').trim();
+      if (!query) return { clientAction: null, response: { ok: false, erreur: 'Requête schéma vide.' } };
+      const matiere = String(args.matiere || cours?.matiere_detectee || '').trim();
+      const vis = await searchScientificVisuals({ user, query, matiere, langue: args.langue || lang, limit: 3 });
+      const rawVisuels = Array.isArray(vis?.visuels) ? vis.visuels.slice(0, 3) : [];
+      const visuels = rawVisuels.map(v => ({
+        titre: v.titre || query,
+        source_nom: v.source_nom || v.source || 'Archive académique',
+        image_url: v.image_url || v.url_image || '',
+        source_url: v.source_url || v.url_page || v.image_url || '',
+        legende: v.legende || v.legende_pedagogique || '',
+        type_media: v.type_media || 'illustration_scientifique'
+      }));
+      const sources = Array.isArray(vis?.sources_academiques) ? vis.sources_academiques.slice(0, 5) : [];
+      return {
+        clientAction: {
+          type: 'show_web_visuals',
+          query,
+          matiere,
+          visuels,
+          sources
+        },
+        response: {
+          ok: true,
+          query,
+          matiere,
+          nombre_schemas: visuels.length,
+          schemas: visuels,
+          sources_academiques: sources
+        }
+      };
+    }
+
+    if (call.name === 'search_online_courses_and_exams') {
+      const query = String(args.query || '').trim();
+      const matiere = String(args.matiere || cours?.matiere_detectee || '').trim();
+      const niveau = String(args.niveau || user?.niveau || '').trim();
+      const pays = String(args.pays || user?.pays || 'Cameroun').trim();
+      const resourceType = String(args.resource_type || 'tout').trim();
+      const res = await searchOnlineCoursesAndResources({
+        user,
+        query: query || `${matiere} ${niveau}`.trim(),
+        matiere,
+        niveau,
+        pays,
+        resourceType,
+        langue: lang
+      });
+      const ressources = Array.isArray(res?.ressources) ? res.ressources.slice(0, 4) : [];
+      return {
+        clientAction: {
+          type: 'show_web_resources',
+          requete: res.requete,
+          type_demande: res.type_demande,
+          synthese_pedagogique: res.synthese_pedagogique,
+          portails_pays: res.portails_pays,
+          ressources,
+          sources_web: (res.sources_web || []).slice(0, 6)
+        },
+        response: {
+          ok: true,
+          requete: res.requete,
+          pays: res.portails_pays?.pays || pays,
+          portails_recommandes: res.portails_pays?.sites_annales_recommandes || '',
+          synthese_pedagogique: res.synthese_pedagogique,
+          nombre_ressources: ressources.length,
+          ressources: ressources.map(r => ({
+            titre: r.titre,
+            type_ressource: r.type_ressource,
+            source_nom: r.source_nom,
+            annee_session: r.annee_session,
+            methodologie_apc: r.methodologie_apc,
+            a_corrige: r.a_corrige,
+            corrige_resume: r.corrige_resume,
+            resume: r.resume,
+            contenu_extrait: String(r.contenu_extrait || '').slice(0, 2200),
+            lien_source: r.lien_source
+          }))
+        }
+      };
+    }
+
+    return { clientAction: null, response: { ok: false, erreur: `Outil web inconnu : ${call.name}` } };
+  } catch (err) {
+    return {
+      clientAction: null,
+      response: { ok: false, erreur: err?.message || 'Erreur lors de la recherche web.' }
+    };
+  }
+}
+
+export function attachGeminiLiveWebSocket(httpServer, { loadEnv, store, getAuthUser, getStrictAuthUser, isLoopbackAddress, GEMINI_TTS_VOICES }) {
   httpServer.on('upgrade', (req, socket) => {
     let urlObj;
     try {
-      urlObj = new URL(req.url || '/', `http://${req.headers.host || 'localhost:3000'}`);
+      urlObj = new URL(req.url || '/', 'http://wise.internal');
     } catch {
       socket.destroy();
       return;
@@ -466,14 +608,32 @@ export function attachGeminiLiveWebSocket(httpServer, { loadEnv, store, getAuthU
       return;
     }
 
+    const originHeader = String(req.headers.origin || '').trim();
+    const hostHeader = String(req.headers.host || '').trim();
+    if (originHeader) {
+      let originOk = false;
+      try {
+        const oUrl = new URL(originHeader);
+        originOk = oUrl.host === hostHeader || ['localhost:3000', '127.0.0.1:3000'].includes(oUrl.host);
+      } catch {
+        originOk = false;
+      }
+      if (!originOk) {
+        socket.write('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n');
+        socket.destroy();
+        return;
+      }
+    }
+
     const tokenParam = urlObj.searchParams.get('token') || '';
     const authHeader = tokenParam ? `Bearer ${tokenParam}` : (req.headers.authorization || '');
     const fakeReq = { headers: { ...req.headers, authorization: authHeader }, socket: req.socket };
     const cfg = loadEnv();
     const remote = req.socket?.remoteAddress || '';
-    const user = (cfg.MODE_DEV === 'true' && isLoopbackAddress(remote))
+    const strictFn = typeof getStrictAuthUser === 'function' ? getStrictAuthUser : getAuthUser;
+    const user = (cfg.MODE_DEV === 'true' && isLoopbackAddress(remote) && !tokenParam)
       ? getAuthUser(fakeReq)
-      : (tokenParam ? getAuthUser(fakeReq) : null);
+      : strictFn(fakeReq);
 
     const wsKey = req.headers['sec-websocket-key'];
     if (!wsKey || !user) {
@@ -573,8 +733,10 @@ export function attachGeminiLiveWebSocket(httpServer, { loadEnv, store, getAuthU
         const allowedVoices = new Set((GEMINI_TTS_VOICES || []).map(v => v.id));
         const reqVoice = String(msg.voice || 'Sulafat').replace(/^gemini:/i, '').trim();
         const safeVoice = allowedVoices.has(reqVoice) ? reqVoice : 'Sulafat';
-        const lang = String(msg.langue || user.langue || 'fr');
-        const ctxText = buildCourseLiveContext(store, activeCoursId, activePageVisible);
+        const allowedLangs = new Set(['fr', 'en', 'es', 'de', 'pt', 'ar', 'auto']);
+        const rawLang = String(msg.langue || user.langue || 'fr').toLowerCase().trim();
+        const lang = allowedLangs.has(rawLang) ? rawLang : 'fr';
+        const ctxText = buildCourseLiveContext(store, activeCoursId, activePageVisible, user.id);
 
         const wsUrl = `wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent?key=${encodeURIComponent(apiKey)}`;
         try {
@@ -583,6 +745,8 @@ export function attachGeminiLiveWebSocket(httpServer, { loadEnv, store, getAuthU
           sendWsJson(socket, { type: 'error', error: err.message || 'WS_INIT_FAILED' });
           return;
         }
+
+        let upstreamSetupDone = false;
 
         upstreamWs.onopen = () => {
           const setupPayload = {
@@ -606,6 +770,9 @@ ACCÈS INTÉGRAL AU DOCUMENT (TEXTE + IMAGE DES PAGES) :
 - Tu as une vue d'ensemble complète de toutes les pages du document et tu disposes des outils synchrones \`read_pdf_pages\`, \`point_pdf_page\` et \`search_course_document\` qui lisent n'importe quelle page (1..N) et déclenchent l'affichage visuel de la page.
 - INTERDICTION ABSOLUE de dire que tu n'as pas accès à une page, que tu ne peux pas voir le document ou que tu peux seulement scroller, et ne demande JAMAIS à l'apprenant de te dicter l'énoncé d'un exercice présent dans son fichier.
 - Dès qu'il cite une page (ex. page 31) ou un numéro d'exercice (ex. exercice 13), appelle aussitôt \`point_pdf_page\` / \`read_pdf_pages\` (ou \`search_course_document\`), lis l'énoncé exact retourné et l'image de la page si disponible, explique la résolution à voix haute ET affiche le corrigé détaillé étape par étape sur le tableau blanc avec \`write_equation_step\` et \`draw_whiteboard_diagram\`.
+ACCÈS WEB & SCHÉMAS SCIENTIFIQUES EN DIRECT (SANS ALOURDIR LA MACHINE) :
+- Dès que la discussion aborde un concept de biologie (SVTEEHB), physique, chimie, géométrie ou sciences nécessitant un vrai schéma anatomique/technique, appelle \`fetch_scientific_visual\` pour chercher le schéma sur Wikimedia/bases académiques et l'afficher instantanément dans le panneau de l'élève.
+- Dès que l'élève demande un cours, une épreuve officielle ou séquentielle, un concours, un corrigé ou la méthodologie APC (ex. depuis sujetexa.com, camerecole.org, epreuvesetcorriges.com, scribd.com), appelle \`search_online_courses_and_exams\` ou Google Search pour tirer les éléments utiles en direct sans alourdir l'appareil local.
 Outils tableau temps réel :
 - \`animate_parametric_motion\` pour animer un corps en mouvement x(t), y(t),
 - \`draw_whiteboard_diagram\` pour tracer tout schéma vectoriel ou scène disciplinaire,
@@ -614,7 +781,10 @@ Outils tableau temps réel :
 Contexte du cours de ${user.prenom} (${user.pays}, niveau ${user.niveau}) :\n${ctxText}`
                 }]
               },
-              tools: [{ functionDeclarations: LIVE_TUTOR_TOOL_DECLARATIONS }]
+              tools: [
+                { googleSearch: {} },
+                { functionDeclarations: LIVE_TUTOR_TOOL_DECLARATIONS }
+              ]
             }
           };
           upstreamWs.send(JSON.stringify(setupPayload));
@@ -638,6 +808,7 @@ Contexte du cours de ${user.prenom} (${user.pays}, niveau ${user.niveau}) :\n${c
           }
 
           if (data.setupComplete) {
+            upstreamSetupDone = true;
             sendWsJson(socket, { type: 'setup_complete', model: 'gemini-3.8-live', voice: safeVoice });
             return;
           }
@@ -653,6 +824,16 @@ Contexte du cours de ${user.prenom} (${user.pays}, niveau ${user.niveau}) :\n${c
                 });
               }
             }
+            const groundingChunks = sc.groundingMetadata?.groundingChunks || [];
+            if (groundingChunks.length) {
+              const webSources = groundingChunks
+                .filter(c => c.web?.uri)
+                .map(c => ({ titre: c.web.title || 'Source web', lien: c.web.uri }))
+                .slice(0, 8);
+              if (webSources.length) {
+                sendWsJson(socket, { type: 'web_sources', sources: webSources });
+              }
+            }
             sendWsJson(socket, {
               type: 'server_content',
               audioParts,
@@ -665,9 +846,11 @@ Contexte du cours de ${user.prenom} (${user.pays}, niveau ${user.niveau}) :\n${c
 
           if (data.toolCall?.functionCalls?.length) {
             const docCalls = [];
+            const webCalls = [];
             const boardCalls = [];
             for (const call of data.toolCall.functionCalls) {
               if (DOC_TOOL_NAMES.has(call.name)) docCalls.push(call);
+              else if (ASYNC_WEB_TOOL_NAMES.has(call.name)) webCalls.push(call);
               else boardCalls.push(call);
             }
 
@@ -675,9 +858,9 @@ Contexte du cours de ${user.prenom} (${user.pays}, niveau ${user.niveau}) :\n${c
               sendWsJson(socket, { type: 'tool_call', functionCalls: boardCalls });
             }
 
-            if (docCalls.length) {
+            if (docCalls.length || webCalls.length) {
               const actions = [];
-              const docResponses = [];
+              const serverResponses = [];
               const lowTextTargets = [];
 
               for (const call of docCalls) {
@@ -686,7 +869,8 @@ Contexte du cours de ${user.prenom} (${user.pays}, niveau ${user.niveau}) :\n${c
                   activeCoursId,
                   call.name,
                   call.args || {},
-                  activePageVisible
+                  activePageVisible,
+                  user.id
                 );
                 if (execRes.clientAction) {
                   actions.push(execRes.clientAction);
@@ -695,10 +879,25 @@ Contexte du cours de ${user.prenom} (${user.pays}, niveau ${user.niveau}) :\n${c
                 if (execRes.lowText && execRes.hasOriginalPdf) {
                   lowTextTargets.push(execRes);
                 }
-                docResponses.push({
+                serverResponses.push({
                   id: call.id,
                   name: call.name,
                   response: execRes.response
+                });
+              }
+
+              if (webCalls.length) {
+                const webResults = await Promise.all(
+                  webCalls.map(call => executeLiveWebTool(call, { store, activeCoursId, user, lang }))
+                );
+                webCalls.forEach((call, idx) => {
+                  const resItem = webResults[idx];
+                  if (resItem?.clientAction) actions.push(resItem.clientAction);
+                  serverResponses.push({
+                    id: call.id,
+                    name: call.name,
+                    response: resItem?.response || { ok: false, erreur: 'Résultat indisponible.' }
+                  });
                 });
               }
 
@@ -709,7 +908,7 @@ Contexte du cours de ${user.prenom} (${user.pays}, niveau ${user.niveau}) :\n${c
               if (lowTextTargets.length) {
                 const gotFrame = await waitForPageFrame(lowTextTargets[0].targetPage, 1800);
                 if (gotFrame) {
-                  for (const resp of docResponses) {
+                  for (const resp of serverResponses) {
                     if (resp.response && typeof resp.response === 'object') {
                       resp.response.visual_frame_sent = true;
                     }
@@ -719,7 +918,7 @@ Contexte du cours de ${user.prenom} (${user.pays}, niveau ${user.niveau}) :\n${c
 
               if (upstreamWs && upstreamWs.readyState === WebSocket.OPEN) {
                 upstreamWs.send(JSON.stringify({
-                  toolResponse: { functionResponses: docResponses }
+                  toolResponse: { functionResponses: serverResponses }
                 }));
               }
             }
@@ -730,11 +929,18 @@ Contexte du cours de ${user.prenom} (${user.pays}, niveau ${user.niveau}) :\n${c
           }
         };
 
-        upstreamWs.onerror = err => {
-          sendWsJson(socket, { type: 'error', error: err?.message || 'UPSTREAM_WS_ERROR' });
+        upstreamWs.onerror = () => {
+          sendWsJson(socket, { type: 'error', error: 'LIVE_UPSTREAM_WS_ERROR' });
         };
 
         upstreamWs.onclose = ev => {
+          if (!upstreamSetupDone && ev.code !== 1000) {
+            sendWsJson(socket, {
+              type: 'error',
+              code: ev.code,
+              error: ev.reason || `Session Live fermée (${ev.code})`
+            });
+          }
           sendWsJson(socket, { type: 'closed', code: ev.code, reason: ev.reason || '' });
           cleanup();
         };

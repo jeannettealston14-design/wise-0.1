@@ -15,18 +15,18 @@ export const COUNTRY_SYSTEMS = [
 ];
 
 const CYCLE_LEVELS = [
-  { id: 'Primaire (CM1-CM2 / CEP)', tag: 'Éducation de base', ageDefault: '6_11', tier: 1 },
-  { id: 'Collège (3e / BEPC)', tag: '1er cycle secondaire', ageDefault: '12_15', tier: 2 },
-  { id: 'Lycée (Probatoire / Terminale Bac)', tag: '2nd cycle & examen d’État', ageDefault: '16_18', tier: 3 },
-  { id: 'Université / Prépa / Grande École', tag: 'Supérieur LMD', ageDefault: '19_24', tier: 4 },
-  { id: 'Formation Pro / Concours / Chercheur', tag: 'Expertise & transfert', ageDefault: '25_plus', tier: 5 }
+  { id: 'Primaire (CM1-CM2 / CEP)', tag: 'Éducation de base', ageDefault: 'primaire_8_11', tier: 1 },
+  { id: 'Collège (3e / BEPC)', tag: '1er cycle secondaire', ageDefault: 'college_12_14', tier: 2 },
+  { id: 'Lycée (Probatoire / Terminale Bac)', tag: '2nd cycle & examen d’État', ageDefault: 'lycee_15_18', tier: 3 },
+  { id: 'Université / Prépa / Grande École', tag: 'Supérieur LMD', ageDefault: 'superieur_adulte', tier: 4 },
+  { id: 'Formation Pro / Concours / Chercheur', tag: 'Expertise & transfert', ageDefault: 'superieur_adulte', tier: 5 }
 ];
 
 export const STUDY_GOALS = [
   { id: 'Reussir un examen officiel', title: 'Réussir un examen officiel', desc: 'Pré-configure les épreuves officielles et fiches d’annales', landingView: 'composition', ctaLabel: 'Composer une épreuve officielle' },
   { id: 'Comprendre mes PDF en profondeur', title: 'Comprendre mes PDF en profondeur', desc: 'Ouvre en priorité l’étude côte-à-côte PDF + tuteur visuel', landingView: 'etude', ctaLabel: 'Étudier le PDF en profondeur' },
   { id: 'Maitriser exercices & compositions', title: 'Maîtriser exercices & quiz', desc: 'Active l’entraînement graduel du cours vers les problèmes', landingView: 'exercices', ctaLabel: 'Lancer mes exercices graduels' },
-  { id: 'Memorisation active FSRS-6', title: 'Mémorisation longue durée (FSRS-6)', desc: 'Priorise les fiches synthétiques et la répétition espacée', landingView: 'fiches', ctaLabel: 'Ouvrir mes fiches & FSRS-6' }
+  { id: 'Memorisation active FSRS-6', title: 'Mémorisation longue durée', desc: 'Priorise les fiches synthétiques et la révision espacée', landingView: 'fiches', ctaLabel: 'Ouvrir mes fiches & révisions' }
 ];
 
 export function loadUserOnboardingPrefs() {
@@ -65,7 +65,7 @@ export function openOnboardingWizard(ctx, { force = false } = {}) {
     systemIdx: 0,
     niveau: userObj.niveau || 'Lycée (Probatoire / Terminale Bac)',
     objectif: userObj.objectif || savedPrefs.objectif || STUDY_GOALS[0].id,
-    ageId: state.calibration?.ageId || '16_18',
+    ageId: state.calibration?.ageId || 'lycee_15_18',
     tier: Number(state.calibration?.currentTier) || 3,
     prenom: userObj.prenom || 'Apprenant',
     theme: document.documentElement.dataset.theme || 'dark',
@@ -201,8 +201,8 @@ export function openOnboardingWizard(ctx, { force = false } = {}) {
           <div class="field">
             <span>Apparence visuelle</span>
             <div style="display:flex; gap:8px;">
-              <button type="button" class="btn-outline btn-sm ${draft.theme === 'dark' ? 'btn-primary' : ''}" data-pick-theme="dark">Sombre (#090B10)</button>
-              <button type="button" class="btn-outline btn-sm ${draft.theme === 'light' ? 'btn-primary' : ''}" data-pick-theme="light">Clair (#F8FAFC)</button>
+              <button type="button" class="btn-outline btn-sm ${draft.theme === 'dark' ? 'btn-primary' : ''}" data-pick-theme="dark">Sombre</button>
+              <button type="button" class="btn-outline btn-sm ${draft.theme === 'light' ? 'btn-primary' : ''}" data-pick-theme="light">Clair</button>
             </div>
           </div>
         </div>
@@ -313,8 +313,8 @@ export function openOnboardingWizard(ctx, { force = false } = {}) {
     host.querySelectorAll('[data-pick-age-bracket]').forEach(el => {
       el.addEventListener('click', () => {
         draft.ageId = el.dataset.pickAgeBracket;
-        const mapTier = { '6_11': 1, '12_15': 2, '16_18': 3, '19_24': 4, '25_plus': 5 };
-        draft.tier = mapTier[draft.ageId] || 3;
+        const mapTier = { primaere_8_11: 1, primaire_8_11: 1, college_12_14: 2, lycee_15_18: 3, superieur_adulte: 4 };
+        if (!draft.tier) draft.tier = mapTier[draft.ageId] || 3;
         renderStep();
       });
     });
@@ -408,6 +408,7 @@ export function openOnboardingWizard(ctx, { force = false } = {}) {
         sensory.playEarcon('success');
         setWiseMascotState('bravo', 'Prêt', 3200);
         showToast('Profil configuré avec succès.');
+        state.view = chosenGoal.landingView || 'etude';
         await renderApp();
       } finally {
         if (nextBtn.isConnected) {

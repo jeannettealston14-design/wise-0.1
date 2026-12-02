@@ -5,6 +5,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { store } from '../backend/db.mjs';
+import { getSimoFixture, getActiveUser1Course } from './_fixtures.mjs';
 import {
   buildSemanticCacheKey,
   getSemanticCacheEntry,
@@ -76,13 +77,12 @@ test('Phase 4.2 : Différenciation stricte QCM / QRC / Texte à trous et évalua
 });
 
 test('Phase 4.3 : Recherche plein texte OCR/PDF hors sommaire, export Markdown et Planning FSRS', () => {
-  const simo = store.data.cours.find(c => /simo/i.test(c.titre)) || store.data.cours[0];
+  const { simo, notions } = getSimoFixture(store);
   const hits = searchInsideCoursePages(simo, 'force de Lorentz', 5);
   assert.ok(hits.length > 0);
   assert.notEqual(hits[0].role, 'toc', 'Le sommaire ne doit jamais passer devant la leçon');
   assert.ok(hits.some(h => h.page === 29), 'Page 29 trouvée par recherche directe');
 
-  const notions = store.data.notions.filter(n => n.cours_id === simo.id);
   const md = buildCourseMarkdownExport({ cours: simo, notions, userId: 1 });
   assert.ok(md.includes(`# ${simo.titre}`) && md.includes('## Chapitres'));
 
@@ -109,25 +109,33 @@ test('Phase 4.4 : Architecture modulaire frontend/backend + routes HTTP Phase 4 
   const snap = await rSnap.json();
   assert.ok(typeof snap.readiness_score === 'number');
 
-  const simo = store.data.cours.find(c => /simo/i.test(c.titre)) || store.data.cours[0];
-  const rSearch = await fetch(`${BASE_URL}/api/cours/${simo.id}/rechercher?q=Lorentz`);
+  const activeCourse = getActiveUser1Course(store);
+  assert.ok(activeCourse?.id);
+  let searchQuery = 'Lorentz';
+  if (!/simo/i.test(activeCourse.titre)) {
+    const samplePage = (activeCourse.pages || []).slice(2).find(p => String(p.text || '').trim().length > 40)
+      || (activeCourse.pages || [])[0];
+    const wordMatch = String(samplePage?.text || '').match(/[A-Za-zÀ-ÖØ-öø-ÿ]{6,}/);
+    searchQuery = wordMatch ? wordMatch[0] : 'cours';
+  }
+  const rSearch = await fetch(`${BASE_URL}/api/cours/${activeCourse.id}/rechercher?q=${encodeURIComponent(searchQuery)}`);
   assert.equal(rSearch.status, 200);
   const sData = await rSearch.json();
   assert.ok(Array.isArray(sData.results) && sData.results.length >= 1);
 
-  const rStudio = await fetch(`${BASE_URL}/api/cours/${simo.id}/studio`);
+  const rStudio = await fetch(`${BASE_URL}/api/cours/${activeCourse.id}/studio`);
   assert.equal(rStudio.status, 200);
 
-  const rMd = await fetch(`${BASE_URL}/api/cours/${simo.id}/export-markdown`);
+  const rMd = await fetch(`${BASE_URL}/api/cours/${activeCourse.id}/export-markdown`);
   assert.equal(rMd.status, 200);
   const mdTxt = await rMd.text();
-  assert.ok(mdTxt.includes(simo.titre));
+  assert.ok(mdTxt.includes(activeCourse.titre));
 
   // Cycle CRUD Notes personnelles
   const rCreateNote = await fetch(`${BASE_URL}/api/notes`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ cours_id: simo.id, titre: 'Test Note Phase 4', contenu: 'Méthode PFD vérifiée.' })
+    body: JSON.stringify({ cours_id: activeCourse.id, titre: 'Test Note Phase 4', contenu: 'Méthode PFD vérifiée.' })
   });
   assert.equal(rCreateNote.status, 201);
   const { note } = await rCreateNote.json();
@@ -163,7 +171,7 @@ test('Phase 4.4 : Architecture modulaire frontend/backend + routes HTTP Phase 4 
   const rShortExo = await fetch(`${BASE_URL}/api/exercices/evaluer`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ cours_id: simo.id, echelon: 1, enonce: 'Test', reponse_eleve: 'abc' })
+    body: JSON.stringify({ cours_id: activeCourse.id, echelon: 1, enonce: 'Test', reponse_eleve: 'abc' })
   });
   assert.ok(rShortExo.status >= 400 && rShortExo.status < 600);
 });

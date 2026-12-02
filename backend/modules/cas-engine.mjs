@@ -191,8 +191,12 @@ export function parseAlgebraicAst(rawExpr) {
     }
     if (tok.type === 'var') {
       consume();
-      if (tok.value === 'pi' || tok.value === 'e') {
-        return { type: 'num', value: CONSTANTS[tok.value] };
+      if (tok.value === 'pi') {
+        return { type: 'num', value: CONSTANTS.pi };
+      }
+      // Traite 'e' comme constante d'Euler uniquement si employée comme base exponentielle (e^x)
+      if (tok.value === 'e' && peek()?.type === 'op' && peek()?.value === '^') {
+        return { type: 'num', value: CONSTANTS.e };
       }
       return { type: 'var', name: tok.value };
     }
@@ -261,10 +265,11 @@ export function evaluateAst(node, env = {}) {
 }
 
 function samplePointValue(sampleIdx, varIdx) {
-  // Suite déterministe positive et variée évitant 0, 1 et multiples exacts de pi/2
-  const primes = [1.37, 2.19, 0.73, 3.11, 1.83, 2.63, 0.91, 3.47, 1.59, 2.87, 1.13, 3.79];
+  // Suite déterministe négative ET positive évitant 0, 1 et multiples exacts de pi/2 (détecte sqrt(x^2) vs x)
+  const primes = [-3.17, 1.37, -1.43, 2.19, -0.71, 0.73, 3.11, -2.41, 1.83, 2.63, 0.91, 3.47, 1.59, 2.87];
   const base = primes[(sampleIdx + varIdx * 3) % primes.length];
-  return Number((base + 0.17 * ((sampleIdx * 7 + varIdx * 5) % 9)).toFixed(4));
+  const step = 0.13 * ((sampleIdx * 5 + varIdx * 3) % 7);
+  return Number((base < 0 ? base - step : base + step).toFixed(4));
 }
 
 function compareAstPair(astStu, astExp) {
@@ -272,10 +277,10 @@ function compareAstPair(astStu, astExp) {
   const varsExp = collectVariables(astExp);
   const allVars = [...new Set([...varsStu, ...varsExp])];
 
-  // Si les ensembles de variables diffèrent notablement sur des expressions symboliques non constantes, vérifie tout de même les constantes (sin²x + cos²x = 1)
   let validCount = 0;
   let matchCount = 0;
   let oppCount = 0;
+  let domainMismatch = 0;
 
   for (let s = 0; s < 14; s += 1) {
     const env = {};
@@ -284,15 +289,22 @@ function compareAstPair(astStu, astExp) {
     });
     const valStu = evaluateAst(astStu, env);
     const valExp = evaluateAst(astExp, env);
-    if (!Number.isFinite(valStu) || !Number.isFinite(valExp)) continue;
+    const okStu = Number.isFinite(valStu);
+    const okExp = Number.isFinite(valExp);
+    if (!okStu && !okExp) continue;
+    if (okStu !== okExp) {
+      domainMismatch += 1;
+      continue;
+    }
     validCount += 1;
     const tol = 1e-5 * Math.max(1, Math.abs(valExp));
     if (Math.abs(valStu - valExp) <= tol) matchCount += 1;
     if (Math.abs(valStu + valExp) <= tol && Math.abs(valExp) > 1e-6) oppCount += 1;
   }
 
-  if (validCount < 8) return { comparable: false, matched: false, signError: false };
-  if (matchCount >= validCount - 1) return { comparable: true, matched: true, signError: false };
+  if (domainMismatch >= 2 && validCount < 4) return { comparable: true, matched: false, signError: false };
+  if (validCount < 5) return { comparable: false, matched: false, signError: false };
+  if (matchCount >= validCount - 1 && domainMismatch <= 1) return { comparable: true, matched: true, signError: false };
   if (oppCount >= validCount - 1) return { comparable: true, matched: false, signError: true };
   return { comparable: true, matched: false, signError: false };
 }

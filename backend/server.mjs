@@ -80,6 +80,7 @@ import { saveCompositionDraft, gradeCompositionSubmission } from './modules/comp
 import {
   generateCompliantExam,
   searchOnlineRealExams,
+  searchOnlineCoursesAndResources,
   importExamFromUrl,
   generateExhaustiveStepByStepCorrection
 } from './modules/exam-studio-engine.mjs';
@@ -184,9 +185,22 @@ function getStrictAuthUser(req) {
 function getAuthUser(req) {
   const strict = getStrictAuthUser(req);
   if (strict) return strict;
-  // Pour faciliter la démonstration locale immédiate sur les routes standard, repli sur le profil local n°1 (toujours en niveau client)
-  return store.data.utilisateurs[0] || null;
+  const cfg = loadEnv();
+  const remote = req?.socket?.remoteAddress || '';
+  if (cfg.MODE_DEV === 'true' && isLoopbackAddress(remote)) {
+    return store.data.utilisateurs[0] || null;
+  }
+  return null;
 }
+
+function safeTimingEqualStrings(a = '', b = '') {
+  const ba = Buffer.from(String(a), 'utf8');
+  const bb = Buffer.from(String(b), 'utf8');
+  if (!ba.length || ba.length !== bb.length) return false;
+  return crypto.timingSafeEqual(ba, bb);
+}
+
+const controllerAttempts = new Map();
 
 function isLoopbackAddress(addr = '') {
   return addr === '127.0.0.1' || addr === '::1' || addr === '::ffff:127.0.0.1';
@@ -430,26 +444,32 @@ async function buildTutorCourseContext({ cours, notions = [], morceaux = [], tex
     }
   }
 
+  const wantsTocOrCover = /\b(sommaire|table des matieres|plan du livre|page\s*1\b|couverture|auteur)\b/i.test(texte);
   if (visiblePageObj && !addedPages.has(Number(visiblePageObj.page))) {
-    addedPages.add(Number(visiblePageObj.page));
-    priorityBlocks.push(`[PAGE_PDF ${visiblePageObj.page} (ACTUELLEMENT AFFICHÉE)]\n${String(visiblePageObj.text || '').slice(0, 4000)}`);
+    const visRole = classifyPageRole(visiblePageObj.text || '', Number(visiblePageObj.page), maxPage);
+    if (wantsTocOrCover || (visRole !== 'toc' && Number(visiblePageObj.page) > 1)) {
+      addedPages.add(Number(visiblePageObj.page));
+      priorityBlocks.push(`[PAGE_PDF ${visiblePageObj.page} (ACTUELLEMENT AFFICHÉE)]\n${String(visiblePageObj.text || '').slice(0, 3500)}`);
+    }
   }
 
-  const mapHeader = `[COMPRÉHENSION GLOBALE A->Z DU DOCUMENT (${cours.nb_pages || cours.pages?.length || 1} PAGES)]\n${cours.comprehension_globale.resume_global}`;
+  const mapHeader = `[COMPRÉHENSION GLOBALE A->Z DU DOCUMENT (${cours.nb_pages || cours.pages?.length || 1} PAGES)]\n${String(cours.comprehension_globale.resume_global || '').slice(0, 7500)}`;
   const fullPagesText = (cours.pages || []).map(p => `[PAGE_PDF ${p.page}]\n${p.text}`).join('\n\n---\n\n');
 
   let courseContext;
-  if (fullPagesText.length <= 160000) {
+  if (fullPagesText.length <= 36000) {
     courseContext = `${priorityBlocks.length ? priorityBlocks.join('\n\n') + '\n\n---\n\n' : ''}${mapHeader}\n\n---\n\n${fullPagesText}`;
   } else {
     const chunkBlocks = relevantChunks
       .filter(m => !addedPages.has(Number(m.page)))
-      .map(m => `[PAGE_PDF ${m.page}]\n${m.texte}`);
+      .filter(m => wantsTocOrCover || (Number(m.page) > 1 && classifyPageRole(m.texte || '', Number(m.page), maxPage) !== 'toc'))
+      .slice(0, 8)
+      .map(m => `[PAGE_PDF ${m.page}]\n${String(m.texte || '').slice(0, 1400)}`);
     courseContext = [
       ...priorityBlocks,
       mapHeader,
       ...chunkBlocks
-    ].filter(Boolean).join('\n\n---\n\n').slice(0, 95000);
+    ].filter(Boolean).join('\n\n---\n\n').slice(0, 29000);
   }
 
   return { courseContext, relevantChunks, requestedPages, visiblePageObj };
@@ -521,14 +541,17 @@ function localTutorAnswer({ question, cours, notions, activeNotion, chunks }) {
     };
   }
 
-  const bestChunk = chunks.find(c => !/table des mati|sommaire|\.\.\.\./i.test(c?.texte || '')) || chunks[0] || { page: 1, texte: cours.pages?.[0]?.text || '' };
+  const bestChunk = chunks.find(c => (!Array.isArray(cours.pages) || cours.pages.length <= 2 || Number(c?.page || 0) > 1) && !/table des mati|sommaire|\.\.\.\./i.test(c?.texte || ''))
+    || chunks.find(c => !/table des mati|sommaire|\.\.\.\./i.test(c?.texte || ''))
+    || chunks[0]
+    || { page: 1, texte: cours.pages?.[0]?.text || '' };
   const rawLines = String(bestChunk.texte || '')
     .replace(/^\[(?:PAGE_PDF|Page)\s*\d+\]\s*/i, '')
     .split(/\n+/)
     .map(l => l.trim())
     .filter(l => l.length > 14 && !/table des mati|sommaire|\.\.\.\.\s*\d+/i.test(l));
 
-  const formulaLines = rawLines.filter(l => /[=∑Δ²∧]|\\frac|cos|sin|→/i.test(l)).slice(0, 2);
+  const formulaLines = rawLines.filter(l => /[=∑Δ²∧]|\\frac|\b(?:cos|sin|tan|ln|log)\s*\(|→/i.test(l)).slice(0, 2);
   const conceptLines = rawLines.filter(l => l.length > 24).slice(0, 3);
   const keyQuote = conceptLines[0] || bestChunk.texte.slice(0, 110);
   const targetNotion = notions.find(n => n.id === bestChunk.notion_id) || activeNotion || notions[0];
@@ -652,16 +675,35 @@ const server = http.createServer(async (req, res) => {
   res.setHeader('Vary', 'Origin');
   res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
   res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS');
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('X-Frame-Options', 'DENY');
+  res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
 
   if (req.method === 'OPTIONS') {
     res.writeHead(204);
     return res.end();
   }
 
-  const urlObj = new URL(req.url, `http://${req.headers.host || 'localhost:3000'}`);
-  const pathname = urlObj.pathname;
-
   try {
+    const urlObj = new URL(req.url || '/', 'http://wise.internal');
+    const pathname = urlObj.pathname;
+
+    // Fichiers statiques frontend servis sans nécessiter de session API préalable
+    if (!pathname.startsWith('/api/')) {
+      const cleanRel = decodeURIComponent(pathname === '/' ? 'index.html' : pathname.replace(/^\/+/, ''));
+      let filePath = path.resolve(FRONTEND_DIR, cleanRel);
+      if (filePath !== FRONTEND_DIR && !filePath.startsWith(FRONTEND_DIR + path.sep)) {
+        res.writeHead(403);
+        return res.end('Forbidden');
+      }
+      if (!fs.existsSync(filePath) || fs.statSync(filePath).isDirectory()) {
+        filePath = path.join(FRONTEND_DIR, 'index.html');
+      }
+      const ext = path.extname(filePath).toLowerCase();
+      res.writeHead(200, { 'Content-Type': MIME_TYPES[ext] || 'application/octet-stream' });
+      return fs.createReadStream(filePath).pipe(res);
+    }
+
     // ================= ROUTES API =================
     if (pathname === '/api/sante' && req.method === 'GET') {
       const cfg = loadEnv();
@@ -696,19 +738,29 @@ const server = http.createServer(async (req, res) => {
       });
     }
 
-    // Authentification dédiée Propriétaire / Contrôleur (accès strictement séparé des comptes clients)
+    // Authentification dédiée Propriétaire / Contrôleur (accès strictement séparé des comptes clients + limitation essais)
     if (pathname === '/api/auth/controleur' && req.method === 'POST') {
+      const remoteAddr = req.socket?.remoteAddress || 'unknown';
+      const att = controllerAttempts.get(remoteAddr) || { count: 0, lockedUntil: 0 };
+      if (att.lockedUntil > Date.now()) {
+        return sendJson(res, 429, { erreur: 'Trop de tentatives. Réessaie dans quelques minutes.' });
+      }
       const { code_acces = '' } = await readBody(req);
       const cfg = loadEnv();
       const ownerPin = String(process.env.WISE_OWNER_CODE || cfg.WISE_OWNER_CODE || '').trim();
       const cleanPin = String(code_acces || '').trim();
       const ownerUser = store.data.utilisateurs.find(u => u.role === 'proprietaire') || store.data.utilisateurs[0];
-      const remoteAddr = req.socket?.remoteAddress || '';
-      const validCustom = ownerPin && cleanPin === ownerPin;
-      const validSeedLocal = !ownerPin && isLoopbackAddress(remoteAddr) && ownerUser && verifySecret(cleanPin, ownerUser.code_hash);
+      const validCustom = ownerPin && safeTimingEqualStrings(cleanPin, ownerPin);
+      const validSeedLocal = !ownerPin && cfg.MODE_DEV === 'true' && isLoopbackAddress(remoteAddr) && ownerUser && verifySecret(cleanPin, ownerUser.code_hash);
       if (!validCustom && !validSeedLocal) {
+        const nextCount = att.count + 1;
+        controllerAttempts.set(remoteAddr, {
+          count: nextCount,
+          lockedUntil: nextCount >= 5 ? Date.now() + 10 * 60 * 1000 : 0
+        });
         return sendJson(res, 403, { erreur: 'Code d’accès Propriétaire / Contrôleur refusé.' });
       }
+      controllerAttempts.delete(remoteAddr);
       const token = crypto.randomBytes(24).toString('hex');
       store.data.sessions[token] = {
         userId: ownerUser?.id || 1,
@@ -755,13 +807,14 @@ const server = http.createServer(async (req, res) => {
 
     // Authentification locale (Section 1.1)
     if (pathname === '/api/auth/inscription' && req.method === 'POST') {
-      const { prenom, telephone, pays = 'CM', niveau = 'Terminale', annee_naissance = 2005, code_secret } = await readBody(req);
+      const { prenom, telephone, pays = 'CM', niveau = 'Terminale', annee_naissance = 2005, code_secret, accord_parental = false } = await readBody(req);
       const cleanPhone = String(telephone || '').replace(/\s+/g, '');
       if (!prenom || cleanPhone.length < 8 || String(code_secret || '').length < 4) {
         return sendJson(res, 400, { erreur: 'Vérifie ton prénom, ton numéro (8 à 15 chiffres) et ton code secret (4 à 6 chiffres).' });
       }
-      if (new Date().getFullYear() - Number(annee_naissance) < 18) {
-        return sendJson(res, 403, { erreur: "Conformément aux conditions d'utilisation de l'API IA en pilote (Section 9.1), l'inscription est réservée aux étudiants majeurs (18 ans et plus)." });
+      const age = new Date().getFullYear() - Number(annee_naissance);
+      if (age < 6 || age > 105 || (age < 18 && !accord_parental)) {
+        return sendJson(res, 403, { erreur: "Pour les apprenants de moins de 18 ans (collège/lycée), coche la confirmation d'autorisation parentale ou scolaire." });
       }
       if (store.data.utilisateurs.some(u => u.telephone === cleanPhone)) {
         return sendJson(res, 409, { erreur: 'Ce numéro a déjà un compte.' });
@@ -1070,9 +1123,11 @@ const server = http.createServer(async (req, res) => {
     if (pathname === '/api/profil-cognitif' && req.method === 'GET') {
       ensureBrainCollections();
       if (!store.data.profils_cognitifs) store.data.profils_cognitifs = {};
+      const userConvIds = new Set(store.data.conversations.filter(c => c.utilisateur_id === user.id).map(c => c.id));
+      const userMsgCount = store.data.messages.filter(m => userConvIds.has(m.conversation_id)).length;
       const prof = store.data.profils_cognitifs[user.id] || {
         analogies_utilisees: { learnlm_socratique: 3, football: 1 },
-        interactions_totales: store.data.messages.length,
+        interactions_totales: userMsgCount,
         indice_metacognitif: 72
       };
       const tentatives = store.data.tentatives_quiz.filter(t => t.utilisateur_id === user.id);
@@ -1211,9 +1266,10 @@ const server = http.createServer(async (req, res) => {
 
     if (pathname.startsWith('/api/dossiers/') && req.method === 'DELETE') {
       const id = Number(pathname.split('/').pop());
+      const dossierCours = store.data.cours.filter(c => c.dossier_id === id && c.utilisateur_id === user.id);
+      for (const dc of dossierCours) purgeCourseCascadeData(dc.id, user.id);
       store.data.dossiers = store.data.dossiers.filter(d => !(d.id === id && d.utilisateur_id === user.id));
       store.data.cahiers = store.data.cahiers.filter(c => !(c.dossier_id === id && c.utilisateur_id === user.id));
-      store.data.cours = store.data.cours.filter(c => !(c.dossier_id === id && c.utilisateur_id === user.id));
       store.save();
       return sendJson(res, 200, { ok: true });
     }
@@ -1881,36 +1937,18 @@ const server = http.createServer(async (req, res) => {
 
     // Réinitialisation complète des cours d'un utilisateur pour repartir sur de nouveaux cours
     if (pathname === '/api/espace/reinitialiser-cours' && req.method === 'POST') {
-      const userCoursIds = new Set(store.data.cours.filter(c => c.utilisateur_id === user.id).map(c => c.id));
-      const userConvIds = new Set(store.data.conversations.filter(c => c.utilisateur_id === user.id).map(c => c.id));
-      const userNotionIds = new Set(store.data.notions.filter(n => userCoursIds.has(n.cours_id)).map(n => n.id));
-
+      const userCoursIds = store.data.cours.filter(c => c.utilisateur_id === user.id).map(c => c.id);
       for (const cid of userCoursIds) {
-        reindexCourseChunksFTS5(cid, []);
-        deleteCourseChunkEmbeddings(cid);
+        purgeCourseCascadeData(cid, user.id);
       }
-
-      store.data.cours = store.data.cours.filter(c => c.utilisateur_id !== user.id);
-      store.data.notions = store.data.notions.filter(n => !userCoursIds.has(n.cours_id));
-      store.data.morceaux = store.data.morceaux.filter(m => !userCoursIds.has(m.cours_id));
-      store.data.cartes = store.data.cartes.filter(ca => !userCoursIds.has(ca.cours_id));
-      store.data.conversations = store.data.conversations.filter(cv => cv.utilisateur_id !== user.id);
-      store.data.messages = store.data.messages.filter(m => !userConvIds.has(m.conversation_id));
-      store.data.progression_notions = store.data.progression_notions.filter(
-        p => !(p.utilisateur_id === user.id && userNotionIds.has(p.notion_id))
-      );
-      store.data.resumes = (store.data.resumes || []).filter(r => !userCoursIds.has(r.cours_id));
-      store.data.fiches_visuelles = (store.data.fiches_visuelles || []).filter(f => !userCoursIds.has(f.cours_id));
-      store.data.dossiers_cognitifs = (store.data.dossiers_cognitifs || []).filter(d => !userCoursIds.has(d.cours_id));
-      store.data.notes_perso = (store.data.notes_perso || []).filter(n => n.utilisateur_id !== user.id);
+      store.data.exercices_progressifs = (store.data.exercices_progressifs || []).filter(x => x.utilisateur_id !== user.id);
+      store.data.mes_erreurs = (store.data.mes_erreurs || []).filter(e => e.utilisateur_id !== user.id);
+      store.data.tentatives_quiz = (store.data.tentatives_quiz || []).filter(q => q.utilisateur_id !== user.id);
       store.data.epreuves = (store.data.epreuves || []).filter(e => e.utilisateur_id !== user.id);
       store.data.compositions = (store.data.compositions || []).filter(c => c.utilisateur_id !== user.id);
-      store.data.exercices_progressifs = (store.data.exercices_progressifs || []).filter(x => x.utilisateur_id !== user.id);
-      store.data.carnet_erreurs = (store.data.carnet_erreurs || []).filter(e => e.utilisateur_id !== user.id);
-      store.data.tentatives_quiz = (store.data.tentatives_quiz || []).filter(q => q.utilisateur_id !== user.id);
-      if (user.id === 1 && store.data.cache_semantique) store.data.cache_semantique = {};
+      if (store.data.cache_semantique) store.data.cache_semantique = {};
       store.save();
-      return sendJson(res, 200, { ok: true, cours_supprimes: userCoursIds.size });
+      return sendJson(res, 200, { ok: true, cours_supprimes: userCoursIds.length });
     }
 
     // Indexation vectorielle explicite d'un document pour la recherche hybride (BM25 + cosinus embeddings)
@@ -1939,7 +1977,11 @@ const server = http.createServer(async (req, res) => {
       if (!c || !c.chemin_fichier) return sendJson(res, 404, { erreur: 'Fichier PDF original non disponible pour ce cours de démonstration.' });
       const fullPath = path.join(UPLOADS_DIR, path.basename(c.chemin_fichier));
       if (!fs.existsSync(fullPath)) return sendJson(res, 404, { erreur: 'Fichier introuvable.' });
-      res.writeHead(200, { 'Content-Type': 'application/pdf' });
+      res.writeHead(200, {
+        'Content-Type': 'application/pdf',
+        'Content-Security-Policy': 'sandbox',
+        'X-Content-Type-Options': 'nosniff'
+      });
       return fs.createReadStream(fullPath).pipe(res);
     }
 
@@ -1985,6 +2027,13 @@ const server = http.createServer(async (req, res) => {
       const convId = Number(matchStream[1]);
       const conv = store.data.conversations.find(c => c.id === convId && c.utilisateur_id === user.id);
       if (!conv) return sendJson(res, 404, { erreur: 'Conversation introuvable.' });
+
+      const cfgStream = loadEnv();
+      const actTodayStream = store.data.activite_jours.find(a => a.utilisateur_id === user.id && a.jour === todayISO());
+      const limitStream = user.formule === 'gratuite' ? Number(cfgStream.LIMITE_MESSAGES_PAR_JOUR || 100) : 1000;
+      if ((actTodayStream?.nb_messages || 0) >= limitStream) {
+        return sendJson(res, 429, { erreur: "Tu as atteint ta limite de messages du jour. Reviens demain ou passe à la formule supérieure dans l'onglet Abonnement." });
+      }
 
       const body = await readBody(req);
       const {
@@ -2052,14 +2101,15 @@ const server = http.createServer(async (req, res) => {
         fonction: mode_vocal ? 'tuteur_appel_vocal_sse' : 'tuteur_chat_sse',
         roleSysteme: mode_vocal
           ? `Tu es WISE, mentor intellectuel chaleureux en appel vocal avec tableau blanc interactif en direct. Parle de façon humaine dans la première partie (l’apprenant l’écoute), puis utilise \`[TABLEAU_ECRAN]\` dès qu’il faut tracer un schéma visuel (\`\`\`wise-diagram), écrire des équations paramétriques/formules exactes (\`$$...$$\`) ou poser un exercice pratique appliqué à l’écran, quelle que soit la discipline (maths, physique, chimie, biologie, mécanique, droit, info, économie...). ${styleDirective} ${langRule}`
-          : `Tu es WISE, un professeur et mentor d'élite au tableau, clair, profond et sans langue de bois.
+          : `Tu es WISE, un professeur agrégé et mentor intellectuel d'élite au tableau — profond, rigoureux, lumineux et sans langue de bois.
+RÈGLE D'INTELLIGENCE ABSOLUE : NE TE CONTENTE JAMAIS de réciter ou paraphraser la page de garde, les noms d'auteurs du manuel, le sommaire ou deux lignes du PDF. Ton rôle est de FAIRE COMPRENDRE LE FOND DU CONCEPT (mécanisme réel, intuition scientifique, démonstration rigoureuse, formules LaTeX avec unités SI, liens avec le programme officiel, méthode APC et pièges classiques aux examens/concours).
 INTERDICTION ABSOLUE : ne découpe JAMAIS mécaniquement ta réponse en étapes scolaires artificielles type « Phase 1 / Phase 2 / Étape 3 / Concept scientifique » ou titres robotiques imposés. Adapte ton développement naturellement à la question :
 
-1. **Si l'apprenant te demande d'expliquer une notion, un phénomène ou un chapitre**, traite-le **de A à Z en profondeur** dans un ensemble fluide et ultra-concret :
-   - **Compréhension globale & accès direct à toutes les pages** : tu disposes de la carte globale A->Z du document, de ses chapitres, des pages d'exercices et du texte des pages demandées (ex. \`[PAGE_PDF 30 (DEMANDÉE PAR L’ÉLÈVE)]\`). Ne prétends JAMAIS ne pas avoir accès à une page présente dans le document ; appuie-toi directement dessus.
+1. **Si l'apprenant te demande d'expliquer une notion, un phénomène, un chapitre ou un exercice**, traite-le **de A à Z en profondeur** dans un ensemble fluide et ultra-concret :
+   - **Compréhension globale & accès direct à toutes les pages** : tu disposes de la carte globale A->Z du document, de ses chapitres, des pages d'exercices et du texte des pages demandées (ex. \`[PAGE_PDF 31 (DEMANDÉE PAR L’ÉLÈVE)]\`). Ne prétends JAMAIS ne pas avoir accès à une page présente dans le document ; appuie-toi directement sur les vrais énoncés et leçons.
    - **Navigation intelligente sur le document** : dès que tu invites l'apprenant à regarder une page ou un passage précis (ou qu'il demande d'ouvrir/travailler une page précise), émets \`[ALLER_PAGE page=X extrait="6 à 14 mots exacts de cette page"]\` pour que WISE défile automatiquement jusque là.
    - **Figure authentique du support PDF** : si l'explication s'appuie sur un schéma, graphique ou illustration déjà présent sur une page du document PDF, émets la balise \`[FIGURE_PDF page=X x=4 y=10 w=92 h=52]\` (avec \`X\` le vrai numéro \`PAGE_PDF\` et des coordonnées approximatives en pourcentage) pour que WISE recadre et affiche directement l'image originale du manuel dans la conversation.
-   - **Sens réel & ancrage PDF** : explique d'abord clairement le phénomène ou le concept (pourquoi il existe, ce qui se passe concrètement dans la discipline) en partant du document avec une citation exacte \`D'après votre cours (Page X) : « extrait exact de 6 à 14 mots »\` où X est STRICTEMENT le numéro de la balise \`[PAGE_PDF X]\` (jamais le numéro imprimé dans la marge du livre ni le sommaire), puis **va plus loin que le PDF** avec toute la richesse scientifique ou technique utile — sans jamais couper artificiellement avec un tic « Complément scientifique : ».
+   - **Sens profond & ancrage PDF** : explique d'abord clairement le cœur du phénomène (pourquoi il existe, les lois fondamentales qui le gouvernent, l'intuition concrète qui débloque tout) en ancrant ton propos dans le document avec une brève citation exacte \`D'après votre cours (Page X) : « extrait exact de 6 à 14 mots »\` où X est STRICTEMENT une vraie page de leçon ou d'exercice (jamais la page de couverture ni le sommaire), puis **va plus loin que le PDF** avec toute la richesse scientifique, démonstrative et méthodologique utile — sans jamais couper artificiellement avec un tic « Complément scientifique : ».
    - **Formules exactes & Mode d'emploi complet** : écris chaque formule clé en LaTeX propre (\`$$...$$\`), nomme chaque variable avec son **unité SI** et son **mode d'emploi concret** (quand l'utiliser, comment l'appliquer en exercice, conditions de validité et pièges à éviter).
    - **Schéma / Carte visuelle intégrée** : dès qu'une visualisation éclaire le phénomène ou résume les liens clés (toutes matières : physique, mécanique, biologie, chimie, maths, économie, info...), insère un bloc \`\`\`wise-diagram contenant un JSON valide sur 1 type parmi \`motion_trajectory\`, \`vectors_forces\`, \`circuit\`, \`graph_curve\`, \`geometry\`, \`formula_triangle\`, \`comparison_matrix\`, \`timeline_cycle\`, \`concept_map\`, \`process_flow\` ou \`scene_canvas\` (ex: \`\`\`wise-diagram\n{"type":"scene_canvas","titre":"...","config":{"shapes":[{"kind":"ellipse","cx":200,"cy":145,"rx":85,"ry":50,"label":"..."},{"kind":"arrow","x1":290,"y1":145,"x2":410,"y2":145,"label":"..."}]}}\n\`\`\`).
    - **Schéma anatomique / biologique / scientifique réel en ligne (SVT, biologie, géologie, montage expérimental)** : lorsque la notion exige un véritable schéma annoté précis issu de sources académiques (cellule, mitose, synapse, cœur, néphron, appareil, coupe géologique, spectre, circuit expérimental...), ajoute \`[SCHEMA_WEB: 2 à 5 mots-clés scientifiques précis]\` pour que WISE récupère et affiche une figure scientifique vérifiée en appui de ton explication.
@@ -2267,7 +2317,7 @@ ${prisme_prompt ? `Focus demandé : ${prisme_prompt}` : ''}`,
       const iaRes = await appelerServiceIA({
         utilisateur: user,
         fonction: mode_vocal ? 'tuteur_appel_vocal' : 'tuteur_chat',
-        roleSysteme: `Tu es WISE, mentor d'élite au tableau pour ${user.prenom} (niveau ${user.niveau}, pays ${user.pays}). Appuie-toi d'abord sur les vraies pages de leçon du cours (cite l'extrait exact et le numéro de page, jamais le sommaire), puis explique en profondeur de A à Z : sens réel du phénomène, formules LaTeX ($...$ ou $$...$$) avec unités et mode d'emploi concret, et mini-mise en contexte pratique, sans aucune segmentation robotique ni titre artificiel. Indique honnêtement la provenance ("cours", "connaissance_generale", "web" ou "mixte").\n${buildBackendLanguageRule(langue)}`,
+        roleSysteme: `Tu es WISE, professeur agrégé et mentor d'élite au tableau pour ${user.prenom} (niveau ${user.niveau}, pays ${user.pays}). Interdiction absolue de réciter la page de couverture, les noms d'auteurs ou le sommaire : appuie-toi sur les vraies pages de leçon ou d'exercices (cite l'extrait exact et le numéro de page), puis explique EN PROFONDEUR le sens réel du phénomène, sa démonstration, les formules LaTeX ($...$ ou $$...$$) avec unités SI, le mode d'emploi en exercice/APC et un cas pratique, sans segmentation robotique. Indique honnêtement la provenance ("cours", "connaissance_generale", "web" ou "mixte").\n${buildBackendLanguageRule(langue)}`,
         contexte: courseContext,
         tache: `Notion active : ${activeNotion ? `${activeNotion.titre} (p.${activeNotion.page_debut})` : 'Aucune'} | Page visible : ${page_visible}\nHistorique récent :\n${recentHistory}\n\nQuestion de l'élève : ${texte}`,
         regles: vocalRule,
@@ -2452,6 +2502,8 @@ ${prisme_prompt ? `Focus demandé : ${prisme_prompt}` : ''}`,
     if (pathname === '/api/fiches-studio/visuelle' && req.method === 'POST') {
       const { cours_id, notion_id = null, tier = 2, data } = await readBody(req);
       if (!cours_id || !data) return sendJson(res, 400, { erreur: 'Données de fiche requises.' });
+      const ownsCours = store.data.cours.find(c => c.id === Number(cours_id) && c.utilisateur_id === user.id);
+      if (!ownsCours) return sendJson(res, 404, { erreur: 'Cours introuvable.' });
       const saved = upsertVisualSheet({ userId: user.id, coursId: cours_id, notionId: notion_id, tier, data });
       return sendJson(res, 201, { sheet: saved });
     }
@@ -2459,6 +2511,8 @@ ${prisme_prompt ? `Focus demandé : ${prisme_prompt}` : ''}`,
     if (pathname === '/api/fiches-studio/dossier' && req.method === 'POST') {
       const { cours_id, notion_id = null, tier = 2, data } = await readBody(req);
       if (!cours_id || !data) return sendJson(res, 400, { erreur: 'Données de dossier cognitif requises.' });
+      const ownsCours = store.data.cours.find(c => c.id === Number(cours_id) && c.utilisateur_id === user.id);
+      if (!ownsCours) return sendJson(res, 404, { erreur: 'Cours introuvable.' });
       const saved = upsertDeepDossier({ userId: user.id, coursId: cours_id, notionId: notion_id, tier, data });
       return sendJson(res, 201, { dossier: saved });
     }
@@ -2553,6 +2607,30 @@ ${prisme_prompt ? `Focus demandé : ${prisme_prompt}` : ''}`,
       }
       const vis = await searchScientificVisuals({ user, query, matiere, langue, limit });
       return sendJson(res, 200, vis);
+    }
+
+    if (pathname === '/api/cours/rechercher-en-ligne' && req.method === 'POST') {
+      const {
+        query = '',
+        matiere = '',
+        niveau = '',
+        pays = user.pays || 'Cameroun',
+        resource_type = 'tout',
+        langue = user.langue || 'fr'
+      } = await readBody(req);
+      if (![query, matiere, niveau].some(v => String(v || '').trim().length >= 2)) {
+        return sendJson(res, 400, { erreur: 'Précise une notion, une matière ou une classe (min. 2 caractères).' });
+      }
+      const resEnLigne = await searchOnlineCoursesAndResources({
+        user,
+        query,
+        matiere,
+        niveau,
+        pays,
+        resourceType: resource_type,
+        langue
+      });
+      return sendJson(res, 200, resEnLigne);
     }
 
     // Cartes mémoire / Flashcards (Section 4.4)
@@ -2869,6 +2947,7 @@ ${prisme_prompt ? `Focus demandé : ${prisme_prompt}` : ''}`,
         });
       }
 
+      const scorePct = Math.round((Number(noteSur20 || 0) / 20) * 100);
       const tentative = {
         id: store.nextId('tentative_quiz'),
         quiz_id: quiz.id,
@@ -2876,6 +2955,7 @@ ${prisme_prompt ? `Focus demandé : ${prisme_prompt}` : ''}`,
         cours_id: quiz.cours_id,
         format: quiz.format || 'qcm',
         score_sur_20: noteSur20,
+        score_pct: scorePct,
         bonnes,
         total: quiz.questions.length,
         duree_s: Number(duree_s) || 60,
@@ -2886,6 +2966,7 @@ ${prisme_prompt ? `Focus demandé : ${prisme_prompt}` : ''}`,
       store.save();
 
       return sendJson(res, 200, {
+        score_pct: scorePct,
         tentative,
         details,
         notions_mises_a_jour: notionsMisesAJour,
@@ -3093,7 +3174,8 @@ ${prisme_prompt ? `Focus demandé : ${prisme_prompt}` : ''}`,
         return sendJson(res, 200, { composition: active, reprise: true, heure_serveur: Date.now() });
       }
       const { epreuve_id, duree_minutes = 120 } = await readBody(req);
-      const ep = store.data.epreuves.find(e => e.id === Number(epreuve_id) && e.utilisateur_id === user.id) || store.data.epreuves[0];
+      const ep = store.data.epreuves.find(e => e.id === Number(epreuve_id) && e.utilisateur_id === user.id)
+        || store.data.epreuves.find(e => e.utilisateur_id === user.id);
       if (!ep) return sendJson(res, 404, { erreur: "Aucune épreuve trouvée. Importe d'abord un sujet réel en PDF." });
       const cleanDuree = Math.min(300, Math.max(5, Math.round(Number(duree_minutes) || 120)));
       const now = Date.now();
@@ -3205,20 +3287,26 @@ ${prisme_prompt ? `Focus demandé : ${prisme_prompt}` : ''}`,
 
     // Abonnement simulé MTN / Orange Money (Volume 7)
     if (pathname === '/api/paiements/simuler' && req.method === 'POST') {
+      const cfgPay = loadEnv();
+      if (cfgPay.PAIEMENT_MODE !== 'simule' || cfgPay.MODE_DEV !== 'true') {
+        return sendJson(res, 403, { erreur: 'Simulation de paiement désactivée hors environnement de test local.' });
+      }
       const { formule = 'reussite', operateur = 'MTN Mobile Money', resultat = 'reussi' } = await readBody(req);
+      const allowedPlans = new Set(['gratuite', 'reussite']);
+      const safeFormule = allowedPlans.has(String(formule)) ? String(formule) : 'gratuite';
       const ref = `PAY-${Date.now()}`;
       const p = {
         id: store.nextId('paiement'),
         utilisateur_id: user.id,
         reference: ref,
-        formule,
-        operateur,
-        statut: resultat,
+        formule: safeFormule,
+        operateur: String(operateur || '').slice(0, 60),
+        statut: resultat === 'reussi' ? 'reussi' : 'echoue',
         cree_le: new Date().toISOString()
       };
       store.data.paiements.unshift(p);
-      if (resultat === 'reussi') {
-        user.formule = formule;
+      if (p.statut === 'reussi') {
+        user.formule = safeFormule;
       }
       store.save();
       return sendJson(res, 200, { paiement: p, formule_actuelle: user.formule });
@@ -3331,30 +3419,20 @@ ${prisme_prompt ? `Focus demandé : ${prisme_prompt}` : ''}`,
       });
     }
 
-    // ================= FICHIERS STATIQUES FRONTEND =================
-    let filePath = pathname === '/' ? path.join(FRONTEND_DIR, 'index.html') : path.join(FRONTEND_DIR, pathname);
-    if (!filePath.startsWith(FRONTEND_DIR)) {
-      res.writeHead(403);
-      return res.end('Forbidden');
-    }
-    if (!fs.existsSync(filePath) || fs.statSync(filePath).isDirectory()) {
-      filePath = path.join(FRONTEND_DIR, 'index.html');
-    }
-    const ext = path.extname(filePath).toLowerCase();
-    res.writeHead(200, { 'Content-Type': MIME_TYPES[ext] || 'application/octet-stream' });
-    fs.createReadStream(filePath).pipe(res);
+    // ================= ROUTE API NON TROUVÉE =================
+    return sendJson(res, 404, { erreur: 'Route API introuvable.' });
   } catch (err) {
     if (err.message === 'FICHIER_TROP_LOURD') {
       return sendJson(res, 413, { erreur: 'Fichier trop lourd (max 50 Mo). Découpe-le ou compresse-le.' });
     }
     console.error('[ERREUR SERVEUR]', err);
-    return sendJson(res, 500, { erreur: err.message || 'Erreur interne du serveur local.' });
+    return sendJson(res, 500, { erreur: 'Erreur interne du serveur.' });
   }
 });
 
 const cfg = loadEnv();
 const PORT = Number(cfg.PORT) || 3000;
-attachGeminiLiveWebSocket(server, { loadEnv, store, getAuthUser, isLoopbackAddress, GEMINI_TTS_VOICES });
+attachGeminiLiveWebSocket(server, { loadEnv, store, getAuthUser, getStrictAuthUser, isLoopbackAddress, GEMINI_TTS_VOICES });
 server.listen(PORT, '0.0.0.0', () => {
   console.log(`========================================================`);
   console.log(` WISE (Version Locale) démarré sur :`);

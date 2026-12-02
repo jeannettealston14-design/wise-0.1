@@ -512,18 +512,20 @@ export async function searchOnlineRealExams({
     utilisateur: user,
     fonction: 'recherche_annales_en_ligne',
     useWebSearch: true,
+    requireWebSearch: true,
     temperature: 0.15,
     roleSysteme: `Tu es un archiviste académique officiel (${countryCtx.pays} : ${countryCtx.ministere_principal}) connecté au web via Google Search.
-MISSION PRIORITAIRE ABSOLUE : Rechercher d'abord de VRAIES épreuves officielles publiées par les institutions nationales et dépôts fiables (${countryCtx.sites_annales_recommandes}, ministères nationaux, archives universitaires, Google Scholar).
+MISSION PRIORITAIRE ABSOLUE : Rechercher d'abord de VRAIES épreuves officielles, examens blancs, devoirs séquentiels et concours publiés à la fois sur les portails officiels ET sur les dépôts communautaires/pédagogiques indépendants reconnus (${countryCtx.sites_annales_recommandes}, micro-portails d'enseignants, fascicules partagés, Scribd, archives universitaires, Google Scholar) ainsi que tout site équivalent du pays demandé.
 RÈGLES STRICTES :
-1. NE FABRIQUE PAS un faux exercice généré si on te demande une épreuve officielle : cherche en ligne une VRAIE épreuve / annale officielle (${countryCtx.examens_nationaux}) portant sur la matière et le thème demandés, et restitue son énoncé EXACT et fidèle tel qu'il figure sur l'annale (\`est_officielle_verifiee: true\`).
-2. Si tu ne trouves AUCUNE véritable épreuve officielle vérifiable sur ce thème précis dans ${countryCtx.pays}, retourne une liste \`epreuves_en_ligne\` VIDE (\`[]\`) et mets \`aucune_officielle_trouvee: true\` — l'outil basculera alors explicitement vers son générateur conforme de secours.
-3. Quand une vraie épreuve officielle est trouvée, remplis : \`titre\`, \`source_nom\` (institution/site), \`annee_session\`, \`niveau\`, \`pays\`, \`corrige_pro_apercu\`, \`lien_source\` (UNIQUEMENT l'URL exacte retournée par Google Search, sinon ""), et \`enonce_complet\` structuré avec formules LaTeX propres ($...$). Zéro emoji. Langue : ${langue}.`,
+1. NE FABRIQUE PAS un faux exercice généré si on te demande une épreuve officielle : cherche en ligne une VRAIE épreuve / annale / devoir séquentiel / concours (${countryCtx.examens_nationaux}) sur ces portails nationaux ou micro-sites spécialisés du pays, et restitue son énoncé EXACT et fidèle tel qu'il figure sur l'annale (\`est_officielle_verifiee: true\`).
+2. Si des corrigés, éléments de réponse, barèmes ou consignes de méthodologie APC (Évaluation des Ressources + Compétences / Situation-problème) sont disponibles sur la source, extrais-les fidèlement dans \`corrige_pro_apercu\` et \`methodologie_apc\`.
+3. Si tu ne trouves AUCUNE véritable épreuve vérifiable sur ce thème précis dans ${countryCtx.pays}, retourne une liste \`epreuves_en_ligne\` VIDE (\`[]\`) et mets \`aucune_officielle_trouvee: true\` — l'outil basculera alors explicitement vers son générateur conforme de secours.
+4. Quand une vraie épreuve est trouvée, remplis : \`titre\`, \`type_epreuve\` (officielle/sequentielle/concours), \`source_nom\` (institution/site), \`annee_session\`, \`niveau\`, \`pays\`, \`methodologie_apc\`, \`corrige_pro_apercu\`, \`lien_source\` (UNIQUEMENT l'URL exacte retournée par Google Search, sinon ""), et \`enonce_complet\` structuré avec formules LaTeX propres ($...$). Zéro emoji. Langue : ${langue}.`,
     contexte: `Système national cible : ${countryCtx.pays}
 Institutions : ${countryCtx.ministere_principal}
-Examens officiels : ${countryCtx.examens_nationaux}
+Examens & concours : ${countryCtx.examens_nationaux}
 Sources prioritaires : ${countryCtx.sites_annales_recommandes}`,
-    tache: `Recherche jusqu'à 3 VRAIES épreuves officielles / annales en ligne (${countryCtx.pays}) pour :
+    tache: `Recherche jusqu'à 3 VRAIES épreuves / annales / devoirs séquentiels / concours en ligne (${countryCtx.pays}) pour :
 - Matière : ${matiere}
 - Niveau / Examen : ${niveau}
 - Cadre / Norme : ${normLabel}
@@ -539,6 +541,7 @@ Restitue les énoncés officiels exacts trouvés sans inventer de lien.`,
             type: 'OBJECT',
             properties: {
               titre: { type: 'STRING' },
+              type_epreuve: { type: 'STRING' },
               source_nom: { type: 'STRING' },
               annee_session: { type: 'STRING' },
               pays: { type: 'STRING' },
@@ -547,6 +550,7 @@ Restitue les énoncés officiels exacts trouvés sans inventer de lien.`,
               est_officielle_verifiee: { type: 'BOOLEAN' },
               lien_source: { type: 'STRING' },
               duree_minutes: { type: 'INTEGER' },
+              methodologie_apc: { type: 'STRING' },
               resume: { type: 'STRING' },
               corrige_pro_apercu: { type: 'STRING' },
               enonce_complet: { type: 'STRING' }
@@ -567,26 +571,28 @@ Restitue les énoncés officiels exacts trouvés sans inventer de lien.`,
   const rawList = Array.isArray(iaRes.data?.epreuves_en_ligne) ? iaRes.data.epreuves_en_ligne : [];
   const epreuvesEnLigne = rawList
     .filter(item => String(item?.enonce_complet || '').trim().length >= 80)
-    .map((item, idx) => {
+    .map(item => {
       const claimedUrl = String(item.lien_source || '').trim();
-      const verifiedMatch = webLinks.find(w => w.lien === claimedUrl)?.lien || webLinks[idx]?.lien || '';
+      const verifiedMatch = webLinks.find(w => w.lien === claimedUrl)?.lien || '';
       return {
         titre: String(item.titre || `Annale officielle ${matiere}`).slice(0, 140),
+        type_epreuve: String(item.type_epreuve || 'officielle').slice(0, 40),
         source_nom: String(item.source_nom || countryCtx.ministere_principal).slice(0, 90),
         annee_session: String(item.annee_session || 'Session officielle').slice(0, 40),
         pays: String(item.pays || countryCtx.pays).slice(0, 50),
         niveau: String(item.niveau || niveau).slice(0, 60),
         norme: String(item.norme || normLabel).slice(0, 60),
-        est_officielle_verifiee: item.est_officielle_verifiee !== false,
+        est_officielle_verifiee: Boolean(webLinks.length > 0 && verifiedMatch && item.est_officielle_verifiee !== false),
         lien_source: verifiedMatch,
         duree_minutes: Number(item.duree_minutes) || 180,
+        methodologie_apc: String(item.methodologie_apc || '').slice(0, 320),
         resume: String(item.resume || '').slice(0, 280),
-        corrige_pro_apercu: String(item.corrige_pro_apercu || '').slice(0, 320),
+        corrige_pro_apercu: String(item.corrige_pro_apercu || '').slice(0, 360),
         enonce_complet: String(item.enonce_complet || '').trim()
       };
     });
 
-  const officialFound = epreuvesEnLigne.length > 0 && !iaRes.data?.aucune_officielle_trouvee;
+  const officialFound = webLinks.length > 0 && epreuvesEnLigne.some(e => e.est_officielle_verifiee) && !iaRes.data?.aucune_officielle_trouvee;
 
   return {
     epreuves_en_ligne: epreuvesEnLigne,
@@ -598,75 +604,115 @@ Restitue les énoncés officiels exacts trouvés sans inventer de lien.`,
   };
 }
 
-function isBlockedPrivateIp(ip) {
+export function isBlockedPrivateIp(rawIp) {
+  const ip = String(rawIp || '').replace(/^\[|\]$/g, '').split('%')[0].trim().toLowerCase();
   if (!ip) return true;
+  if (ip.startsWith('::ffff:')) {
+    const v4 = ip.slice(7);
+    if (net.isIPv4(v4)) return isBlockedPrivateIp(v4);
+    return true;
+  }
   if (net.isIPv4(ip)) {
     const parts = ip.split('.').map(Number);
-    if (parts[0] === 127 || parts[0] === 10 || parts[0] === 0) return true;
-    if (parts[0] === 172 && parts[1] >= 16 && parts[1] <= 31) return true;
-    if (parts[0] === 192 && parts[1] === 168) return true;
-    if (parts[0] === 169 && parts[1] === 254) return true;
+    if (parts.length !== 4 || parts.some(n => !Number.isInteger(n) || n < 0 || n > 255)) return true;
+    const [a, b] = parts;
+    if (a === 0 || a === 10 || a === 127) return true;
+    if (a === 100 && b >= 64 && b <= 127) return true;
+    if (a === 172 && b >= 16 && b <= 31) return true;
+    if (a === 192 && b === 168) return true;
+    if (a === 169 && b === 254) return true;
+    if (a >= 224) return true;
+    return false;
   }
   if (net.isIPv6(ip)) {
-    const low = ip.toLowerCase();
-    if (low === '::1' || low.startsWith('fc') || low.startsWith('fd') || low.startsWith('fe80')) return true;
+    return ip === '::' || ip === '::1' || /^(fc|fd|fe[89ab]|ff)/.test(ip);
   }
-  return false;
+  return true;
 }
 
-/** Importe le texte d'une épreuve depuis une URL publique (avec garde-fou anti-SSRF). */
-export async function importExamFromUrl({ url }) {
-  const rawUrl = String(url || '').trim();
+async function assertSafeExternalUrl(rawUrl) {
   let parsed;
   try {
-    parsed = new URL(rawUrl);
+    parsed = new URL(String(rawUrl || '').trim());
   } catch {
     throw new Error('URL invalide. Utilise un lien complet https://...');
   }
   if (!['http:', 'https:'].includes(parsed.protocol)) {
     throw new Error('Protocole non autorisé (uniquement http ou https).');
   }
-  const hostLower = parsed.hostname.toLowerCase();
-  if (hostLower === 'localhost' || hostLower.endsWith('.local')) {
+  const hostBare = parsed.hostname.replace(/^\[|\]$/g, '').toLowerCase();
+  if (!hostBare || hostBare === 'localhost' || hostBare.endsWith('.local') || hostBare.endsWith('.internal')) {
     throw new Error('Hôte local interdit par sécurité.');
   }
-  if (net.isIP(hostLower) && isBlockedPrivateIp(hostLower)) {
+  if (net.isIP(hostBare) && isBlockedPrivateIp(hostBare)) {
     throw new Error('Adresse IP privée interdite.');
   }
-  try {
-    const resolved = await dns.lookup(hostLower, { all: true });
-    if (resolved.some(r => isBlockedPrivateIp(r.address))) {
-      throw new Error('Résolution DNS vers adresse privée interdite.');
-    }
-  } catch (err) {
-    if (err.message.includes('interdit')) throw err;
+  const resolved = await dns.lookup(hostBare, { all: true }).catch(() => []);
+  if (!resolved.length) {
+    throw new Error('Résolution DNS impossible pour ce lien.');
   }
+  if (resolved.some(r => isBlockedPrivateIp(r.address))) {
+    throw new Error('Résolution DNS vers adresse privée interdite.');
+  }
+  return parsed;
+}
+
+/** Importe le texte d'une épreuve depuis une URL publique (avec garde-fou anti-SSRF strict sur redirections & flux). */
+export async function importExamFromUrl({ url }) {
+  let currentUrl = await assertSafeExternalUrl(url);
 
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 12000);
   try {
-    const resp = await fetch(parsed.toString(), {
-      method: 'GET',
-      headers: { 'User-Agent': 'WISE-Study-Importer/1.0' },
-      signal: controller.signal
-    });
+    let resp = null;
+    for (let hop = 0; hop < 4; hop += 1) {
+      resp = await fetch(currentUrl.toString(), {
+        method: 'GET',
+        redirect: 'manual',
+        headers: { 'User-Agent': 'WISE-Study-Importer/1.0' },
+        signal: controller.signal
+      });
+      if ([301, 302, 303, 307, 308].includes(resp.status)) {
+        const loc = resp.headers.get('location');
+        if (!loc) throw new Error('Redirection invalide.');
+        currentUrl = await assertSafeExternalUrl(new URL(loc, currentUrl).toString());
+        continue;
+      }
+      break;
+    }
     clearTimeout(timeout);
-    if (!resp.ok) {
-      throw new Error(`Impossible d'accéder au lien (HTTP ${resp.status}).`);
+    if (!resp || !resp.ok) {
+      throw new Error(`Impossible d'accéder au lien (HTTP ${resp?.status || 0}).`);
     }
     const ct = String(resp.headers.get('content-type') || '').toLowerCase();
-    if (ct.includes('application/pdf') || /\.pdf(?:$|\?)/i.test(rawUrl)) {
+    if (ct.includes('application/pdf') || /\.pdf(?:$|\?)/i.test(currentUrl.toString())) {
       return {
         needs_pdf_upload: true,
         erreur: 'Ce lien pointe vers un fichier PDF binaire : télécharge-le sur ton appareil puis importe-le via le bouton « Envoyer mon épreuve (PDF / Photo) ».'
       };
     }
 
-    const buf = await resp.arrayBuffer();
-    if (buf.byteLength > 4 * 1024 * 1024) {
-      throw new Error('Page trop volumineuse (> 4 Mo).');
+    const maxBytes = 4 * 1024 * 1024;
+    const chunks = [];
+    let totalBytes = 0;
+    if (resp.body && typeof resp.body.getReader === 'function') {
+      const reader = resp.body.getReader();
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        totalBytes += value.byteLength;
+        if (totalBytes > maxBytes) {
+          await reader.cancel().catch(() => {});
+          throw new Error('Page trop volumineuse (> 4 Mo).');
+        }
+        chunks.push(Buffer.from(value));
+      }
+    } else {
+      const ab = await resp.arrayBuffer();
+      if (ab.byteLength > maxBytes) throw new Error('Page trop volumineuse (> 4 Mo).');
+      chunks.push(Buffer.from(ab));
     }
-    const htmlOrText = Buffer.from(buf).toString('utf8');
+    const htmlOrText = Buffer.concat(chunks).toString('utf8');
     const titleMatch = htmlOrText.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
     const cleaned = htmlOrText
       .replace(/<script[\s\S]*?<\/script>/gi, ' ')
@@ -900,7 +946,7 @@ RÈGLES D'EXCELLENCE ABSOLUE :
    - Dans les champs texte (\`explication_methode\`, \`methode_alternative\`, \`piege_a_eviter\`, \`conclusion_redigee\`), entoure toute expression mathématique de \`$...$\` propres.
 3. EXPLICATIONS LATÉRALES PÉDAGOGIQUES : à côté de chaque étape, explique POURQUOI on choisit cette méthode, donne une \`methode_alternative\` quand c'est pertinent (ex: bilan énergétique vs lois de Newton), et signale le \`piege_a_eviter\`.
 4. SCHÉMAS SCIENTIFIQUES : pour chaque exercice pertinent, fournis \`schema_type\` parmi [vectors_forces, motion_trajectory, circuit, graph_curve, geometry, process_flow, concept_map, formula_triangle, scene_canvas] et \`schema_config_json\` en JSON compact valide :
-   - vectors_forces: {"angle_deg":30,"system_label":"S","vectors":[{"label":"P","angle_deg":-90,"color":"#dc2626","length":75},{"label":"R_N","angle_deg":60,"color":"#2563eb","length":70}]}
+   - vectors_forces: {"angle_deg":30,"system_label":"S","vectors":[{"label":"P","angle_deg":-90,"color":"#dc2626","length":75},{"label":"R_N","angle_deg":120,"color":"#2563eb","length":70}]}
    - motion_trajectory: {"trajectory":"parabola","angle_deg":40,"body_label":"M(t)","v0_label":"v₀","g_label":"g","x_eq":"x(t) = (v₀ cos α)·t","y_eq":"y(t) = -½gt² + (v₀ sin α)·t"}
    - scene_canvas (toutes disciplines : biologie, chimie, info, économie...): {"shapes":[{"kind":"ellipse","cx":200,"cy":145,"rx":90,"ry":55,"label":"Cellule / Système"},{"kind":"arrow","x1":295,"y1":145,"x2":415,"y2":145,"label":"Flux"}]}
    - circuit: {"components":["generator:E=12V","resistor:R=100 Ω","inductor:L=0.2 H","capacitor:C"],"current_label":"I(t)"}
@@ -940,4 +986,149 @@ RÈGLES D'EXCELLENCE ABSOLUE :
   }
 
   return { corrige: normalized, cache: false };
+}
+
+const RESOURCE_TYPE_LABELS = {
+  tout: 'Cours complets, épreuves officielles, devoirs séquentiels, concours nationaux, corrigés détaillés et fiches de méthodologie APC',
+  cours: 'Cours complets, leçons structurées, définitions, propriétés et théorèmes du programme officiel',
+  epreuve_officielle: 'Épreuves officielles nationales (BEPC, Probatoire, Baccalauréat, CEP, GCE) avec barèmes et corrigés',
+  epreuve_sequentielle: 'Devoirs surveillés, épreuves séquentielles, compositions et examens blancs des collèges/lycées avec corrigés',
+  concours: 'Annales et sujets de concours nationaux d\'entrée aux grandes écoles (ENSP, FMSB, ENS, ESSTIC, IUT, classes préparatoires, CPGE) avec corrigés',
+  corrige: 'Corrigés détaillés, éléments de réponse, grilles de correction APC et barèmes commentés',
+  methodologie_apc: 'Méthodologie APC (Approche Par les Compétences pour le secondaire : Évaluation des Ressources + Situation-Problème Compétences — Pertinence, Correction/Outils, Cohérence, Perfectionnement)'
+};
+
+const VALID_RESOURCE_TYPES = new Set(Object.keys(RESOURCE_TYPE_LABELS));
+
+/**
+ * Recherche web ciblée à la demande (sans téléchargement lourd local) de cours, épreuves
+ * officielles/séquentielles, concours, corrigés et fiches méthodologie APC adaptés au pays.
+ */
+export async function searchOnlineCoursesAndResources({
+  user,
+  query = '',
+  matiere = '',
+  niveau = '',
+  pays = '',
+  resourceType = 'tout',
+  langue = 'fr'
+}) {
+  const cleanQuery = String(query || '').trim();
+  const cleanMatiere = String(matiere || '').trim();
+  const cleanNiveau = String(niveau || '').trim();
+  const safeType = VALID_RESOURCE_TYPES.has(resourceType) ? resourceType : 'tout';
+  const countryCtx = resolveCountryExamContext(pays || user?.pays || 'Cameroun');
+  const typeInstruction = RESOURCE_TYPE_LABELS[safeType];
+
+  const targetText = [cleanQuery, cleanMatiere, cleanNiveau].filter(Boolean).join(' — ');
+  if (!targetText || targetText.length < 2) {
+    throw new Error('Précise un sujet, une matière ou une notion à rechercher en ligne.');
+  }
+
+  const iaRes = await appelerServiceIA({
+    utilisateur: user,
+    fonction: 'recherche_ressources_pedagogiques_en_ligne',
+    useWebSearch: true,
+    temperature: 0.15,
+    roleSysteme: `Tu es un bibliothécaire pédagogique et inspecteur méthodologique expert (${countryCtx.pays} : ${countryCtx.ministere_principal}) connecté à Google Search.
+MISSION : Extraire en ligne des ressources légères, structurées et immédiatement exploitables SANS alourdir la machine locale :
+- Portails cibles (${countryCtx.pays}) : ${countryCtx.sites_annales_recommandes}
+- Répertoires et micro-portails indépendants / communautaires (sujetexa.com, camerecole.org, epreuvesetcorriges.com, kamerpower.com, samaschool.sn, lechaya.com, houselewa.com, scribd.com, devoir.tn, alloschool.com, sujetdebac.fr, ilemaths.net) : n'hésite JAMAIS à explorer d'autres micro-sites éducatifs, blogs de professeurs et dépôts d'épreuves/cours équivalents pour le pays demandé, même non gouvernementaux, dès lors qu'ils contiennent de vrais cours, exercices, devoirs séquentiels, concours ou corrigés.
+RÈGLES STRICTES :
+1. Extrais fidèlement CE QUE L'ÉLÈVE DEMANDE : cours complets (notions, définitions, formules), épreuves officielles, devoirs séquentiels, concours, corrigés détaillés et repères de méthodologie APC du secondaire.
+2. Si la requête touche le secondaire APC (ou le Cameroun/Afrique francophone), indique clairement dans \`methodologie_apc\` la structure attendue : Partie A Évaluation des Ressources (savoirs + savoir-faire) et Partie B Évaluation des Compétences / Situation-problème (Pertinence, Utilisation correcte des outils, Cohérence, Critère de perfectionnement).
+3. Mets dans \`contenu_extrait\` un contenu riche, clair et autonome (résumé structuré du cours OU énoncé fidèle + points clés du corrigé avec LaTeX $...$) prêt à être étudié ou importé dans WISE en 1 clic.
+4. Ne mets dans \`lien_source\` QUE des URLs réellement retournées par Google Search (sinon laisse ""). Zéro emoji. Langue : ${langue}.`,
+    contexte: `Pays / système cible : ${countryCtx.pays}
+Ministère / organisme : ${countryCtx.ministere_principal}
+Cadre pédagogique : ${countryCtx.approche_pedagogique}
+Examens et concours : ${countryCtx.examens_nationaux}
+Portails prioritaires : ${countryCtx.sites_annales_recommandes}`,
+    tache: `Recherche jusqu'à 4 ressources pertinentes en ligne :
+- Requête principale : ${cleanQuery || cleanMatiere}
+- Matière : ${cleanMatiere || 'Auto-détection selon requête'}
+- Niveau / Classe : ${cleanNiveau || 'Secondaire / Supérieur selon requête'}
+- Type prioritaire : ${safeType} (${typeInstruction})
+Inclus à la fois les cours, épreuves, concours, corrigés et la méthodologie APC trouvés.`,
+    jsonSchema: {
+      type: 'OBJECT',
+      properties: {
+        synthese_pedagogique: { type: 'STRING' },
+        portails_consultes: { type: 'ARRAY', items: { type: 'STRING' } },
+        ressources: {
+          type: 'ARRAY',
+          items: {
+            type: 'OBJECT',
+            properties: {
+              titre: { type: 'STRING' },
+              type_ressource: { type: 'STRING' },
+              source_nom: { type: 'STRING' },
+              site_domaine: { type: 'STRING' },
+              annee_session: { type: 'STRING' },
+              pays: { type: 'STRING' },
+              matiere: { type: 'STRING' },
+              niveau: { type: 'STRING' },
+              methodologie_apc: { type: 'STRING' },
+              a_corrige: { type: 'BOOLEAN' },
+              corrige_resume: { type: 'STRING' },
+              resume: { type: 'STRING' },
+              contenu_extrait: { type: 'STRING' },
+              lien_source: { type: 'STRING' }
+            },
+            required: ['titre', 'type_ressource', 'source_nom', 'contenu_extrait']
+          }
+        }
+      },
+      required: ['ressources']
+    },
+    fallbackFn: () => ({
+      synthese_pedagogique: `Recherche directe en ligne indisponible hors connexion pour « ${targetText} » (${countryCtx.pays}). Consulte directement les portails nationaux recommandés : ${countryCtx.sites_annales_recommandes}.`,
+      portails_consultes: String(countryCtx.sites_annales_recommandes || '')
+        .split(',')
+        .map(s => s.trim())
+        .filter(Boolean),
+      ressources: []
+    })
+  });
+
+  const webLinks = Array.isArray(iaRes.sourcesWeb) ? iaRes.sourcesWeb : [];
+  const rawItems = Array.isArray(iaRes.data?.ressources) ? iaRes.data.ressources : [];
+  const allowedItemTypes = new Set(['cours', 'epreuve_officielle', 'epreuve_sequentielle', 'concours', 'corrige', 'methodologie_apc']);
+
+  const ressources = rawItems
+    .filter(item => String(item?.contenu_extrait || item?.resume || '').trim().length >= 25)
+    .slice(0, 6)
+    .map(item => {
+      const claimedUrl = String(item.lien_source || '').trim();
+      const verifiedUrl = webLinks.find(w => w.lien === claimedUrl)?.lien || '';
+      const rawType = String(item.type_ressource || safeType).toLowerCase().trim();
+      const normalizedType = allowedItemTypes.has(rawType) ? rawType : (safeType === 'tout' ? 'cours' : safeType);
+      return {
+        titre: String(item.titre || `${cleanMatiere || 'Ressource'} — ${cleanQuery}`).slice(0, 140),
+        type_ressource: normalizedType,
+        source_nom: String(item.source_nom || item.site_domaine || countryCtx.ministere_principal).slice(0, 90),
+        site_domaine: String(item.site_domaine || '').slice(0, 80),
+        annee_session: String(item.annee_session || 'Programme officiel').slice(0, 50),
+        pays: String(item.pays || countryCtx.pays).slice(0, 50),
+        matiere: String(item.matiere || cleanMatiere || 'Général').slice(0, 60),
+        niveau: String(item.niveau || cleanNiveau || 'Secondaire').slice(0, 60),
+        methodologie_apc: String(item.methodologie_apc || '').slice(0, 420),
+        a_corrige: Boolean(item.a_corrige || item.corrige_resume),
+        corrige_resume: String(item.corrige_resume || '').slice(0, 600),
+        resume: String(item.resume || '').slice(0, 300),
+        contenu_extrait: String(item.contenu_extrait || '').trim(),
+        lien_source: verifiedUrl
+      };
+    });
+
+  return {
+    requete: targetText,
+    type_demande: safeType,
+    synthese_pedagogique: String(iaRes.data?.synthese_pedagogique || '').trim(),
+    portails_pays: countryCtx,
+    portails_consultes: Array.isArray(iaRes.data?.portails_consultes) ? iaRes.data.portails_consultes : [],
+    ressources,
+    sources_web: webLinks,
+    mode_ia: iaRes.mode
+  };
 }

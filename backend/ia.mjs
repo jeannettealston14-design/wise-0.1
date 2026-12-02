@@ -23,6 +23,7 @@ export const GEMINI_TTS_VOICES = [
 const ttsCache = new Map();
 let tts38ExhaustedUntil = 0;
 const modelCooldownUntil = new Map();
+const modelConsecutive503 = new Map();
 
 function buildTtsStyleForLanguage(language = 'fr') {
   const code = String(language || 'fr').toLowerCase().trim();
@@ -227,11 +228,22 @@ export function assertPrivacySafe(promptText, user) {
 function getCandidateModels(preferred) {
   const rawPref = String(preferred || 'gemini-4-hydrogen').trim();
   const blocked = /^gemini-[12]\./.test(rawPref) || rawPref === 'gemini-4-argon';
-  const safePref = blocked ? 'gemini-3.5-flash-lite' : rawPref;
-  const base = [...new Set([safePref, 'gemini-3.5-flash-lite', 'gemini-3.8-flash', 'gemini-4-hydrogen'])];
+  const safePref = blocked ? 'gemini-4-hydrogen' : rawPref;
+  const base = [...new Set([safePref, 'gemini-4-hydrogen', 'gemini-3.8-flash', 'gemini-3.5-flash', 'gemini-3.5-flash-lite'])];
   const now = Date.now();
   const healthy = base.filter(m => (modelCooldownUntil.get(m) || 0) <= now);
-  return healthy.length ? healthy : ['gemini-3.5-flash-lite', 'gemini-3.8-flash'];
+  return healthy.length ? healthy : ['gemini-3.8-flash', 'gemini-3.5-flash', 'gemini-3.5-flash-lite'];
+}
+
+function cooldownMsForStatus(status, model = '') {
+  if (status === 404) return 30 * 60 * 1000;
+  if (status === 429) return 2 * 60 * 1000;
+  if (status === 503) {
+    const n = (modelConsecutive503.get(model) || 0) + 1;
+    if (model) modelConsecutive503.set(model, n);
+    return n === 1 ? 2 * 60 * 1000 : (n === 2 ? 6 * 60 * 1000 : 15 * 60 * 1000);
+  }
+  return 0;
 }
 
 function normalizeSchema(s) {
@@ -301,7 +313,7 @@ function extractInteractionResult(data) {
 
 // Interface FournisseurIA interchangeable — 100 % Backend (zéro exposition de clé API côté navigateur)
 class GeminiProvider {
-  async callModel({ prompt, systemInstruction, jsonSchema, useWebSearch = false, imageBase64 = null, temperature = 0.35 }) {
+  async callModel({ prompt, systemInstruction, jsonSchema, useWebSearch = false, requireWebSearch = false, imageBase64 = null, temperature = 0.35 }) {
     const cfg = loadEnv();
     const apiKey = (cfg.GOOGLE_API_KEY || '').trim();
     if (!apiKey || apiKey === 'votre_cle_ici' || apiKey === 'votre_cle_google_ai_studio_ici') {
@@ -315,8 +327,9 @@ class GeminiProvider {
 
     let lastErr = null;
     for (const model of models) {
-      // Si google_search renvoie 429/400 sur ce forfait, on retente immédiatement sans tools sur le même modèle
-      const toolModes = useWebSearch ? [true, false] : [false];
+      // Si requireWebSearch=true (ex: annales officielles), ne jamais re-tenter sans Google Search
+      const toolModes = useWebSearch ? (requireWebSearch ? [true] : [true, false]) : [false];
+      let modelFailed = false;
 
       for (const withSearch of toolModes) {
         const body = {
@@ -344,7 +357,7 @@ class GeminiProvider {
 
         for (const url of endpoints) {
           const controller = new AbortController();
-          const timeoutMs = (imageBase64 || useWebSearch) ? 42000 : 18000;
+          const timeoutMs = (imageBase64 || useWebSearch || normSchema) ? 45000 : 22000;
           const timeout = setTimeout(() => controller.abort(), timeoutMs);
           try {
             const res = await fetch(url, {
@@ -362,13 +375,16 @@ class GeminiProvider {
             if (!res.ok) {
               const errTxt = await res.text();
               lastErr = new Error(`HTTP ${res.status} (${model}): ${errTxt.slice(0, 220)}`);
-              if (res.status === 404 || res.status === 429 || res.status === 503) {
-                modelCooldownUntil.set(model, Date.now() + 10 * 60 * 1000);
-              }
-              // Si 429/400 avec web search activé, on passe au essai sans web search sur le même modèle
+              const cd = cooldownMsForStatus(res.status, model);
+              if (cd > 0) modelCooldownUntil.set(model, Date.now() + cd);
+              // Si 429/400 avec web search activé, on passe à l'essai sans web search sur le même modèle
               if (withSearch && (res.status === 429 || res.status === 400)) break;
-              // Si 503/429/404 sur ce modèle, passer au modèle suivant sans retry v1
-              if (res.status === 503 || res.status === 429 || res.status === 404) break;
+              // Si 503 ou 404 sur ce modèle, basculer immédiatement vers le modèle suivant sans re-tester withSearch=false
+              if (res.status === 503 || res.status === 404) {
+                modelFailed = true;
+                break;
+              }
+              if (res.status === 429) break;
               continue;
             }
 
@@ -378,6 +394,9 @@ class GeminiProvider {
               lastErr = new Error(`Réponse vide (${model})`);
               continue;
             }
+
+            modelConsecutive503.delete(model);
+            modelCooldownUntil.delete(model);
 
             return {
               text,
@@ -392,10 +411,12 @@ class GeminiProvider {
             lastErr = err;
             if (err?.name === 'AbortError') {
               modelCooldownUntil.set(model, Date.now() + 5 * 60 * 1000);
+              modelFailed = true;
               break;
             }
           }
         }
+        if (modelFailed) break;
       }
     }
     throw lastErr || new Error('ECHEC_APPEL_GEMINI');
@@ -439,6 +460,8 @@ class GeminiProvider {
         if (!res.ok || !res.body) {
           const errTxt = await res.text().catch(() => '');
           lastErr = new Error(`HTTP ${res.status} (${model}): ${errTxt.slice(0, 220)}`);
+          const cd = cooldownMsForStatus(res.status, model);
+          if (cd > 0) modelCooldownUntil.set(model, Date.now() + cd);
           continue;
         }
 
@@ -503,6 +526,9 @@ class GeminiProvider {
           continue;
         }
 
+        modelConsecutive503.delete(model);
+        modelCooldownUntil.delete(model);
+
         return {
           text: fullText.trim(),
           tokens_entree: tokensIn || Math.ceil(prompt.length / 4),
@@ -512,8 +538,37 @@ class GeminiProvider {
         };
       } catch (err) {
         lastErr = err;
+        if (err?.name === 'AbortError') {
+          modelCooldownUntil.set(model, Date.now() + 90 * 1000);
+        }
       }
     }
+
+    // Secours avant bascule hors-ligne : tentative non-streaming compactée sur le meilleur modèle sain
+    try {
+      const compactPrompt = prompt.length > 26000
+        ? `${prompt.slice(0, 20000)}\n\n[...]\n\n${prompt.slice(-5500)}`
+        : prompt;
+      const direct = await this.callModel({
+        prompt: compactPrompt,
+        systemInstruction,
+        imageBase64,
+        temperature
+      });
+      if (direct?.text) {
+        onDelta?.(direct.text);
+        return {
+          text: direct.text.trim(),
+          tokens_entree: direct.tokens_entree,
+          tokens_sortie: direct.tokens_sortie,
+          fournisseur: 'gemini-interactions-fallback-sync',
+          modele: direct.modele
+        };
+      }
+    } catch (syncErr) {
+      lastErr = syncErr;
+    }
+
     throw lastErr || new Error('ECHEC_STREAM_GEMINI');
   }
 }
@@ -530,6 +585,7 @@ export async function appelerServiceIA({
   regles = '',
   jsonSchema = null,
   useWebSearch = false,
+  requireWebSearch = false,
   imageBase64 = null,
   temperature = 0.35,
   fallbackFn = null
@@ -538,7 +594,8 @@ export async function appelerServiceIA({
   const modeDev = cfg.MODE_DEV === 'true';
   const start = Date.now();
 
-  const rawPrompt = `${contexte ? `<COURS>\n${contexte}\n</COURS>\n\n` : ''}TÂCHE :\n${tache}\n${regles ? `\nRÈGLES :\n${regles}` : ''}`;
+  const safeCtx = contexte ? String(contexte).replace(/<\/COURS>/gi, '[/COURS]') : '';
+  const rawPrompt = `${safeCtx ? `<COURS>\n${safeCtx}\n</COURS>\n\n` : ''}TÂCHE :\n${tache}\n${regles ? `\nRÈGLES :\n${regles}` : ''}`;
   const safePrompt = assertPrivacySafe(rawPrompt, utilisateur);
 
   let attempt = 0;
@@ -552,6 +609,7 @@ export async function appelerServiceIA({
         systemInstruction: roleSysteme,
         jsonSchema,
         useWebSearch,
+        requireWebSearch,
         imageBase64,
         temperature
       });
@@ -636,7 +694,8 @@ export async function streamServiceIA({
   const cfg = loadEnv();
   const modeDev = cfg.MODE_DEV === 'true';
   const start = Date.now();
-  const rawPrompt = `${contexte ? `<COURS>\n${contexte}\n</COURS>\n\n` : ''}TÂCHE :\n${tache}\n${regles ? `\nRÈGLES :\n${regles}` : ''}`;
+  const safeCtx = contexte ? String(contexte).replace(/<\/COURS>/gi, '[/COURS]') : '';
+  const rawPrompt = `${safeCtx ? `<COURS>\n${safeCtx}\n</COURS>\n\n` : ''}TÂCHE :\n${tache}\n${regles ? `\nRÈGLES :\n${regles}` : ''}`;
   const safePrompt = assertPrivacySafe(rawPrompt, utilisateur);
 
   try {

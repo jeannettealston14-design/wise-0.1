@@ -804,7 +804,7 @@ export function renderCompositionStudio(root, ctx = _compCtx) {
         method: 'POST',
         body: JSON.stringify({
           titre: `${item.titre} (${item.source_nom})`,
-          matiere: item.niveau || 'Annale officielle',
+          matiere: item.matiere || item.niveau || 'Annale officielle',
           enonce: item.enonce_complet
         })
       });
@@ -919,7 +919,7 @@ function renderGradedSplitView(comp) {
 
       <section class="card">
         <div class="section-label"><span>Copie remise</span></div>
-        ${comp.copie_image_dataurl ? `<img src="${comp.copie_image_dataurl}" alt="Copie" style="width:100%; border-radius:8px; margin-bottom:10px;" />` : ''}
+        ${/^data:image\/(png|jpeg|jpg|webp);base64,/i.test(String(comp.copie_image_dataurl || '')) ? `<img src="${escapeHtml(comp.copie_image_dataurl)}" alt="Copie" style="width:100%; border-radius:8px; margin-bottom:10px;" />` : ''}
         ${c.transcription_extrait ? `<div style="font-size:12.5px; padding:8px 10px; border-radius:6px; background:var(--bg-muted); margin-bottom:10px; line-height:1.55;"><strong>Lecture Vision :</strong> ${cleanText(sanitizeLatexText(c.transcription_extrait))}</div>` : ''}
         <div class="copy-sheet">
           <div style="white-space:pre-wrap;">${cleanText(sanitizeLatexText(comp.copie_texte))}</div>

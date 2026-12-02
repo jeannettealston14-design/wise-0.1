@@ -437,7 +437,7 @@ function buildInstantVisualSheetPreviewModule(d, notion, ctx) {
   const extractedLessons = Array.isArray(notion?.lecons) ? notion.lecons.slice(0, 4) : [];
 
   const matchedFormulaLines = lines
-    .filter(x => /[=∑Δ²∧]|cos|sin|loi|théorème/i.test(x.text))
+    .filter(x => /[=∑Δ²∧]|\b(?:cos|sin|tan|ln|log)\s*\(|loi|théorème/i.test(x.text))
     .slice(0, 4)
     .map(x => ({
       titre_loi: `Relation (Page ${x.page})`,

@@ -107,7 +107,7 @@ function buildLocalMasterStudySummary({ cours, notion, mode, longueur, selectedP
 
   const formulaLines = [
     ...extractedFormulas.map(f => ({ text: f, page: firstPage })),
-    ...cleanLines.filter(x => /[=∑Δ²∧]|\\frac|cos|sin|loi|théorème/i.test(x.text)).slice(0, 4)
+    ...cleanLines.filter(x => /[=∑Δ²∧]|\\frac|\b(?:cos|sin|tan|ln|log)\s*\(|loi|théorème/i.test(x.text)).slice(0, 4)
   ].slice(0, 4);
 
   const sectionCount = longueur === 'court' ? 2 : 4;
@@ -283,7 +283,7 @@ export async function fetchExamPrioritiesFromWeb({ user, cours, notion = null, l
       useWebSearch: true,
       temperature: 0.18,
       roleSysteme: `Tu es inspecteur d'examen officiel (${pays}, niveau ${niveau}).
-Utilise Google Search pour consulter de vraies épreuves et annales passées (sujetexa.com, grandprof.org, camerecole.org, cameroongcerevision.com, sujets OBC/MINESEC/Bac/LMD) sur la matière et le thème demandés.
+Utilise Google Search pour consulter de vraies épreuves, concours, devoirs séquentiels et corrigés (sujetexa.com, camerecole.org, epreuvesetcorriges.com, grandprof.org, cameroongcerevision.com, lechaya.com, scribd.com, sujets OBC/MINESEC/Bac/LMD) sur la matière et le thème demandés, en tenant compte de la méthodologie APC du secondaire s'il y a lieu.
 Ton but : aider l'élève à distinguer CE QUI EST PRIORITAIRE à l'examen de CE QUI EST SECONDAIRE avant même d'étudier sa fiche. Zéro emoji. Langue : ${langue}.`,
       contexte: '',
       tache: `Recherche les épreuves réelles des années précédentes en ${matiere} (${niveau}, ${pays}) portant sur : « ${cible} ».
@@ -577,12 +577,13 @@ RÈGLES STRICTES DE PROFONDEUR ET DE QUALITÉ :
 export function getCourseStudioBundle(userId, coursId) {
   ensureBrainCollections();
   const cId = Number(coursId);
+  const uId = Number(userId);
   return {
-    visual_sheets: store.data.visual_sheets.filter(s => s.cours_id === cId),
-    deep_dossiers: store.data.deep_dossiers.filter(d => d.cours_id === cId),
-    notes_perso: store.data.notes_perso.filter(n => n.cours_id === cId && n.utilisateur_id === userId),
-    resumes: store.data.resumes.filter(r => r.cours_id === cId),
-    schemas: store.data.schemas.filter(s => s.cours_id === cId)
+    visual_sheets: store.data.visual_sheets.filter(s => Number(s.cours_id) === cId && (!s.utilisateur_id || Number(s.utilisateur_id) === uId)),
+    deep_dossiers: store.data.deep_dossiers.filter(d => Number(d.cours_id) === cId && (!d.utilisateur_id || Number(d.utilisateur_id) === uId)),
+    notes_perso: store.data.notes_perso.filter(n => Number(n.cours_id) === cId && Number(n.utilisateur_id) === uId),
+    resumes: store.data.resumes.filter(r => Number(r.cours_id) === cId),
+    schemas: store.data.schemas.filter(s => Number(s.cours_id) === cId)
   };
 }
 
@@ -590,13 +591,14 @@ export function upsertVisualSheet({ userId, coursId, notionId = null, tier = 2, 
   ensureBrainCollections();
   const cId = Number(coursId);
   const nId = notionId ? Number(notionId) : null;
-  const key = `${cId}_${nId || 'all'}_t${Number(tier) || 2}`;
+  const uId = Number(userId) || 1;
+  const key = `${uId}_${cId}_${nId || 'all'}_t${Number(tier) || 2}`;
 
   store.data.visual_sheets = store.data.visual_sheets.filter(s => s.cache_key !== key);
   const entry = {
     id: store.nextId('fiche'),
     cache_key: key,
-    utilisateur_id: userId,
+    utilisateur_id: uId,
     cours_id: cId,
     notion_id: nId,
     tier: Number(tier) || 2,
@@ -608,20 +610,22 @@ export function upsertVisualSheet({ userId, coursId, notionId = null, tier = 2, 
   return entry;
 }
 
-export function upsertDeepDossier({ userId, coursId, notionId = null, tier = 2, data }) {
+export function upsertDeepDossier({ userId, coursId, notionId = null, tier = 2, longueur = 'detaille', data }) {
   ensureBrainCollections();
   const cId = Number(coursId);
   const nId = notionId ? Number(notionId) : null;
-  const key = `${cId}_${nId || 'all'}_p${Number(tier) || 2}`;
+  const uId = Number(userId) || 1;
+  const key = `${uId}_${cId}_${nId || 'all'}_p${Number(tier) || 2}_${String(longueur || 'detaille')}`;
 
   store.data.deep_dossiers = store.data.deep_dossiers.filter(d => d.cache_key !== key);
   const entry = {
     id: store.nextId('fiche'),
     cache_key: key,
-    utilisateur_id: userId,
+    utilisateur_id: uId,
     cours_id: cId,
     notion_id: nId,
     tier: Number(tier) || 2,
+    longueur: String(longueur || 'detaille'),
     data,
     modifie_le: new Date().toISOString()
   };

@@ -1,6 +1,33 @@
 // Moteur de Schémas Scientifiques Vectoriels 2026 & Normalisation LaTeX (ES Module pur sans dépendance externe)
 
-const SAFE_PALETTE = ['#2563eb', '#0284c7', '#059669', '#d97706', '#dc2626', '#0f766e'];
+const SAFE_PALETTE = [
+  'var(--svg-blue, #2563eb)',
+  'var(--svg-sky, #0284c7)',
+  'var(--svg-green, #059669)',
+  'var(--svg-amber, #d97706)',
+  'var(--svg-red, #dc2626)',
+  'var(--svg-teal, #0f766e)'
+];
+
+function wrapSvgWords(str = '', maxPerLine = 26, maxLines = 2) {
+  const words = String(str || '').trim().split(/\s+/).filter(Boolean);
+  if (!words.length) return [];
+  const lines = [];
+  let cur = '';
+  for (const w of words) {
+    if (!cur) {
+      cur = w.slice(0, maxPerLine);
+    } else if (cur.length + 1 + w.length <= maxPerLine) {
+      cur += ` ${w}`;
+    } else {
+      lines.push(cur);
+      if (lines.length >= maxLines) { cur = ''; break; }
+      cur = w.slice(0, maxPerLine);
+    }
+  }
+  if (cur && lines.length < maxLines) lines.push(cur);
+  return lines;
+}
 
 export function escapeSvgText(str) {
   return String(str ?? '')
@@ -145,10 +172,11 @@ function renderVectorsForcesSvg(cfg = {}, uid = 'v1') {
   const sysLabel = escapeSvgText(cfg.system_label || cfg.body_label || 'S');
 
   const pLen = 195;
+  const planeOffsetY = cy + 22;
   const gx1 = cx - pLen * Math.cos(rad);
-  const gy1 = (cy + 27) + pLen * Math.sin(rad);
+  const gy1 = planeOffsetY + pLen * Math.sin(rad);
   const gx2 = cx + pLen * Math.cos(rad);
-  const gy2 = (cy + 27) - pLen * Math.sin(rad);
+  const gy2 = planeOffsetY - pLen * Math.sin(rad);
 
   const vectors = Array.isArray(cfg.vectors) && cfg.vectors.length
     ? cfg.vectors.slice(0, 6)
@@ -323,7 +351,7 @@ function evaluateCurveFn(fnName, tNorm) {
     case 'exponential_decay':
       return 0.1 + 0.78 * Math.exp(-3.4 * tNorm);
     case 'exponential_growth':
-      return 0.85 * (1 - Math.exp(-3.4 * tNorm)) + 0.06;
+      return Math.min(0.95, 0.08 * Math.exp(2.45 * tNorm));
     case 'linear':
       return 0.14 + 0.72 * tNorm;
     case 'hyperbola':
@@ -375,14 +403,29 @@ function renderGraphCurveSvg(cfg = {}, uid = 'g1') {
     ? `${pathD} L${lastPt.x.toFixed(1)},${y0} L${firstPt.x.toFixed(1)},${y0} Z`
     : '';
 
+  const formatTick = v => (Math.abs(v) >= 100 || (Math.abs(v) > 0 && Math.abs(v) < 0.1))
+    ? v.toExponential(1)
+    : String(Math.round(v * 10) / 10);
+  const hasPts = Array.isArray(cfg.points) && cfg.points.length >= 2;
+  const xsRange = hasPts ? cfg.points.map(p => Number(p.x) || 0) : [0, 1];
+  const ysRange = hasPts ? cfg.points.map(p => Number(p.y) || 0) : [0, 1];
+  const xMinTick = Math.min(...xsRange);
+  const xMaxTick = Math.max(...xsRange) === xMinTick ? xMinTick + 1 : Math.max(...xsRange);
+  const yMinTick = Math.min(...ysRange);
+  const yMaxTick = Math.max(...ysRange) === yMinTick ? yMinTick + 1 : Math.max(...ysRange);
+
   const gridLines = [1, 2, 3, 4].map(k => {
     const gx = x0 + (k * w) / 5;
     const gy = y0 - (k * h) / 4;
+    const xVal = xMinTick + (k / 5) * (xMaxTick - xMinTick);
+    const yVal = yMinTick + (k / 4) * (yMaxTick - yMinTick);
     return `
       <line x1="${gx.toFixed(1)}" y1="${y0}" x2="${gx.toFixed(1)}" y2="${y0 - h}" stroke="var(--border)" stroke-width="0.9" stroke-dasharray="3 4" opacity="0.7" />
       <line x1="${x0}" y1="${gy.toFixed(1)}" x2="${x0 + w}" y2="${gy.toFixed(1)}" stroke="var(--border)" stroke-width="0.9" stroke-dasharray="3 4" opacity="0.7" />
       <line x1="${gx.toFixed(1)}" y1="${y0 - 3}" x2="${gx.toFixed(1)}" y2="${y0 + 3}" stroke="var(--text-muted)" stroke-width="1.2" />
       <line x1="${x0 - 3}" y1="${gy.toFixed(1)}" x2="${x0 + 3}" y2="${gy.toFixed(1)}" stroke="var(--text-muted)" stroke-width="1.2" />
+      <text x="${gx.toFixed(1)}" y="${y0 + 15}" text-anchor="middle" fill="var(--text-muted)" font-size="10.5">${formatTick(xVal)}</text>
+      <text x="${x0 - 8}" y="${(gy + 3.5).toFixed(1)}" text-anchor="end" fill="var(--text-muted)" font-size="10.5">${formatTick(yVal)}</text>
     `;
   }).join('');
 
@@ -398,11 +441,11 @@ function renderGraphCurveSvg(cfg = {}, uid = 'g1') {
     const lblX = hx > 410 ? hx - 10 : hx + 10;
     if (hx > 330 && hy < 105) annX = 210;
     highlightSvg = `
-      <line x1="${hx.toFixed(1)}" y1="${y0}" x2="${hx.toFixed(1)}" y2="${hy.toFixed(1)}" stroke="#dc2626" stroke-width="1.3" stroke-dasharray="4 3" />
-      <line x1="${x0}" y1="${hy.toFixed(1)}" x2="${hx.toFixed(1)}" y2="${hy.toFixed(1)}" stroke="#dc2626" stroke-width="1.3" stroke-dasharray="4 3" />
-      <circle cx="${hx.toFixed(1)}" cy="${hy.toFixed(1)}" r="8" fill="#dc2626" opacity="0.16" />
-      <circle cx="${hx.toFixed(1)}" cy="${hy.toFixed(1)}" r="4.8" fill="#dc2626" stroke="#ffffff" stroke-width="1.6" />
-      ${pillBadge(lblX, Math.max(30, hy - 12), hLbl, '#dc2626', lblAnchor)}
+      <line x1="${hx.toFixed(1)}" y1="${y0}" x2="${hx.toFixed(1)}" y2="${hy.toFixed(1)}" stroke="var(--svg-red, #dc2626)" stroke-width="1.4" stroke-dasharray="4 3" />
+      <line x1="${x0}" y1="${hy.toFixed(1)}" x2="${hx.toFixed(1)}" y2="${hy.toFixed(1)}" stroke="var(--svg-red, #dc2626)" stroke-width="1.4" stroke-dasharray="4 3" />
+      <circle cx="${hx.toFixed(1)}" cy="${hy.toFixed(1)}" r="8" fill="var(--svg-red, #dc2626)" opacity="0.16" />
+      <circle cx="${hx.toFixed(1)}" cy="${hy.toFixed(1)}" r="4.8" fill="var(--svg-red, #dc2626)" stroke="#ffffff" stroke-width="1.6" />
+      ${pillBadge(lblX, Math.max(30, hy - 12), hLbl, 'var(--svg-red, #dc2626)', lblAnchor)}
     `;
   }
 
@@ -411,8 +454,8 @@ function renderGraphCurveSvg(cfg = {}, uid = 'g1') {
       <defs>
         ${buildProSvgDefs(uid)}
         <linearGradient id="area-${uid}" x1="0%" y1="0%" x2="0%" y2="100%">
-          <stop offset="0%" stop-color="#2563eb" stop-opacity="0.22" />
-          <stop offset="100%" stop-color="#2563eb" stop-opacity="0.01" />
+          <stop offset="0%" stop-color="var(--svg-blue, #2563eb)" stop-opacity="0.22" />
+          <stop offset="100%" stop-color="var(--svg-blue, #2563eb)" stop-opacity="0.01" />
         </linearGradient>
       </defs>
       <rect x="12" y="10" width="616" height="266" rx="14" fill="var(--bg-card)" stroke="var(--border)" stroke-width="1" />
@@ -420,11 +463,11 @@ function renderGraphCurveSvg(cfg = {}, uid = 'g1') {
       ${areaD ? `<path d="${areaD}" fill="url(#area-${uid})" />` : ''}
       <line x1="${x0}" y1="${y0}" x2="${x0 + w + 18}" y2="${y0}" stroke="var(--text-main)" stroke-width="2" marker-end="url(#sleek-axis-${uid})" />
       <line x1="${x0}" y1="${y0}" x2="${x0}" y2="${y0 - h - 18}" stroke="var(--text-main)" stroke-width="2" marker-end="url(#sleek-axis-${uid})" />
-      <text x="${x0 + w + 24}" y="${y0 + 4}" fill="var(--text-main)" font-size="12" font-weight="700">${xLabel}</text>
-      <text x="${x0}" y="${y0 - h - 24}" text-anchor="middle" fill="var(--text-main)" font-size="12" font-weight="700">${yLabel}</text>
-      <path d="${pathD}" fill="none" stroke="#2563eb" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round" />
+      <text x="${x0 + w + 16}" y="${y0 + 18}" text-anchor="end" fill="var(--text-main)" font-size="12" font-weight="700">${xLabel}</text>
+      <text x="${x0 + 10}" y="${y0 - h - 10}" text-anchor="start" fill="var(--text-main)" font-size="12" font-weight="700">${yLabel}</text>
+      <path d="${pathD}" fill="none" stroke="var(--svg-blue, #2563eb)" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round" />
       ${highlightSvg}
-      ${annotation ? pillBadge(annX, 34, annotation, '#059669') : ''}
+      ${annotation ? pillBadge(annX, 34, annotation, 'var(--svg-green, #059669)') : ''}
     </svg>
   `;
 }
@@ -490,16 +533,17 @@ function renderProcessFlowSvg(cfg = {}, uid = 'p1') {
     const arrow = idx < count - 1
       ? `<path d="M${x + boxW + 3} 126 C${x + boxW + gap * 0.4} 118, ${x + boxW + gap * 0.6} 118, ${x + boxW + gap - 4} 126" fill="none" stroke="var(--text-muted)" stroke-width="2.1" marker-end="url(#pf-${uid})" />`
       : '';
+    const detailLines = wrapSvgWords(st.detail, 24, 2);
     return `
       <g filter="url(#shadow-${uid})">
         <rect x="${x}" y="70" width="${boxW}" height="114" rx="14" fill="url(#surface-${uid})" stroke="${col}" stroke-width="1.6" />
         <rect x="${x + 1}" y="70" width="${boxW - 2}" height="5" rx="3" fill="${col}" />
       </g>
       <circle cx="${x + 22}" cy="96" r="11" fill="${col}" />
-      <text x="${x + 22}" y="100" text-anchor="middle" fill="#ffffff" font-size="11" font-weight="800">${idx + 1}</text>
+      <text x="${x + 22}" y="100" text-anchor="middle" fill="#ffffff" font-size="11.5" font-weight="800">${idx + 1}</text>
       <text x="${x + 40}" y="100" fill="${col}" font-size="12.5" font-weight="700">${escapeSvgText(String(st.title || '').slice(0, 18))}</text>
-      <text x="${x + 16}" y="132" fill="var(--text-main)" font-size="11" font-weight="500">${escapeSvgText(String(st.detail || '').slice(0, 26))}</text>
-      <text x="${x + 16}" y="152" fill="var(--text-muted)" font-size="10">${escapeSvgText(String(st.detail || '').slice(26, 52))}</text>
+      <text x="${x + 16}" y="132" fill="var(--text-main)" font-size="11.5" font-weight="500">${escapeSvgText(detailLines[0] || '')}</text>
+      <text x="${x + 16}" y="152" fill="var(--text-muted)" font-size="11">${escapeSvgText(detailLines[1] || '')}</text>
       ${arrow}
     `;
   }).join('');
@@ -728,6 +772,9 @@ function renderMotionTrajectorySvg(cfg = {}, uid = 'mt1') {
   const maxW = 470;
   const maxH = 188;
 
+  const v0Rad = (angleDeg * Math.PI) / 180;
+  let circCenter = null;
+
   const pts = [];
   if (Array.isArray(cfg.points) && cfg.points.length >= 3) {
     const xs = cfg.points.map(p => Number(p.x) || 0);
@@ -744,6 +791,7 @@ function renderMotionTrajectorySvg(cfg = {}, uid = 'mt1') {
     const cx = ox + 210;
     const cy = oy - 96;
     const rad = 76;
+    circCenter = { cx, cy };
     for (let i = 0; i <= 36; i += 1) {
       const theta = (i / 36) * Math.PI * 2;
       pts.push({ x: cx + rad * Math.cos(theta), y: cy - rad * Math.sin(theta) });
@@ -756,11 +804,14 @@ function renderMotionTrajectorySvg(cfg = {}, uid = 'mt1') {
       pts.push({ x: ox + dx, y: oy - Math.tan(slopeRad) * dx * 0.55 });
     }
   } else {
+    // Parabole dont la pente initiale u=0 correspond exactement à l'angle de lancement alpha
+    const spanX = 410;
+    const apexH = Math.min(168, Math.max(52, (spanX * Math.tan(v0Rad)) / 4));
     for (let i = 0; i <= 28; i += 1) {
       const u = i / 28;
       pts.push({
-        x: ox + u * 410,
-        y: oy - 165 * (4 * u * (1 - u))
+        x: ox + u * spanX,
+        y: oy - apexH * (4 * u * (1 - u))
       });
     }
   }
@@ -775,54 +826,68 @@ function renderMotionTrajectorySvg(cfg = {}, uid = 'mt1') {
   const vx2 = pSample.x + (dxTan / normTan) * 66;
   const vy2 = pSample.y + (dyTan / normTan) * 66;
 
+  // Vecteur accélération physiquement exact : centripète vers le centre en mode circulaire, vers le bas g en parabole, tangent en rectiligne
+  let ax2 = pSample.x;
+  let ay2 = Math.min(oy - 8, pSample.y + 52);
+  if (mode === 'circular' && circCenter) {
+    const adx = circCenter.cx - pSample.x;
+    const ady = circCenter.cy - pSample.y;
+    const anorm = Math.hypot(adx, ady) || 1;
+    ax2 = pSample.x + (adx / anorm) * 48;
+    ay2 = pSample.y + (ady / anorm) * 48;
+  } else if (mode === 'rectilinear') {
+    ax2 = pSample.x + (dxTan / normTan) * 42;
+    ay2 = pSample.y + (dyTan / normTan) * 42;
+  }
+
+  const placedMotion = [{ rx: 406, ry: 14, w: 218, h: 68 }];
   const pApex = pts.reduce((best, p) => (p.y < best.y ? p : best), pts[0]);
-  const v0Rad = (angleDeg * Math.PI) / 180;
   const v0EndX = ox + 78 * Math.cos(v0Rad);
   const v0EndY = oy - 78 * Math.sin(v0Rad);
 
   const launchOverlay = mode === 'parabola'
     ? `
-      <line x1="${ox}" y1="${oy}" x2="${v0EndX.toFixed(1)}" y2="${v0EndY.toFixed(1)}" stroke="#2563eb" stroke-width="2.7" marker-end="url(#mt-v0-${uid})" />
-      ${pillBadge(v0EndX + 10, v0EndY - 6, v0Lbl, '#2563eb', 'start')}
-      <path d="M ${ox + 34} ${oy} A 34 34 0 0 0 ${(ox + 34 * Math.cos(v0Rad)).toFixed(1)} ${(oy - 34 * Math.sin(v0Rad)).toFixed(1)}" fill="none" stroke="#d97706" stroke-width="1.9" />
-      <text x="${ox + 44}" y="${oy - 10}" fill="#d97706" font-size="11.5" font-weight="700">α=${angleDeg}°</text>
+      <line x1="${ox}" y1="${oy}" x2="${v0EndX.toFixed(1)}" y2="${v0EndY.toFixed(1)}" stroke="var(--svg-blue, #2563eb)" stroke-width="2.7" marker-end="url(#mt-v0-${uid})" />
+      ${pillBadge(v0EndX + 10, v0EndY - 6, v0Lbl, 'var(--svg-blue, #2563eb)', 'start', null, placedMotion)}
+      <path d="M ${ox + 34} ${oy} A 34 34 0 0 0 ${(ox + 34 * Math.cos(v0Rad)).toFixed(1)} ${(oy - 34 * Math.sin(v0Rad)).toFixed(1)}" fill="none" stroke="var(--svg-amber, #d97706)" stroke-width="1.9" />
+      <text x="${ox + 44}" y="${oy - 10}" fill="var(--svg-amber, #d97706)" font-size="11.5" font-weight="700">α=${angleDeg}°</text>
       <line x1="${pApex.x.toFixed(1)}" y1="${pApex.y.toFixed(1)}" x2="${pApex.x.toFixed(1)}" y2="${oy}" stroke="var(--border-strong)" stroke-dasharray="4 3" />
       <line x1="${ox}" y1="${pApex.y.toFixed(1)}" x2="${pApex.x.toFixed(1)}" y2="${pApex.y.toFixed(1)}" stroke="var(--border-strong)" stroke-dasharray="4 3" />
-      <text x="${ox - 8}" y="${pApex.y.toFixed(1)}" text-anchor="end" fill="var(--text-muted)" font-size="10.5">y max</text>
-      <text x="${pts[pts.length - 1].x.toFixed(1)}" y="${oy + 16}" text-anchor="middle" fill="var(--text-muted)" font-size="10.5">x max</text>
+      <text x="${ox - 8}" y="${pApex.y.toFixed(1)}" text-anchor="end" fill="var(--text-muted)" font-size="11">y max</text>
+      <text x="${pts[pts.length - 1].x.toFixed(1)}" y="${oy + 16}" text-anchor="middle" fill="var(--text-muted)" font-size="11">x max</text>
     `
-    : '';
+    : (circCenter ? `<circle cx="${circCenter.cx}" cy="${circCenter.cy}" r="3.5" fill="var(--text-muted)" />` : '');
 
   return `
     <svg viewBox="0 0 640 288" width="100%" height="266" role="img" aria-label="Trajectoire cinématique et équations paramétriques" style="display:block; max-width:100%;">
       <defs>
         ${buildProSvgDefs(uid)}
-        <marker id="mt-v0-${uid}" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0,1 L8,4 L0,7 Q2,4 0,1 Z" fill="#2563eb" /></marker>
-        <marker id="mt-vt-${uid}" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0,1 L8,4 L0,7 Q2,4 0,1 Z" fill="#059669" /></marker>
-        <marker id="mt-g-${uid}" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0,1 L8,4 L0,7 Q2,4 0,1 Z" fill="#dc2626" /></marker>
+        <marker id="mt-v0-${uid}" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0,1 L8,4 L0,7 Q2,4 0,1 Z" fill="var(--svg-blue, #2563eb)" /></marker>
+        <marker id="mt-vt-${uid}" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0,1 L8,4 L0,7 Q2,4 0,1 Z" fill="var(--svg-green, #059669)" /></marker>
+        <marker id="mt-g-${uid}" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0,1 L8,4 L0,7 Q2,4 0,1 Z" fill="var(--svg-red, #dc2626)" /></marker>
       </defs>
       <rect x="12" y="10" width="616" height="268" rx="14" fill="url(#dots-${uid})" stroke="var(--border)" stroke-width="1" />
 
       <line x1="48" y1="${oy}" x2="594" y2="${oy}" stroke="var(--text-main)" stroke-width="2" marker-end="url(#sleek-axis-${uid})" />
       <line x1="${ox}" y1="266" x2="${ox}" y2="28" stroke="var(--text-main)" stroke-width="2" marker-end="url(#sleek-axis-${uid})" />
       <text x="582" y="${oy + 18}" text-anchor="end" fill="var(--text-main)" font-size="12" font-weight="700">${xLbl}</text>
-      <text x="${ox - 10}" y="28" text-anchor="end" fill="var(--text-main)" font-size="12" font-weight="700">${yLbl}</text>
+      <text x="${ox + 10}" y="30" text-anchor="start" fill="var(--text-main)" font-size="12" font-weight="700">${yLbl}</text>
       <text x="${ox - 14}" y="${oy + 15}" fill="var(--text-muted)" font-size="11.5">O</text>
 
-      <path d="${pathD}" fill="none" stroke="#2563eb" stroke-width="2.6" stroke-dasharray="6 4" stroke-linecap="round" />
+      <path d="${pathD}" fill="none" stroke="var(--svg-blue, #2563eb)" stroke-width="2.6" stroke-dasharray="6 4" stroke-linecap="round" />
       ${launchOverlay}
 
-      <line x1="${pSample.x.toFixed(1)}" y1="${pSample.y.toFixed(1)}" x2="${vx2.toFixed(1)}" y2="${vy2.toFixed(1)}" stroke="#059669" stroke-width="2.6" marker-end="url(#mt-vt-${uid})" />
-      ${pillBadge(vx2 + 8, vy2 - 8, vLbl, '#059669', 'start')}
-      <line x1="${pSample.x.toFixed(1)}" y1="${pSample.y.toFixed(1)}" x2="${pSample.x.toFixed(1)}" y2="${Math.min(oy - 8, pSample.y + 52).toFixed(1)}" stroke="#dc2626" stroke-width="2.3" marker-end="url(#mt-g-${uid})" />
-      <text x="${(pSample.x + 10).toFixed(1)}" y="${Math.min(oy - 10, pSample.y + 44).toFixed(1)}" fill="#dc2626" font-size="12" font-weight="700">${aLbl}</text>
-      <circle cx="${pSample.x.toFixed(1)}" cy="${pSample.y.toFixed(1)}" r="11" fill="var(--bg-card)" stroke="#0f766e" stroke-width="2.6" />
-      ${pillBadge(pSample.x, pSample.y - 18, bodyLbl, '#0f766e')}
+      <line x1="${pSample.x.toFixed(1)}" y1="${pSample.y.toFixed(1)}" x2="${vx2.toFixed(1)}" y2="${vy2.toFixed(1)}" stroke="var(--svg-green, #059669)" stroke-width="2.6" marker-end="url(#mt-vt-${uid})" />
+      ${pillBadge(vx2 + 8, vy2 - 8, vLbl, 'var(--svg-green, #059669)', 'start', null, placedMotion)}
+      <line x1="${pSample.x.toFixed(1)}" y1="${pSample.y.toFixed(1)}" x2="${ax2.toFixed(1)}" y2="${ay2.toFixed(1)}" stroke="var(--svg-red, #dc2626)" stroke-width="2.3" marker-end="url(#mt-g-${uid})" />
+      <text x="${(ax2 + 10).toFixed(1)}" y="${(ay2 - 4).toFixed(1)}" fill="var(--svg-red, #dc2626)" font-size="12" font-weight="700">${aLbl}</text>
+      <circle cx="${pSample.x.toFixed(1)}" cy="${pSample.y.toFixed(1)}" r="11" fill="var(--bg-card)" stroke="var(--svg-teal, #0f766e)" stroke-width="2.6" />
+      ${pillBadge(pSample.x, pSample.y - 18, bodyLbl, 'var(--svg-teal, #0f766e)', 'middle', null, placedMotion)}
 
       <g filter="url(#shadow-${uid})">
-        <rect x="410" y="18" width="210" height="60" rx="11" fill="url(#surface-${uid})" stroke="#2563eb" stroke-width="1.35" />
+        <rect x="410" y="18" width="210" height="60" rx="11" fill="url(#surface-${uid})" stroke="var(--svg-blue, #2563eb)" stroke-width="1.35" />
       </g>
-      <text x="424" y="37" fill="#2563eb" font-size="11" font-weight="800">Équations horaires</text>
+      <text x="424" y="37" fill="var(--svg-blue, #2563eb)" font-size="11.5" font-weight="800">Équations horaires</text>
       <text x="424" y="54" fill="var(--text-main)" font-size="11.5" font-weight="600">${xEq}</text>
       <text x="424" y="70" fill="var(--text-main)" font-size="11.5" font-weight="600">${yEq}</text>
     </svg>
@@ -986,5 +1051,16 @@ export function renderScientificDiagramSvg(spec) {
   const titre = spec.titre ? `<div class="diagram-title">${escapeSvgText(spec.titre)}</div>` : '';
   const legende = spec.legende ? `<div class="diagram-legend">${escapeSvgText(spec.legende)}</div>` : '';
 
-  return `<figure class="board-diagram-card">${titre}${svg}${legende}</figure>`;
+  return `<figure class="board-diagram-card">
+    <div class="board-diag-toolbar">
+      ${titre || '<span class="diagram-title">Schéma scientifique</span>'}
+      <div class="board-diag-zoom-ctrl" role="group" aria-label="Zoom isolé du graphique">
+        <button type="button" class="btn-outline btn-xs" data-diag-zoom="-0.15" title="Dézoomer ce graphique">−</button>
+        <button type="button" class="btn-outline btn-xs" data-diag-zoom="reset" title="Taille normale">100%</button>
+        <button type="button" class="btn-outline btn-xs" data-diag-zoom="0.15" title="Agrandir ce graphique">+</button>
+      </div>
+    </div>
+    <div class="board-diag-viewport"><div class="board-diag-stage">${svg}</div></div>
+    ${legende}
+  </figure>`;
 }

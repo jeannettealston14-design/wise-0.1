@@ -590,6 +590,10 @@ async function renderApp() {
     pdfViewer.destroy();
     document.getElementById('deferred-jump-btn')?.classList.add('hidden');
   }
+  if (state.view !== 'composition' && state.compInterval) {
+    clearInterval(state.compInterval);
+    state.compInterval = null;
+  }
 
   if (state.view === 'accueil') renderAccueil(root);
   else if (state.view === 'etude') await loadAndRenderStudy(root);
@@ -603,9 +607,10 @@ async function renderApp() {
 
 // ================= 1. SUIVI D'APPRENTISSAGE (ZÉRO TITRE BAVARD, ZÉRO EMOJI) =================
 function buildMasteryCurveSvg(themes = []) {
-  const vals = themes.length
-    ? themes.slice(0, 7).map(t => (t.etat === 'non_evaluee' ? 12 : Math.max(8, Math.min(100, Number(t.pourcentage) || 12))))
-    : [18, 28, 34, 42];
+  if (!themes.length) {
+    return `<div style="font-size:12px; color:var(--text-muted); padding:10px 0;">Aucune évaluation enregistrée pour le moment — importe un cours ou lance un quiz pour tracer ta progression réelle.</div>`;
+  }
+  const vals = themes.slice(0, 7).map(t => (t.etat === 'non_evaluee' ? 12 : Math.max(8, Math.min(100, Number(t.pourcentage) || 12))));
   if (vals.length === 1) vals.unshift(Math.max(8, Math.round(vals[0] * 0.6)));
   const w = 320;
   const h = 76;
@@ -1877,6 +1882,21 @@ applyAppearancePrefs(loadAppearancePrefs(), {
 initUiPolish();
 initSpringPhysics();
 initCommandPalette(getStudioCtxExtra());
+document.addEventListener('click', ev => {
+  const zBtn = ev.target?.closest?.('[data-diag-zoom]');
+  if (!zBtn) return;
+  const card = zBtn.closest('.board-diagram-card');
+  const stage = card?.querySelector('.board-diag-stage');
+  if (!stage) return;
+  const cur = Number(stage.dataset.zoom || 1);
+  const act = zBtn.dataset.diagZoom;
+  const next = act === 'reset' ? 1 : Math.max(0.75, Math.min(1.65, Math.round((cur + Number(act)) * 100) / 100));
+  stage.dataset.zoom = String(next);
+  stage.style.setProperty('--diag-zoom', String(next));
+  const resetBtn = card.querySelector('[data-diag-zoom="reset"]');
+  if (resetBtn) resetBtn.textContent = `${Math.round(next * 100)}%`;
+});
+
 renderApp().then(() => {
   openOnboardingWizard(getOnboardingCtx(), { force: false });
 });

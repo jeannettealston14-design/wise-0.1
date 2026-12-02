@@ -5,6 +5,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { store } from '../backend/db.mjs';
+import { getSimoFixture } from './_fixtures.mjs';
 import { selectCleanChapterPages } from '../backend/modules/sheets-engine.mjs';
 import { renderScientificDiagramSvg, sanitizeLatexText } from '../frontend/diagram-engine.js';
 
@@ -13,7 +14,7 @@ const BASE_URL = 'http://localhost:3000';
 const FORBIDDEN_PURPLES = ['#6366f1', '#8b5cf6', '#7c3aed', '#a855f7', '#9333ea'];
 
 test('Phase 6.1 : selectCleanChapterPages exclut 100 % du sommaire (toc) même si une notion pointe dessus', () => {
-  const simo = store.data.cours.find(c => /simo/i.test(c.titre)) || store.data.cours[0];
+  const { simo } = getSimoFixture(store);
   assert.ok(simo, 'Le cours Simo doit exister');
 
   const fakeTocNotion = { id: 999999, titre: 'Table des matières test', page_debut: 1, page_fin: 6 };

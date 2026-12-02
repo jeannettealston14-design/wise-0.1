@@ -136,6 +136,13 @@ export function openAuthModal(ctx = {}, initialMode = 'connexion') {
             </label>
           ` : ''}
 
+          ${isSignup ? `
+            <label style="display:flex; gap:8px; align-items:flex-start; font-size:12px; color:var(--text-muted); margin-top:2px;">
+              <input id="auth-parental-ok" type="checkbox" style="margin-top:2px;" />
+              <span>Je confirme avoir l’autorisation d’un parent, tuteur légal ou établissement scolaire si j’ai moins de 18 ans.</span>
+            </label>
+          ` : ''}
+
           <label class="field">
             <span>Code secret (4 à 6 chiffres)</span>
             <input id="auth-pin" type="password" inputmode="numeric" minlength="4" maxlength="6" placeholder="••••" autocomplete="current-password" required />
@@ -144,7 +151,7 @@ export function openAuthModal(ctx = {}, initialMode = 'connexion') {
           <div id="auth-error-msg" role="alert" class="auth-error-inline ${activeModalState.error ? '' : 'hidden'}">${escapeHtml ? escapeHtml(activeModalState.error) : activeModalState.error}</div>
 
           <div style="display:flex; justify-content:space-between; align-items:center; gap:10px; margin-top:4px;">
-            <span style="font-size:11.5px; color:var(--text-subtle);">Démo locale : code <code style="font-family:var(--font-mono);">1234</code></span>
+            <span style="font-size:11.5px; color:var(--text-subtle);">Session chiffrée locale / sécurisée</span>
             <button type="submit" id="btn-auth-submit" class="btn-primary ${activeModalState.loading ? 'btn-morph-loading' : ''}" ${activeModalState.loading ? 'disabled' : ''}>
               <span class="auth-btn-label">${isSignup ? 'Créer mon compte' : 'Se connecter'}</span>
               <span class="auth-btn-spinner" aria-hidden="true"></span>
@@ -209,16 +216,20 @@ export function openAuthModal(ctx = {}, initialMode = 'connexion') {
         const paysEl = host.querySelector('#auth-pays');
         const birthEl = host.querySelector('#auth-birth');
         const niveauEl = host.querySelector('#auth-niveau');
+        const consentEl = host.querySelector('#auth-parental-ok');
         const prenom = String(prenomEl?.value || '').trim();
         const annee = Number(birthEl?.value || 0);
+        const age = new Date().getFullYear() - annee;
+        const accordParental = Boolean(consentEl?.checked);
         if (prenom.length < 2) bad.push(prenomEl);
-        if (!annee || new Date().getFullYear() - annee < 18) bad.push(birthEl);
+        if (!annee || age < 6 || age > 105 || (age < 18 && !accordParental)) bad.push(birthEl);
         payload = {
           ...payload,
           prenom,
           pays: String(paysEl?.value || 'Cameroun').trim(),
           niveau: String(niveauEl?.value || 'Terminale'),
-          annee_naissance: annee
+          annee_naissance: annee,
+          accord_parental: accordParental
         };
       }
 
@@ -226,7 +237,7 @@ export function openAuthModal(ctx = {}, initialMode = 'connexion') {
         const isUnderage = isSignup && bad.includes(host.querySelector('#auth-birth'));
         showInlineError(
           isUnderage
-            ? 'L’inscription complète est réservée aux étudiants de 18 ans et plus.'
+            ? 'Pour les élèves de moins de 18 ans (collège/lycée), coche la confirmation parentale ou scolaire ci-dessous.'
             : 'Vérifie les champs en surbrillance (numéro valide et code secret 4–6 chiffres).',
           bad
         );
@@ -256,6 +267,7 @@ export function openAuthModal(ctx = {}, initialMode = 'connexion') {
           localStorage.setItem('ap_token', res.token);
           if (state) state.token = res.token;
         }
+        ctx.onSwitchAccount?.();
         sensory?.playEarcon?.('success');
         setWiseMascotState('bravo', 'Connecté', 2600);
         closeAuthModal(false);

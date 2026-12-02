@@ -234,7 +234,7 @@ export function extractPageRangeInsights(pages, startPage, endPage) {
       if (/^figure\s+\d+(?:\.\d+)?/i.test(l) && figures.length < 8) {
         figures.push({ label: l.slice(0, 80), page: p.page });
       }
-      if (l.length >= 7 && l.length <= 95 && (/[=∑Δ²∧~]|cos|sin|→/.test(l)) && formulas.length < 10) {
+      if (l.length >= 7 && l.length <= 95 && (/[=∑Δ²∧~]|→|\b(?:cos|sin|tan|ln|log)\s*\(/.test(l)) && formulas.length < 10) {
         if (!formulas.some(f => f.text === l)) {
           formulas.push({ text: l, page: p.page });
         }

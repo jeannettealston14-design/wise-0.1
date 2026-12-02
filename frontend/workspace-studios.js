@@ -6,7 +6,7 @@ const _workCtx = {};
 // ================= 6. PLANNING HEBDOMADAIRE PERSISTANT, EXAMENS & AUTO-PLANIFICATEUR FSRS-6 =================
 export async function renderEditablePlanning(root, ctx = _workCtx) {
   if (ctx) Object.assign(_workCtx, ctx);
-  const { state, api, icon, cleanText, escapeHtml, showToast, saveCustomSchedule, callGeminiFromBrowser, buildLanguageDirective, renderApp } = _workCtx;
+  const { state, api, icon, cleanText, escapeHtml, showToast, saveCustomSchedule, callGeminiFromBrowser, buildLanguageDirective, renderApp, sensory } = _workCtx;
   const days = ['Lun', 'Mar', 'Mer', 'Jeu', 'Ven', 'Sam', 'Dim'];
   const allTimes = [...new Set([...state.scheduleHours, ...state.schedule.map(s => s.time)])].sort();
   const subjects = state.bibliotheque.dossiers.length
@@ -159,8 +159,8 @@ export async function renderEditablePlanning(root, ctx = _workCtx) {
     const res = await api('/api/planning/auto-fsrs', { method: 'POST', body: JSON.stringify({ budget_minutes: 90 }) });
     state.schedule = res.slots || [];
     saveCustomSchedule(state.schedule);
-    sensory.playEarcon('success');
-    showToast('Planning généré selon vos cartes FSRS dues, erreurs actives et examens.');
+    sensory?.playEarcon?.('success');
+    showToast('Planning généré selon vos révisions dues, erreurs actives et examens.');
     await renderEditablePlanning(root);
   });
 
@@ -171,7 +171,7 @@ export async function renderEditablePlanning(root, ctx = _workCtx) {
     if (!matiere || !date_examen) return;
     const res = await api('/api/examens', { method: 'POST', body: JSON.stringify({ matiere, date_examen }) });
     if (res.examen) state.planningExams = [...(state.planningExams || []), res.examen];
-    sensory.playEarcon('success');
+    sensory?.playEarcon?.('success');
     showToast(`Examen ajouté : ${matiere} (${date_examen}).`);
     await renderEditablePlanning(root);
   });
@@ -250,7 +250,19 @@ export async function renderEditablePlanning(root, ctx = _workCtx) {
     });
   });
 
-  root.querySelector('#plan-clear-all')?.addEventListener('click', async () => {
+  root.querySelector('#plan-clear-all')?.addEventListener('click', async e => {
+    const btn = e.currentTarget;
+    if (btn.dataset.confirmClear !== '1') {
+      btn.dataset.confirmClear = '1';
+      btn.textContent = 'Confirmer ?';
+      setTimeout(() => {
+        if (btn.isConnected && btn.dataset.confirmClear === '1') {
+          btn.dataset.confirmClear = '0';
+          btn.textContent = 'Vider';
+        }
+      }, 3200);
+      return;
+    }
     state.schedule = [];
     await syncScheduleRemote();
     await renderEditablePlanning(root);
@@ -321,6 +333,99 @@ export function renderBibliotheque(root, ctx = _workCtx) {
           <button type="button" class="btn-primary btn-sm">Choisir un fichier ou photo</button>
         </section>
       </div>
+
+      <section class="card" id="bib-web-resources-card" style="margin-top:16px;">
+        <div class="section-label">
+          <span>${icon('search', 13)} Cours, épreuves, concours &amp; méthodologie APC en ligne</span>
+          <span class="subtle-badge blue">Portails officiels &amp; annales</span>
+        </div>
+        <p style="font-size:12.5px; color:var(--text-muted); margin:6px 0 12px;">
+          Recherche à la demande des cours complets, devoirs séquentiels, épreuves officielles, concours, corrigés et fiches méthodologie APC adaptés au programme de ton pays, puis importe-les dans WISE.
+        </p>
+        <form id="bib-web-search-form" style="display:grid; grid-template-columns:repeat(auto-fit, minmax(160px, 1fr)); gap:8px; align-items:center;">
+          <input id="bib-web-query" type="search" class="inp" style="height:36px;" value="${escapeHtml(state.bibWebQuery || '')}" placeholder="Ex: SVTEEHB Terminale D génétique, Maths Bac D, Concours ENSP..." />
+          <select id="bib-web-type" class="inp" style="height:36px;" aria-label="Type de ressource">
+            <option value="tout" ${(!state.bibWebType || state.bibWebType === 'tout') ? 'selected' : ''}>Tout (cours + épreuves + APC)</option>
+            <option value="cours" ${state.bibWebType === 'cours' ? 'selected' : ''}>Cours complet</option>
+            <option value="epreuve_officielle" ${state.bibWebType === 'epreuve_officielle' ? 'selected' : ''}>Épreuve officielle</option>
+            <option value="epreuve_sequentielle" ${state.bibWebType === 'epreuve_sequentielle' ? 'selected' : ''}>Devoir séquentiel</option>
+            <option value="concours" ${state.bibWebType === 'concours' ? 'selected' : ''}>Concours grandes écoles</option>
+            <option value="corrige" ${state.bibWebType === 'corrige' ? 'selected' : ''}>Corrigé &amp; barème</option>
+            <option value="methodologie_apc" ${state.bibWebType === 'methodologie_apc' ? 'selected' : ''}>Méthodologie APC secondaire</option>
+          </select>
+          <input id="bib-web-niveau" type="text" class="inp" style="height:36px;" value="${escapeHtml(state.bibWebNiveau || state.user?.niveau || '')}" placeholder="Niveau (ex: Terminale D)" />
+          <input id="bib-web-pays" type="text" list="bib-pays-list" class="inp" style="height:36px;" value="${escapeHtml(state.bibWebPays || state.user?.pays || 'Cameroun')}" placeholder="Pays" />
+          <datalist id="bib-pays-list">
+            <option value="Cameroun"></option>
+            <option value="Sénégal"></option>
+            <option value="Côte d'Ivoire"></option>
+            <option value="Gabon"></option>
+            <option value="Togo"></option>
+            <option value="Bénin"></option>
+            <option value="Burkina Faso"></option>
+            <option value="Mali"></option>
+            <option value="Guinée"></option>
+            <option value="RDC"></option>
+            <option value="Congo-Brazzaville"></option>
+            <option value="Madagascar"></option>
+            <option value="Maroc"></option>
+            <option value="Tunisie"></option>
+            <option value="Algérie"></option>
+            <option value="France"></option>
+            <option value="Nigeria"></option>
+            <option value="Ghana"></option>
+          </datalist>
+          <button type="submit" id="bib-web-search-btn" class="btn-primary btn-sm">Rechercher</button>
+        </form>
+        <div style="display:flex; gap:6px; flex-wrap:wrap; margin-top:8px;">
+          <button type="button" class="btn-outline btn-xs" data-bib-preset="Cours complet SVTEEHB Terminale D Cameroun" data-bib-preset-type="cours">SVTEEHB Tle D</button>
+          <button type="button" class="btn-outline btn-xs" data-bib-preset="Maths Bac D sujetexa camerecole corrigé" data-bib-preset-type="epreuve_officielle">Maths Bac D</button>
+          <button type="button" class="btn-outline btn-xs" data-bib-preset="Méthodologie APC secondaire évaluation ressources compétences" data-bib-preset-type="methodologie_apc">Méthodologie APC</button>
+          <button type="button" class="btn-outline btn-xs" data-bib-preset="Concours ENSP Polytechnique FMSB sujet corrigé" data-bib-preset-type="concours">Concours grandes écoles</button>
+        </div>
+        <div id="bib-web-results" style="margin-top:12px;">
+          ${(() => {
+            const resObj = state.bibWebResults;
+            if (!resObj) {
+              return `<div style="font-size:12px; color:var(--text-muted);">Lance une recherche pour extraire instantanément le contenu utile depuis les sites spécialisés de votre pays.</div>`;
+            }
+            const items = Array.isArray(resObj.ressources) ? resObj.ressources : [];
+            const webLinks = Array.isArray(resObj.sources_web) ? resObj.sources_web : [];
+            return `
+              ${resObj.synthese_pedagogique ? `<div style="padding:8px 10px; border-radius:8px; background:var(--accent-soft); border:1px solid var(--accent-border); font-size:12.5px; margin-bottom:10px;">${escapeHtml(resObj.synthese_pedagogique)}</div>` : ''}
+              ${resObj.portails_pays?.sites_annales_recommandes ? `<div style="font-size:11.5px; color:var(--text-muted); margin-bottom:8px;">Portails ciblés (${escapeHtml(resObj.portails_pays.pays)}) : ${escapeHtml(resObj.portails_pays.sites_annales_recommandes)}</div>` : ''}
+              ${items.length === 0 ? `<div style="font-size:12.5px; color:var(--text-muted); margin-bottom:8px;">Aucune fiche extraite directement ; utilise les liens web vérifiés ci-dessous ou reformule ta requête.</div>` : ''}
+              <div style="display:flex; flex-direction:column; gap:8px;">
+                ${items.map((item, idx) => `
+                  <article class="list-row" style="flex-direction:column; align-items:stretch; gap:6px;">
+                    <div style="display:flex; justify-content:space-between; align-items:flex-start; gap:8px; flex-wrap:wrap;">
+                      <div>
+                        <strong>${cleanText(item.titre)}</strong>
+                        <div style="font-size:11.5px; color:var(--text-muted);">
+                          ${cleanText([item.source_nom, item.annee_session, item.pays, item.niveau].filter(Boolean).join(' • '))}
+                          ${item.a_corrige ? ' • <strong style="color:var(--accent);">Corrigé inclus</strong>' : ''}
+                        </div>
+                      </div>
+                      <span class="subtle-badge blue">${escapeHtml(item.type_ressource || 'ressource')}</span>
+                    </div>
+                    ${item.methodologie_apc ? `<div style="font-size:12px; padding:6px 8px; border-radius:6px; background:var(--bg-muted); border:1px solid var(--border);"><strong>Méthodologie APC :</strong> ${cleanText(item.methodologie_apc)}</div>` : ''}
+                    <details>
+                      <summary style="cursor:pointer; font-size:12px; font-weight:600; color:var(--accent);">Afficher l’extrait complet et le corrigé</summary>
+                      <div style="font-size:12.5px; white-space:pre-wrap; margin-top:6px; line-height:1.45;">${escapeHtml(item.contenu_extrait || item.resume || '')}</div>
+                      ${item.corrige_resume ? `<div style="font-size:12px; margin-top:6px; padding-top:6px; border-top:1px solid var(--border);"><strong>Corrigé / Barème :</strong> ${escapeHtml(item.corrige_resume)}</div>` : ''}
+                    </details>
+                    <div style="display:flex; gap:6px; flex-wrap:wrap;">
+                      <button type="button" class="btn-primary btn-xs" data-bib-import-web="${idx}">Importer dans WISE</button>
+                      ${/^https?:\/\//i.test(String(item.lien_source || '')) ? `<a href="${escapeHtml(item.lien_source)}" target="_blank" rel="noopener noreferrer" class="btn-outline btn-xs" style="text-decoration:none;">Ouvrir la source</a>` : ''}
+                    </div>
+                  </article>
+                `).join('')}
+              </div>
+              ${webLinks.length ? `<div style="display:flex; gap:6px; flex-wrap:wrap; margin-top:10px;">${webLinks.filter(w => /^https?:\/\//i.test(String(w?.lien || ''))).slice(0, 6).map(w => `<a class="subtle-badge" href="${escapeHtml(w.lien)}" target="_blank" rel="noopener noreferrer">${escapeHtml(w.titre || 'Lien source')}</a>`).join('')}</div>` : ''}
+            `;
+          })()}
+        </div>
+      </section>
     </div>
   `;
 
@@ -359,6 +464,19 @@ export function renderBibliotheque(root, ctx = _workCtx) {
   });
 
   root.querySelectorAll('[data-bib-del]').forEach(b => b.addEventListener('click', async () => {
+    if (b.dataset.confirmDel !== '1') {
+      b.dataset.confirmDel = '1';
+      b.textContent = 'Supprimer ?';
+      b.style.color = 'var(--red, #dc2626)';
+      setTimeout(() => {
+        if (b.isConnected && b.dataset.confirmDel === '1') {
+          b.dataset.confirmDel = '0';
+          b.innerHTML = icon('x', 11);
+          b.style.color = '';
+        }
+      }, 3200);
+      return;
+    }
     const id = Number(b.dataset.bibDel);
     await api(`/api/cours/${id}`, { method: 'DELETE' });
     state.visualSheetsCache = {};
@@ -377,6 +495,86 @@ export function renderBibliotheque(root, ctx = _workCtx) {
     renderBibliotheque(root);
     showToast('Document retiré de la bibliothèque.');
   }));
+
+  const runBibWebSearch = async () => {
+    const query = String(root.querySelector('#bib-web-query')?.value || '').trim();
+    const resource_type = String(root.querySelector('#bib-web-type')?.value || 'tout');
+    const niveau = String(root.querySelector('#bib-web-niveau')?.value || '').trim();
+    const pays = String(root.querySelector('#bib-web-pays')?.value || state.user?.pays || 'Cameroun').trim();
+    if (query.length < 2) {
+      showToast('Saisis au moins 2 caractères pour lancer la recherche en ligne.');
+      return;
+    }
+    state.bibWebQuery = query;
+    state.bibWebType = resource_type;
+    state.bibWebNiveau = niveau;
+    state.bibWebPays = pays;
+    const btn = root.querySelector('#bib-web-search-btn');
+    if (btn) { btn.disabled = true; btn.textContent = 'Recherche…'; }
+    try {
+      const data = await api('/api/cours/rechercher-en-ligne', {
+        method: 'POST',
+        body: JSON.stringify({ query, resource_type, niveau, pays })
+      });
+      state.bibWebResults = data;
+      renderBibliotheque(root);
+    } catch (err) {
+      showToast(err?.message || 'Recherche en ligne indisponible.');
+    } finally {
+      if (btn) { btn.disabled = false; btn.textContent = 'Rechercher'; }
+    }
+  };
+
+  root.querySelector('#bib-web-search-form')?.addEventListener('submit', async e => {
+    e.preventDefault();
+    await runBibWebSearch();
+  });
+
+  root.querySelectorAll('[data-bib-preset]').forEach(btn => {
+    btn.addEventListener('click', async () => {
+      const qInp = root.querySelector('#bib-web-query');
+      const tSel = root.querySelector('#bib-web-type');
+      if (qInp) qInp.value = btn.dataset.bibPreset || '';
+      if (tSel && btn.dataset.bibPresetType) tSel.value = btn.dataset.bibPresetType;
+      await runBibWebSearch();
+    });
+  });
+
+  root.querySelectorAll('[data-bib-import-web]').forEach(btn => {
+    btn.addEventListener('click', async () => {
+      const idx = Number(btn.dataset.bibImportWeb);
+      const item = state.bibWebResults?.ressources?.[idx];
+      if (!item) return;
+      btn.disabled = true;
+      btn.textContent = 'Import…';
+      try {
+        const textBody = [
+          `# ${item.titre}`,
+          item.source_nom ? `Source : ${item.source_nom}${item.annee_session ? ` (${item.annee_session})` : ''}` : '',
+          item.methodologie_apc ? `\n## Méthodologie APC\n${item.methodologie_apc}` : '',
+          `\n## Contenu extrait\n${item.contenu_extrait || item.resume || ''}`,
+          item.corrige_resume ? `\n## Éléments de corrigé\n${item.corrige_resume}` : '',
+          item.lien_source ? `\nLien source : ${item.lien_source}` : ''
+        ].filter(Boolean).join('\n');
+        await api('/api/cours', {
+          method: 'POST',
+          body: JSON.stringify({
+            titre: String(item.titre || 'Ressource en ligne').slice(0, 120),
+            dossier_id: 'auto',
+            type_fichier: 'txt',
+            pages_extraites: [{ page: 1, text: textBody.slice(0, 48000) }]
+          })
+        });
+        await refreshCoreData();
+        renderBibliotheque(root);
+        showToast(`« ${item.titre} » importé en léger dans votre bibliothèque.`);
+      } catch (err) {
+        btn.disabled = false;
+        btn.textContent = 'Importer dans WISE';
+        showToast(err?.message || 'Import impossible.');
+      }
+    });
+  });
 }
 
 // ================= 8. CALIBRAGE ÂGE / PALIER COGNITIF (1->5), PROTOCOLES SCIENTIFIQUES & CLÉ GEMINI =================
@@ -583,6 +781,25 @@ export async function renderCognitiveAndSettings(root, ctx = _workCtx) {
 
   root.querySelector('#btn-reopen-onboarding')?.addEventListener('click', () => {
     openOnboardingWizard(getOnboardingCtx(), { force: true });
+  });
+  root.querySelector('#btn-open-auth-from-profile')?.addEventListener('click', () => {
+    openAuthModal({
+      state,
+      api,
+      escapeHtml,
+      showToast,
+      refreshCoreData,
+      renderApp,
+      sensory,
+      onSwitchAccount: () => {
+        state.activeCoursId = null;
+        state.activeCoursData = null;
+        state.visualSheetsCache = {};
+        state.deepDossiersCache = {};
+        state.exerciseLaddersCache = {};
+        state.currentQuiz = null;
+      }
+    });
   });
   root.querySelector('#btn-prof-reset-courses')?.addEventListener('click', () => {
     state.confirmResetAll = true;

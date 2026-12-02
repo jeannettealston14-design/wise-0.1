@@ -271,64 +271,64 @@ export const COUNTRY_EXAM_SYSTEMS = {
   cameroun: {
     pays: 'Cameroun',
     ministere_principal: 'MINESEC / MINEDUB / Office du Baccalauréat du Cameroun (OBC) / Cameroon GCE Board',
-    examens_nationaux: 'BEPC, Probatoire, Baccalauréat C/D/E/TI/A, CEP, GCE Ordinary & Advanced Level',
-    sites_annales_recommandes: 'sujetexa.com, grandprof.org, camerecole.org, cameroongcerevision.com, obc.cm',
+    examens_nationaux: 'BEPC, Probatoire, Baccalauréat C/D/E/TI/A, CEP, GCE Ordinary & Advanced Level, Concours Nationaux (ENSP, FMSB, ENS, ESSTIC, IUT)',
+    sites_annales_recommandes: 'sujetexa.com, camerecole.org, epreuvesetcorriges.com, kamerpower.com, grandprof.org, cameroongcerevision.com, mongosukulu.com, lechaya.com, houselewa.com, scribd.com, obc.cm',
     approche_pedagogique: 'Approche par les Compétences (APC Cameroun : Partie Ressources + Situation-Problème Compétences avec Pertinence/Outils/Cohérence)'
   },
   france: {
     pays: 'France',
     ministere_principal: "Ministère de l'Éducation nationale et de la Jeunesse / Éduscol / SIEC",
     examens_nationaux: 'DNB (Brevet), Baccalauréat Général & Technologique, E3C, CPGE / Concours',
-    sites_annales_recommandes: 'eduscol.education.fr, apmep.fr, labolycee.org, sujetsdebac.fr, annales2maths.com',
+    sites_annales_recommandes: 'eduscol.education.fr, apmep.fr, labolycee.org, sujetdebac.fr, sujetsdebac.fr, ilemaths.net, annales2maths.com, scribd.com',
     approche_pedagogique: 'Sujets nationaux métropole / centres étrangers avec problèmes contextualisés et synthèse argumentée'
   },
   cote_ivoire: {
     pays: "Côte d'Ivoire",
     ministere_principal: 'MENETFP / MENA / Direction des Examens et Concours (DECO)',
     examens_nationaux: 'BEPC, Baccalauréat C/D/A/E, CEPE',
-    sites_annales_recommandes: 'mendeco.org, sujetexa.com, ecole-ci.online, fasoeducation.net',
+    sites_annales_recommandes: 'mendeco.org, epreuvesetcorriges.com, samaschool.sn, lechaya.com, ecole-ci.online, fasoeducation.net, scribd.com',
     approche_pedagogique: 'Approche par Compétences (APC ivoirienne : Situation d’évaluation contextualisée + exercices de restitution/application)'
   },
   senegal: {
     pays: 'Sénégal',
     ministere_principal: "Ministère de l'Éducation nationale (MEN) / Office du Baccalauréat (UCAD)",
     examens_nationaux: 'BFEM, Baccalauréat S1/S2/L1/L2, CFEE',
-    sites_annales_recommandes: 'officedubac.sn, education.gouv.sn, sujetexa.com, senrevision.com',
+    sites_annales_recommandes: 'officedubac.sn, education.gouv.sn, samaschool.sn, epreuvesetcorriges.com, lechaya.com, houselewa.com, senrevision.com, scribd.com',
     approche_pedagogique: 'Maîtrise des connaissances, compétences méthodologiques et résolution de problèmes scientifiques structurés'
   },
   maroc: {
     pays: 'Maroc',
     ministere_principal: "Ministère de l'Éducation nationale du Maroc (MEN)",
     examens_nationaux: 'Baccalauréat National & Régional (Sciences Mathématiques A/B, PC, SVT), Brevet collégial',
-    sites_annales_recommandes: 'moutamadris.ma, alloschool.com, al3abkari-pro.com, examenbac.com',
+    sites_annales_recommandes: 'moutamadris.ma, alloschool.com, 9rayti.ma, al3abkari-pro.com, examenbac.com, scribd.com',
     approche_pedagogique: 'Restitution des connaissances + Raisonnement scientifique et communication écrite et graphique'
   },
   gabon: {
     pays: 'Gabon',
     ministere_principal: "Ministère de l'Éducation nationale du Gabon / Direction Générale des Examens et Concours (DGEC)",
     examens_nationaux: 'BEPC, Baccalauréat C/D/B/A',
-    sites_annales_recommandes: 'education.gouv.ga, sujetexa.com, x-maths-gabon',
+    sites_annales_recommandes: 'education.gouv.ga, epreuvesetcorriges.com, lechaya.com, sujetexa.com, x-maths-gabon, scribd.com',
     approche_pedagogique: 'Approche par les Compétences (APC) et situations d’intégration nationales'
   },
   togo: {
     pays: 'Togo',
     ministere_principal: 'MEPSTA / Office du Baccalauréat du Togo',
     examens_nationaux: 'BEPC, Probatoire, Baccalauréat II (C/D/A4)',
-    sites_annales_recommandes: 'officedubactogo.tg, sujetexa.com, edu.tg',
+    sites_annales_recommandes: 'officedubactogo.tg, epreuvesetcorriges.com, allosujets.com, edu.tg, scribd.com',
     approche_pedagogique: 'Approche par Compétences (APC) et épreuves séquentielles harmonisées'
   },
   benin: {
     pays: 'Bénin',
     ministere_principal: "MEMP / MESTFP / Office du Baccalauréat du Bénin (OB)",
     examens_nationaux: 'BEPC, Baccalauréat C/D/A/B',
-    sites_annales_recommandes: 'officedubac.bj, educmaster.bj, sujetexa.com',
+    sites_annales_recommandes: 'officedubac.bj, educmaster.bj, epreuvesetcorriges.com, samaschool.sn, esoucoulou.com, allosujets.com, scribd.com',
     approche_pedagogique: 'Situations d’évaluation APC (Partie Ressources + Tâche problème complexe)'
   },
   rdc: {
     pays: 'RDC',
     ministere_principal: 'EPST / Inspection Générale EXETAT',
     examens_nationaux: 'EXETAT (Examen d’État), TENAFEP',
-    sites_annales_recommandes: 'eduquepsst.cd, minesu.gouv.cd, sujetexa.com',
+    sites_annales_recommandes: 'eduquepsst.cd, minesu.gouv.cd, epreuvesetcorriges.com, lechaya.com, scribd.com',
     approche_pedagogique: 'Items à choix multiples + résolution de situations scientifiques nationales'
   },
   belgique: {
@@ -349,8 +349,85 @@ export const COUNTRY_EXAM_SYSTEMS = {
     pays: 'Canada',
     ministere_principal: 'MEQ (Épreuves ministérielles du Québec) / Provincial Ministries of Education',
     examens_nationaux: 'Épreuves uniques ministérielles (4e/5e secondaire), Grade 12 Diploma Exams',
-    sites_annales_recommandes: 'alloprof.qc.ca, education.gouv.qc.ca, ontario.ca/education',
+    sites_annales_recommandes: 'alloprof.qc.ca, education.gouv.qc.ca, ontario.ca/education, scribd.com',
     approche_pedagogique: 'Maîtrise conceptuelle, modélisation et résolution de situations-problèmes (Compétences CD1/CD2)'
+  },
+  burkina_faso: {
+    pays: 'Burkina Faso',
+    ministere_principal: 'MENAPLN / Office du Baccalauréat du Burkina Faso',
+    examens_nationaux: 'CEP, BEPC, Baccalauréat C/D/A, Concours nationaux',
+    sites_annales_recommandes: 'fasoeducation.net, epreuvesetcorriges.com, lechaya.com, allosujets.com, scribd.com',
+    approche_pedagogique: 'Approche Par les Compétences (APC secondaire) : mobilisation des ressources et résolution de situation-problème'
+  },
+  mali: {
+    pays: 'Mali',
+    ministere_principal: 'MEN Mali / Centre National des Examens et Concours de l’Éducation (CNECE)',
+    examens_nationaux: 'DEF, Baccalauréat TSE / TSEXP / TLL / TSS, Concours',
+    sites_annales_recommandes: 'epreuvesetcorriges.com, lechaya.com, allosujets.com, scribd.com',
+    approche_pedagogique: 'Approche Par les Compétences (APC) et résolution analytique structurée'
+  },
+  guinee: {
+    pays: 'Guinée',
+    ministere_principal: 'MEPU-A / Service National des Examens et Contrôle Scolaire',
+    examens_nationaux: 'CEE, BEPC, Baccalauréat Unique (Sciences Mathématiques, Expérimentales, Sociales)',
+    sites_annales_recommandes: 'epreuvesetcorriges.com, allosujets.com, lechaya.com, scribd.com',
+    approche_pedagogique: 'Restitution rigoureuse, modélisation scientifique et résolution de problèmes du programme guinéen'
+  },
+  niger: {
+    pays: 'Niger',
+    ministere_principal: 'MEN Niger / Office du Baccalauréat et des Examens et Concours (OBECN)',
+    examens_nationaux: 'CFEPD, BEPC, Baccalauréat séries C, D, A',
+    sites_annales_recommandes: 'epreuvesetcorriges.com, lechaya.com, allosujets.com, scribd.com',
+    approche_pedagogique: 'Approche Par les Compétences (APC) et évaluation critériée'
+  },
+  congo_brazza: {
+    pays: 'Congo-Brazzaville',
+    ministere_principal: 'MEPPSA / Direction des Examens et Concours',
+    examens_nationaux: 'CEPE, BEPC, Baccalauréat C, D, A, Concours nationaux',
+    sites_annales_recommandes: 'epreuvesetcorriges.com, lechaya.com, scribd.com',
+    approche_pedagogique: 'Approche Par les Compétences (APC) et épreuves structurées par exercices + situation complexe'
+  },
+  madagascar: {
+    pays: 'Madagascar',
+    ministere_principal: 'MEN Madagascar / Office du Baccalauréat',
+    examens_nationaux: 'CEPE, BEPC, Baccalauréat séries S, C, D, L, OSE',
+    sites_annales_recommandes: 'sujetdebac.fr, ilemaths.net, epreuvesetcorriges.com, scribd.com',
+    approche_pedagogique: 'Exercices progressifs, démonstrations et problèmes contextualisés'
+  },
+  tunisie: {
+    pays: 'Tunisie',
+    ministere_principal: 'Ministère de l’Éducation (Tunisie) / Direction Générale des Examens',
+    examens_nationaux: 'Diplôme de fin d’études de l’enseignement de base (9e), Baccalauréat (Maths, Sciences exp., Technique, Éco)',
+    sites_annales_recommandes: 'devoir.tn, education.tn, bacweb.tn, ilemaths.net, scribd.com',
+    approche_pedagogique: 'Devoirs de synthèse et épreuves nationales avec raisonnement rigoureux et barème détaillé'
+  },
+  algerie: {
+    pays: 'Algérie',
+    ministere_principal: 'Ministère de l’Éducation Nationale / ONEC',
+    examens_nationaux: 'BEM, Baccalauréat (Mathématiques, Sciences Expérimentales, Technique Mathématique)',
+    sites_annales_recommandes: 'onec.dz, ency-education.com, dzexams.com, scribd.com',
+    approche_pedagogique: 'Double sujet au choix, démonstrations graduées et rigueur de rédaction scientifique'
+  },
+  nigeria: {
+    pays: 'Nigeria',
+    ministere_principal: 'WAEC / NECO / JAMB',
+    examens_nationaux: 'WASSCE (WAEC), NECO SSCE, JAMB UTME',
+    sites_annales_recommandes: 'waeconline.org.ng, myschool.ng, pass.ng, nigerianinfopedia.com, scribd.com',
+    approche_pedagogique: 'Objective MCQ + Structured Theory & Practical Examination (WAEC/JAMB standards)'
+  },
+  ghana: {
+    pays: 'Ghana',
+    ministere_principal: 'GES / WAEC Ghana',
+    examens_nationaux: 'BECE, WASSCE (WAEC Ghana)',
+    sites_annales_recommandes: 'waecgh.org, pasco360.com, ghstudents.com, scribd.com',
+    approche_pedagogique: 'Objective Paper 1 + Essay & Practical Paper 2 (WAEC standards)'
+  },
+  royaume_uni_gce: {
+    pays: 'International Anglophone (GCE / IGCSE / A-Level)',
+    ministere_principal: 'Cambridge Assessment / Edexcel / AQA / OCR',
+    examens_nationaux: 'IGCSE, GCSE, GCE O-Level & A-Level',
+    sites_annales_recommandes: 'physicsandmathstutor.com, savemyexams.com, xtremepape.rs, pastpapers.co, scribd.com',
+    approche_pedagogique: 'Mark-scheme aligned structured derivations, practical data analysis and extended response'
   }
 };
 
@@ -376,7 +453,18 @@ export function resolveCountryExamContext(pays = 'Cameroun') {
   if (norm.includes('gabon') || norm === 'ga') return COUNTRY_EXAM_SYSTEMS.gabon;
   if (norm.includes('togo') || norm === 'tg') return COUNTRY_EXAM_SYSTEMS.togo;
   if (norm.includes('benin') || norm === 'bj') return COUNTRY_EXAM_SYSTEMS.benin;
-  if (norm === 'rdc' || norm.includes('congo') || norm === 'cd') return COUNTRY_EXAM_SYSTEMS.rdc;
+  if (norm === 'rdc' || norm.includes('kinshasa') || norm === 'cd' || norm.includes('democratique')) return COUNTRY_EXAM_SYSTEMS.rdc;
+  if (norm.includes('congo') || norm.includes('brazza') || norm === 'cg') return COUNTRY_EXAM_SYSTEMS.congo_brazza;
+  if (norm.includes('burkina') || norm === 'bf') return COUNTRY_EXAM_SYSTEMS.burkina_faso;
+  if (norm.includes('mali') || norm === 'ml') return COUNTRY_EXAM_SYSTEMS.mali;
+  if (norm.includes('guinee') || norm === 'gn') return COUNTRY_EXAM_SYSTEMS.guinee;
+  if (norm.includes('niger') && !norm.includes('nigeria')) return COUNTRY_EXAM_SYSTEMS.niger;
+  if (norm.includes('madagascar') || norm === 'mg') return COUNTRY_EXAM_SYSTEMS.madagascar;
+  if (norm.includes('tunisie') || norm === 'tn') return COUNTRY_EXAM_SYSTEMS.tunisie;
+  if (norm.includes('algerie') || norm === 'dz') return COUNTRY_EXAM_SYSTEMS.algerie;
+  if (norm.includes('nigeria') || norm === 'ng') return COUNTRY_EXAM_SYSTEMS.nigeria;
+  if (norm.includes('ghana') || norm === 'gh') return COUNTRY_EXAM_SYSTEMS.ghana;
+  if (norm.includes('uk') || norm.includes('angleterre') || norm.includes('royaume') || norm.includes('gce') || norm.includes('igcse')) return COUNTRY_EXAM_SYSTEMS.royaume_uni_gce;
   if (norm.includes('belg') || norm === 'be') return COUNTRY_EXAM_SYSTEMS.belgique;
   if (norm.includes('suisse') || norm === 'switzerland' || norm === 'ch') return COUNTRY_EXAM_SYSTEMS.suisse;
   if (norm.includes('canada') || norm.includes('quebec') || norm === 'ca') return COUNTRY_EXAM_SYSTEMS.canada;
@@ -385,7 +473,7 @@ export function resolveCountryExamContext(pays = 'Cameroun') {
     pays: cleanPays,
     ministere_principal: `Ministère de l'Éducation nationale & Office des Examens Officiels (${cleanPays})`,
     examens_nationaux: `Examens nationaux officiels, Baccalauréat / Diplôme de fin d'études secondaires, Brevet et concours (${cleanPays})`,
-    sites_annales_recommandes: `portails officiels du Ministère de l'Éducation de ${cleanPays}, archives d'examens nationaux, universités publiques`,
-    approche_pedagogique: `Standards officiels du programme national de ${cleanPays} : restitution des notions, calculs approfondis et situation-problème complexe`
+    sites_annales_recommandes: `epreuvesetcorriges.com, lechaya.com, scribd.com, portails officiels du Ministère de l'Éducation de ${cleanPays}`,
+    approche_pedagogique: `Approche Par les Compétences (APC) et standards officiels de ${cleanPays} : restitution des notions, calculs approfondis et situation-problème complexe`
   };
 }

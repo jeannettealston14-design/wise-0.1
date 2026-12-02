@@ -23,12 +23,12 @@ export async function gradeCompositionSubmission({
   comp,
   copieTexte = '',
   copieImageDataUrl = null,
-  correctionNavigateur = null,
   langue = 'fr'
 }) {
   ensureBrainCollections();
   const cleanText = String(copieTexte || '').trim();
-  const hasPhoto = Boolean(copieImageDataUrl && String(copieImageDataUrl).startsWith('data:image'));
+  const SAFE_IMG_DATAURL_RE = /^data:image\/(png|jpeg|jpg|webp);base64,[A-Za-z0-9+/=]{16,10000000}$/;
+  const hasPhoto = Boolean(copieImageDataUrl && SAFE_IMG_DATAURL_RE.test(String(copieImageDataUrl)));
 
   if (!cleanText && !hasPhoto) {
     throw new Error('COPIE_VIDE');
@@ -44,17 +44,12 @@ export async function gradeCompositionSubmission({
     ? `\nBARÈME OFFICIEL DE L'ÉPREUVE :\n- ${ep.bareme_detaille.join('\n- ')}`
     : '';
 
-  // Garde-fou anti-triche / anti-hallucination : si texte saisi sans photo et détecté charabia, forcer 0/20 honnête !
+  // Garde-fou anti-triche / anti-hallucination : notation 100% serveur (jamais soumise au client)
   const localEval = !hasPhoto ? evaluateCompositionLocally(comp.enonce, cleanText) : null;
   if (localEval && localEval.note_sur_20 === 0) {
     finalCorrection = {
       mention: 'Correction stricte WISE — aucun contenu pertinent détecté face au sujet.',
       ...localEval
-    };
-  } else if (correctionNavigateur && typeof correctionNavigateur === 'object') {
-    finalCorrection = {
-      mention: 'Correction indicative par IA — ne remplace pas la notation officielle d’un enseignant.',
-      ...correctionNavigateur
     };
   } else {
     const iaRes = await appelerServiceIA({

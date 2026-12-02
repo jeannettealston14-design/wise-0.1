@@ -54,16 +54,49 @@ async function fetchJsonWithTimeout(url, timeoutMs = 6500) {
   }
 }
 
+const VISUAL_META_STOPWORDS = new Set([
+  'schema', 'schemas', 'diagram', 'diagramme', 'figure', 'illustration', 'image', 'photo',
+  'biologie', 'svt', 'svteehb', 'physique', 'chimie', 'mathematiques', 'maths', 'geologie',
+  'science', 'sciences', 'anatomie', 'anatomy', 'structure', 'fonctionnement', 'cours',
+  'explication', 'avec', 'sans', 'dans', 'pour', 'sur', 'par', 'des', 'les', 'une', 'the', 'and', 'with', 'from'
+]);
+
+function extractDomainTokens(terms = []) {
+  const out = new Set();
+  for (const t of terms) {
+    const clean = normForMatch(t);
+    for (const tok of clean.split(/\s+/)) {
+      if (tok.length >= 3 && !VISUAL_META_STOPWORDS.has(tok)) {
+        out.add(tok);
+      }
+    }
+  }
+  return [...out];
+}
+
+function countTokenMatches(haystack, domainTokens) {
+  if (!domainTokens.length) return 1;
+  const normHay = normForMatch(haystack);
+  let hits = 0;
+  for (const tok of domainTokens) {
+    const stem = tok.length >= 6 ? tok.slice(0, -1) : tok;
+    if (normHay.includes(tok) || (stem.length >= 5 && normHay.includes(stem))) {
+      hits += 1;
+    }
+  }
+  return hits;
+}
+
 /** Recherche des schémas / diagrammes vectoriels ou PNG directement sur Wikimedia Commons (namespace File:). */
-async function queryWikimediaCommonsDiagrams(searchTerm, limit = 6) {
+async function queryWikimediaCommonsDiagrams(searchTerm, limit = 6, domainTokens = []) {
   const q = String(searchTerm || '').trim();
   if (!q) return [];
   const params = new URLSearchParams({
     action: 'query',
     generator: 'search',
     gsrnamespace: '6',
-    gsrsearch: `${q} diagram OR schema OR SVG`,
-    gsrlimit: String(Math.min(12, Math.max(4, limit * 2))),
+    gsrsearch: q,
+    gsrlimit: String(Math.min(14, Math.max(6, limit * 3))),
     prop: 'imageinfo',
     iiprop: 'url|mime|size|extmetadata',
     iiurlwidth: '920',
@@ -73,10 +106,14 @@ async function queryWikimediaCommonsDiagrams(searchTerm, limit = 6) {
   let data = await fetchJsonWithTimeout(`https://commons.wikimedia.org/w/api.php?${params.toString()}`);
   let pages = Object.values(data?.query?.pages || {});
 
-  if (!pages.length) {
-    params.set('gsrsearch', q);
+  if (pages.length < 2) {
+    params.set('gsrsearch', `(${q}) (diagram OR anatomy OR structure OR svg)`);
     data = await fetchJsonWithTimeout(`https://commons.wikimedia.org/w/api.php?${params.toString()}`);
-    pages = Object.values(data?.query?.pages || {});
+    const extraPages = Object.values(data?.query?.pages || {});
+    const seenIds = new Set(pages.map(p => p.pageid));
+    for (const ep of extraPages) {
+      if (!seenIds.has(ep.pageid)) pages.push(ep);
+    }
   }
 
   const results = [];
@@ -93,9 +130,12 @@ async function queryWikimediaCommonsDiagrams(searchTerm, limit = 6) {
     const meta = info.extmetadata || {};
     const rawDesc = stripHtmlTags(meta.ImageDescription?.value || '');
     const cleanTitle = title.replace(/\.[^.]+$/, '').replace(/[_-]+/g, ' ').trim();
+    const tokenHits = countTokenMatches(`${cleanTitle} ${rawDesc}`, domainTokens);
+    if (domainTokens.length > 0 && tokenHits === 0) continue;
+
     const isSvg = String(info.mime || '').includes('svg') || /\.svg$/i.test(title);
-    const hasLangMatch = /\b(fr|schema|biolog|anatom|phys|chim|cell|mitos|synapse|coeur|heart|diagram)\b/i.test(`${title} ${rawDesc}`);
-    const rank = (isSvg ? 30 : 12) + (hasLangMatch ? 15 : 0) + (rawDesc.length > 20 ? 8 : 0);
+    const hasLangMatch = /\b(fr|diagram|labeled|anatom|cell|mitochon|synapse|coeur|heart)\b/i.test(`${title} ${rawDesc}`);
+    const rank = tokenHits * 45 + (isSvg ? 28 : 12) + (hasLangMatch ? 12 : 0) + (rawDesc.length > 20 ? 8 : 0);
 
     results.push({
       titre: cleanTitle.slice(0, 110),
@@ -161,7 +201,7 @@ export async function searchScientificVisuals({ user, query, matiere = '', langu
   const cleanQuery = String(query || '').replace(/[?？!]+/g, ' ').trim();
   if (!cleanQuery) return { visuels: [], sources_academiques: [], requete_cible: '' };
 
-  const cacheKey = buildSemanticCacheKey('sci_visual_v1', [
+  const cacheKey = buildSemanticCacheKey('sci_visual_v2', [
     normForMatch(cleanQuery),
     normForMatch(matiere),
     langue
@@ -215,13 +255,14 @@ Identifie le nom exact du schéma/diagramme scientifique étudié et les sources
     }
   }
 
-  // 2) Interrogation parallèle Wikimedia Commons + Wikipedia FR/EN sur les meilleurs termes
+  // 2) Interrogation parallèle Wikimedia Commons + Wikipedia FR/EN sur les meilleurs termes (filtrage domaine strict)
+  const domainTokens = extractDomainTokens([cleanQuery, ...refinedTerms]);
   const primaryTerm = refinedTerms[0] || cleanQuery;
   const englishTerm = refinedTerms.find(t => t !== primaryTerm) || cleanQuery;
 
   const [commonsFr, commonsEn, wikiFr, wikiEn] = await Promise.all([
-    queryWikimediaCommonsDiagrams(primaryTerm, 5),
-    englishTerm !== primaryTerm ? queryWikimediaCommonsDiagrams(englishTerm, 4) : Promise.resolve([]),
+    queryWikimediaCommonsDiagrams(primaryTerm, 5, domainTokens),
+    englishTerm !== primaryTerm ? queryWikimediaCommonsDiagrams(englishTerm, 4, domainTokens) : Promise.resolve([]),
     queryWikipediaLeadFigures(primaryTerm, 'fr', 3),
     queryWikipediaLeadFigures(englishTerm, 'en', 2)
   ]);
@@ -230,8 +271,10 @@ Identifie le nom exact du schéma/diagramme scientifique étudié et les sources
   const merged = [];
   for (const item of [...commonsFr, ...commonsEn, ...wikiFr, ...wikiEn]) {
     if (!item?.image_url || seenUrls.has(item.image_url)) continue;
+    const hits = countTokenMatches(`${item.titre || ''} ${item.legende || ''}`, domainTokens);
+    if (domainTokens.length > 0 && hits === 0) continue;
     seenUrls.add(item.image_url);
-    merged.push(item);
+    merged.push({ ...item, score: (item.score || 0) + hits * 18 });
   }
   merged.sort((a, b) => (b.score || 0) - (a.score || 0));
   const topVisuals = merged.slice(0, Math.max(1, Number(limit) || 3));

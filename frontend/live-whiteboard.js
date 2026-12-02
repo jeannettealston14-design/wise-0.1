@@ -124,6 +124,12 @@ class LiveWhiteboardController {
     this.playing = false;
     this.renderMathFn = null;
     this.onNavigatePage = null;
+    this.zoomLevel = 1;
+    this.isMinimized = false;
+    this.isExpanded = false;
+    this.panelRect = null;
+    this.lastSavedBox = null;
+    this.authToken = '';
   }
 
   ensurePanel({ renderMathFn, onNavigatePage } = {}) {
@@ -137,35 +143,60 @@ class LiveWhiteboardController {
     el.setAttribute('role', 'region');
     el.setAttribute('aria-label', 'Tableau blanc temps réel WISE');
     el.innerHTML = `
-      <div class="live-wb-head">
-        <div>
-          <strong style="font-size:13.5px;">Tableau Blanc Interactif Live</strong>
-          <div id="live-wb-status" style="font-size:11.5px; color:var(--text-muted);">Prêt • Animation paramétrique, schémas &amp; équations en direct</div>
+      <div class="live-wb-head" title="Glisser-déposer pour déplacer le panneau">
+        <div class="live-wb-title-wrap">
+          <div style="display:flex; align-items:center; gap:6px;">
+            <span class="live-wb-drag-grip" aria-hidden="true">⋮⋮</span>
+            <strong style="font-size:13.5px;">Tableau &amp; Schémas Live</strong>
+          </div>
+          <div id="live-wb-status" style="font-size:11.5px; color:var(--text-muted);">Déplaçable • Redimensionnable • Zoomable • Recherche web intégrée</div>
         </div>
-        <div style="display:flex; gap:6px; align-items:center;">
-          <button type="button" id="live-wb-demo-btn" class="btn-outline btn-xs">Démo projectile</button>
+        <div class="live-wb-actions live-wb-no-drag">
+          <div class="live-wb-zoom-group" role="group" aria-label="Zoom du contenu">
+            <button type="button" id="live-wb-zoom-out" class="btn-outline btn-xs" title="Dézoomer le contenu">−</button>
+            <button type="button" id="live-wb-zoom-reset" class="btn-outline btn-xs" title="Réinitialiser le zoom">100%</button>
+            <button type="button" id="live-wb-zoom-in" class="btn-outline btn-xs" title="Zoomer le contenu">+</button>
+          </div>
+          <button type="button" id="live-wb-minimize-btn" class="btn-outline btn-xs" title="Réduire / rétablir le panneau">Réduire</button>
+          <button type="button" id="live-wb-expand-btn" class="btn-outline btn-xs" title="Agrandir / format normal">Agrandir</button>
+          <button type="button" id="live-wb-demo-btn" class="btn-outline btn-xs">Démo</button>
           <button type="button" id="live-wb-clear-btn" class="btn-outline btn-xs">Effacer</button>
           <button type="button" id="live-wb-close-btn" class="btn-outline btn-xs">Fermer</button>
         </div>
       </div>
-      <div id="live-wb-transcript" class="live-wb-transcript hidden"></div>
-      <div id="live-wb-motion-box" class="live-wb-card hidden">
-        <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:6px; flex-wrap:wrap;">
-          <strong id="live-wb-motion-title" style="font-size:13px;">Simulation paramétrique</strong>
-          <div style="display:flex; gap:6px; align-items:center;">
-            <span id="live-wb-motion-coords" class="subtle-badge blue">t = 0.00 s</span>
-            <button type="button" id="live-wb-play-btn" class="btn-primary btn-xs">Pause</button>
+      <div class="live-wb-body">
+        <form id="live-wb-visual-search-form" class="live-wb-search-row live-wb-no-drag">
+          <input id="live-wb-visual-search-inp" type="search" class="inp inp-compact" placeholder="Chercher un schéma web (ex: mitochondrie, synapse, lentille, dipôle RC)..." aria-label="Rechercher un schéma scientifique sur le web" />
+          <button type="submit" id="live-wb-visual-search-btn" class="btn-primary btn-xs">Schéma Web</button>
+        </form>
+        <div id="live-wb-transcript" class="live-wb-transcript hidden"></div>
+        <div id="live-wb-web-sources" class="live-wb-sources hidden"></div>
+        <div class="live-wb-visual-viewport">
+          <div class="live-wb-zoom-stage">
+            <div id="live-wb-web-visuals" class="live-wb-stack"></div>
+            <div id="live-wb-motion-box" class="live-wb-card hidden">
+              <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:6px; flex-wrap:wrap;">
+                <strong id="live-wb-motion-title" style="font-size:13px;">Simulation paramétrique</strong>
+                <div style="display:flex; gap:6px; align-items:center;">
+                  <span id="live-wb-motion-coords" class="subtle-badge blue">t = 0.00 s</span>
+                  <button type="button" id="live-wb-play-btn" class="btn-primary btn-xs">Pause</button>
+                </div>
+              </div>
+              <canvas id="live-wb-canvas" width="600" height="240" style="width:100%; height:auto; display:block; border-radius:8px; border:1px solid var(--border); background:var(--bg-card);"></canvas>
+              <input id="live-wb-t-slider" type="range" min="0" max="100" value="0" style="width:100%; margin-top:6px;" aria-label="Curseur temporel" />
+              <div id="live-wb-motion-notes" style="font-size:12px; color:var(--text-muted); margin-top:4px;"></div>
+            </div>
+            <div id="live-wb-diagrams" class="live-wb-stack"></div>
           </div>
         </div>
-        <canvas id="live-wb-canvas" width="600" height="240" style="width:100%; height:auto; display:block; border-radius:8px; border:1px solid var(--border); background:var(--bg-card);"></canvas>
-        <input id="live-wb-t-slider" type="range" min="0" max="100" value="0" style="width:100%; margin-top:6px;" aria-label="Curseur temporel" />
-        <div id="live-wb-motion-notes" style="font-size:12px; color:var(--text-muted); margin-top:4px;"></div>
+        <div id="live-wb-web-resources" class="live-wb-stack"></div>
+        <div id="live-wb-equations" class="live-wb-stack"></div>
       </div>
-      <div id="live-wb-diagrams" class="live-wb-stack"></div>
-      <div id="live-wb-equations" class="live-wb-stack"></div>
+      <div class="live-wb-resize-handle live-wb-no-drag" id="live-wb-resize-handle" title="Glisser le coin pour redimensionner" aria-label="Redimensionner le panneau"></div>
     `;
     document.body.appendChild(el);
     this.panelEl = el;
+    this.attachPanelInteractions(el);
 
     el.querySelector('#live-wb-close-btn')?.addEventListener('click', () => this.hide());
     el.querySelector('#live-wb-clear-btn')?.addEventListener('click', () => this.clear());
@@ -230,10 +261,375 @@ class LiveWhiteboardController {
     this.panelEl.querySelector('#live-wb-motion-box')?.classList.add('hidden');
     const diag = this.panelEl.querySelector('#live-wb-diagrams');
     const eqs = this.panelEl.querySelector('#live-wb-equations');
+    const vis = this.panelEl.querySelector('#live-wb-web-visuals');
+    const res = this.panelEl.querySelector('#live-wb-web-resources');
+    const src = this.panelEl.querySelector('#live-wb-web-sources');
     const tr = this.panelEl.querySelector('#live-wb-transcript');
     if (diag) diag.innerHTML = '';
     if (eqs) eqs.innerHTML = '';
+    if (vis) vis.innerHTML = '';
+    if (res) res.innerHTML = '';
+    if (src) { src.innerHTML = ''; src.classList.add('hidden'); }
     if (tr) { tr.innerHTML = ''; tr.classList.add('hidden'); }
+  }
+
+  escHtml(str) {
+    return String(str ?? '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+  }
+
+  safeHttpUrl(raw) {
+    try {
+      const u = new URL(String(raw || '').trim());
+      return (u.protocol === 'https:' || u.protocol === 'http:') ? u.href : '';
+    } catch {
+      return '';
+    }
+  }
+
+  clampIntoViewport() {
+    if (!this.panelEl || this.isExpanded || this.panelEl.classList.contains('hidden')) return;
+    if (!this.panelEl.style.left && !this.panelEl.style.top) return;
+    const r = this.panelEl.getBoundingClientRect();
+    const maxLeft = Math.max(8, window.innerWidth - r.width - 8);
+    const maxTop = Math.max(8, window.innerHeight - 64);
+    const left = Math.max(8, Math.min(maxLeft, r.left));
+    const top = Math.max(8, Math.min(maxTop, r.top));
+    this.panelEl.style.left = `${Math.round(left)}px`;
+    this.panelEl.style.top = `${Math.round(top)}px`;
+  }
+
+  applyPanelRect(rect) {
+    if (!this.panelEl || !rect) return;
+    this.panelEl.style.left = `${Math.round(rect.left)}px`;
+    this.panelEl.style.top = `${Math.round(rect.top)}px`;
+    this.panelEl.style.right = 'auto';
+    this.panelEl.style.bottom = 'auto';
+    if (rect.width) this.panelEl.style.width = `${Math.round(rect.width)}px`;
+    if (rect.height) {
+      this.panelEl.style.height = `${Math.round(rect.height)}px`;
+      this.panelEl.style.maxHeight = 'none';
+    }
+  }
+
+  setZoom(nextZoom = 1) {
+    const clamped = Math.max(0.75, Math.min(1.5, Math.round(nextZoom * 100) / 100));
+    this.zoomLevel = clamped;
+    const stage = this.panelEl?.querySelector('.live-wb-zoom-stage');
+    if (stage) stage.style.setProperty('--wb-zoom', String(clamped));
+    const resetBtn = this.panelEl?.querySelector('#live-wb-zoom-reset');
+    if (resetBtn) resetBtn.textContent = `${Math.round(clamped * 100)}%`;
+  }
+
+  toggleMinimize(forceState) {
+    if (!this.panelEl) return;
+    const next = typeof forceState === 'boolean' ? forceState : !this.isMinimized;
+    if (next && this.isExpanded) this.toggleExpand(false);
+    this.isMinimized = next;
+    this.panelEl.classList.toggle('is-minimized', next);
+    const btn = this.panelEl.querySelector('#live-wb-minimize-btn');
+    if (btn) btn.textContent = next ? 'Ouvrir' : 'Réduire';
+    if (!next && this.panelRect) this.applyPanelRect(this.panelRect);
+  }
+
+  toggleExpand(forceState) {
+    if (!this.panelEl) return;
+    const next = typeof forceState === 'boolean' ? forceState : !this.isExpanded;
+    if (next) {
+      if (this.isMinimized) this.toggleMinimize(false);
+      const r = this.panelEl.getBoundingClientRect();
+      this.lastSavedBox = this.panelRect || { left: r.left, top: r.top, width: r.width, height: r.height };
+      this.panelEl.classList.add('is-expanded');
+    } else {
+      this.panelEl.classList.remove('is-expanded');
+      if (this.lastSavedBox) {
+        this.panelRect = { ...this.lastSavedBox };
+        this.applyPanelRect(this.panelRect);
+      }
+    }
+    this.isExpanded = next;
+    const btn = this.panelEl.querySelector('#live-wb-expand-btn');
+    if (btn) btn.textContent = next ? 'Normal' : 'Agrandir';
+  }
+
+  attachPanelInteractions(el) {
+    el.querySelector('#live-wb-zoom-out')?.addEventListener('click', () => this.setZoom(this.zoomLevel - 0.15));
+    el.querySelector('#live-wb-zoom-reset')?.addEventListener('click', () => this.setZoom(1));
+    el.querySelector('#live-wb-zoom-in')?.addEventListener('click', () => this.setZoom(this.zoomLevel + 0.15));
+    el.querySelector('#live-wb-minimize-btn')?.addEventListener('click', () => this.toggleMinimize());
+    el.querySelector('#live-wb-expand-btn')?.addEventListener('click', () => this.toggleExpand());
+    if (!this._boundResizeClamp) {
+      this._boundResizeClamp = () => this.clampIntoViewport();
+      window.addEventListener('resize', this._boundResizeClamp);
+    }
+
+    el.querySelector('#live-wb-visual-search-form')?.addEventListener('submit', async e => {
+      e.preventDefault();
+      const inp = el.querySelector('#live-wb-visual-search-inp');
+      const q = String(inp?.value || '').trim();
+      if (q.length < 2) return;
+      await this.fetchVisualInPanel(q);
+    });
+
+    const head = el.querySelector('.live-wb-head');
+    head?.addEventListener('pointerdown', e => {
+      if (this.isExpanded) return;
+      if (e.pointerType === 'mouse' && e.button !== 0) return;
+      if (e.target.closest('button, a, input, select, textarea, .live-wb-no-drag')) return;
+      e.preventDefault();
+
+      const startRect = el.getBoundingClientRect();
+      const baseRect = {
+        left: startRect.left,
+        top: startRect.top,
+        width: startRect.width,
+        height: this.isMinimized ? null : startRect.height
+      };
+      this.applyPanelRect(baseRect);
+      el.classList.add('is-dragging');
+      const startX = e.clientX;
+      const startY = e.clientY;
+      head.setPointerCapture?.(e.pointerId);
+
+      const onMove = ev => {
+        const dx = ev.clientX - startX;
+        const dy = ev.clientY - startY;
+        const maxLeft = Math.max(8, window.innerWidth - baseRect.width - 8);
+        const maxTop = Math.max(8, window.innerHeight - 64);
+        const nextLeft = Math.max(8, Math.min(maxLeft, baseRect.left + dx));
+        const nextTop = Math.max(8, Math.min(maxTop, baseRect.top + dy));
+        this.panelRect = { ...baseRect, left: nextLeft, top: nextTop };
+        el.style.left = `${Math.round(nextLeft)}px`;
+        el.style.top = `${Math.round(nextTop)}px`;
+      };
+
+      const onUp = () => {
+        el.classList.remove('is-dragging');
+        window.removeEventListener('pointermove', onMove);
+        window.removeEventListener('pointerup', onUp);
+        window.removeEventListener('pointercancel', onUp);
+      };
+
+      window.addEventListener('pointermove', onMove);
+      window.addEventListener('pointerup', onUp);
+      window.addEventListener('pointercancel', onUp);
+    });
+
+    const resizer = el.querySelector('#live-wb-resize-handle');
+    resizer?.addEventListener('pointerdown', e => {
+      if (e.pointerType === 'mouse' && e.button !== 0) return;
+      e.preventDefault();
+      e.stopPropagation();
+      if (this.isExpanded) this.toggleExpand(false);
+      if (this.isMinimized) this.toggleMinimize(false);
+
+      const startRect = el.getBoundingClientRect();
+      const origin = { left: startRect.left, top: startRect.top, width: startRect.width, height: startRect.height };
+      this.applyPanelRect(origin);
+      el.classList.add('is-dragging');
+      const startX = e.clientX;
+      const startY = e.clientY;
+      resizer.setPointerCapture?.(e.pointerId);
+
+      const onMove = ev => {
+        const maxW = Math.max(320, Math.min(1140, window.innerWidth - origin.left - 8));
+        const maxH = Math.max(220, Math.min(860, window.innerHeight - origin.top - 8));
+        const nextW = Math.max(320, Math.min(maxW, origin.width + (ev.clientX - startX)));
+        const nextH = Math.max(220, Math.min(maxH, origin.height + (ev.clientY - startY)));
+        this.panelRect = { ...origin, width: nextW, height: nextH };
+        el.style.width = `${Math.round(nextW)}px`;
+        el.style.height = `${Math.round(nextH)}px`;
+        el.style.maxHeight = 'none';
+      };
+
+      const onUp = () => {
+        el.classList.remove('is-dragging');
+        window.removeEventListener('pointermove', onMove);
+        window.removeEventListener('pointerup', onUp);
+        window.removeEventListener('pointercancel', onUp);
+      };
+
+      window.addEventListener('pointermove', onMove);
+      window.addEventListener('pointerup', onUp);
+      window.addEventListener('pointercancel', onUp);
+    });
+  }
+
+  getAuthHeaders(extra = {}) {
+    const token = this.authToken || localStorage.getItem('ap_token') || localStorage.getItem('wise_token') || localStorage.getItem('agent_pedagogue_token') || '';
+    return {
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      ...extra
+    };
+  }
+
+  async fetchVisualInPanel(query) {
+    this.show(`Recherche du schéma « ${query} » sur le web académique…`);
+    const btn = this.panelEl?.querySelector('#live-wb-visual-search-btn');
+    if (btn) btn.disabled = true;
+    try {
+      const resp = await fetch('/api/schemas/rechercher-image', {
+        method: 'POST',
+        headers: this.getAuthHeaders({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify({ query, limit: 3 })
+      });
+      const data = await resp.json();
+      if (!resp.ok) throw new Error(data?.erreur || 'Erreur recherche schéma');
+      this.showWebVisuals({
+        query,
+        matiere: '',
+        visuels: data.visuels || [],
+        sources: data.sources_academiques || []
+      });
+      const st = this.panelEl?.querySelector('#live-wb-status');
+      if (st) st.textContent = `${(data.visuels || []).length} schéma(s) web trouvé(s) pour « ${query} »`;
+    } catch (err) {
+      const st = this.panelEl?.querySelector('#live-wb-status');
+      if (st) st.textContent = err?.message || 'Schéma web indisponible.';
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  }
+
+  showWebSources(sources = []) {
+    if (!Array.isArray(sources) || !sources.length) return;
+    this.show();
+    const box = this.panelEl?.querySelector('#live-wb-web-sources');
+    if (!box) return;
+    const valid = sources
+      .map(s => ({ titre: s?.titre || 'Source web', url: this.safeHttpUrl(s?.lien || s?.source_url || s?.url_page) }))
+      .filter(s => s.url);
+    if (!valid.length) return;
+    box.classList.remove('hidden');
+    box.innerHTML = `<span style="font-size:11.5px; color:var(--text-muted); font-weight:600;">Sources Web Live :</span>` +
+      valid
+        .slice(0, 6)
+        .map(s => `<a class="subtle-badge blue" href="${this.escHtml(s.url)}" target="_blank" rel="noopener noreferrer">${this.escHtml(s.titre)}</a>`)
+        .join('');
+  }
+
+  showWebVisuals({ query = '', matiere = '', visuels = [], sources = [] } = {}) {
+    this.show(query ? `Schéma web : ${query}` : 'Schémas scientifiques en direct');
+    if (sources?.length) this.showWebSources(sources);
+    const box = this.panelEl?.querySelector('#live-wb-web-visuals');
+    if (!box) return;
+    if (!Array.isArray(visuels) || !visuels.length) {
+      box.insertAdjacentHTML('afterbegin', `<div class="live-wb-card"><div style="font-size:12.5px; color:var(--text-muted);">Aucun schéma vérifié trouvé pour « ${this.escHtml(query)} ». Précise le concept scientifique (ex: mitochondrie, synapse, dipôle RC).</div></div>`);
+      return;
+    }
+    const cardsHtml = visuels.map(v => {
+      const imgUrl = this.safeHttpUrl(v.image_url || v.url_image);
+      const pageUrl = this.safeHttpUrl(v.source_url || v.url_page || imgUrl);
+      const srcLabel = v.source_nom || v.source || 'Archive académique';
+      const legende = v.legende || v.legende_pedagogique || '';
+      return `
+        <article class="live-wb-card live-wb-visual-card">
+          <div style="display:flex; justify-content:space-between; align-items:flex-start; gap:8px; margin-bottom:6px;">
+            <div>
+              <strong style="font-size:13px;">${this.escHtml(v.titre || query || 'Schéma scientifique')}</strong>
+              ${matiere ? `<span class="subtle-badge blue" style="margin-left:6px;">${this.escHtml(matiere)}</span>` : ''}
+            </div>
+            <span class="subtle-badge">${this.escHtml(srcLabel)}</span>
+          </div>
+          ${imgUrl ? `<a href="${this.escHtml(pageUrl || imgUrl)}" target="_blank" rel="noopener noreferrer" style="display:block; margin:6px 0;"><img src="${this.escHtml(imgUrl)}" alt="${this.escHtml(v.titre || query)}" loading="lazy" class="live-wb-web-img" /></a>` : ''}
+          ${legende ? `<p style="font-size:12px; color:var(--text-muted); margin:4px 0 6px;">${this.escHtml(legende)}</p>` : ''}
+          ${pageUrl ? `<a href="${this.escHtml(pageUrl)}" target="_blank" rel="noopener noreferrer" class="btn-outline btn-xs" style="display:inline-flex; text-decoration:none;">Ouvrir l’image / la source</a>` : ''}
+        </article>
+      `;
+    }).join('');
+    box.insertAdjacentHTML('afterbegin', cardsHtml);
+  }
+
+  async importOnlineResourceToWise(resource, btnEl) {
+    if (!resource) return;
+    if (btnEl) { btnEl.disabled = true; btnEl.textContent = 'Import…'; }
+    try {
+      const sections = [
+        `# ${resource.titre || 'Ressource importée en ligne'}`,
+        resource.source_nom ? `Source : ${resource.source_nom}${resource.annee_session ? ` (${resource.annee_session})` : ''}` : '',
+        resource.pays || resource.niveau ? `Contexte : ${[resource.pays, resource.matiere, resource.niveau].filter(Boolean).join(' • ')}` : '',
+        resource.methodologie_apc ? `\n## Méthodologie APC\n${resource.methodologie_apc}` : '',
+        `\n## Contenu\n${resource.contenu_extrait || resource.resume || ''}`,
+        resource.corrige_resume ? `\n## Éléments de corrigé\n${resource.corrige_resume}` : '',
+        resource.lien_source ? `\nLien vérifié : ${resource.lien_source}` : ''
+      ].filter(Boolean).join('\n');
+
+      const resp = await fetch('/api/cours', {
+        method: 'POST',
+        headers: this.getAuthHeaders({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify({
+          titre: String(resource.titre || 'Ressource en ligne').slice(0, 120),
+          dossier_id: 'auto',
+          type_fichier: 'txt',
+          pages_extraites: [{ page: 1, text: sections.slice(0, 48000) }]
+        })
+      });
+      const data = await resp.json();
+      if (!resp.ok) throw new Error(data?.erreur || 'Import impossible');
+      if (btnEl) btnEl.textContent = 'Importé ✓';
+      const st = this.panelEl?.querySelector('#live-wb-status');
+      if (st) st.textContent = `« ${resource.titre} » ajouté en léger dans votre Bibliothèque WISE`;
+      window.dispatchEvent(new CustomEvent('wise:course-imported', { detail: data.cours }));
+    } catch (err) {
+      if (btnEl) { btnEl.disabled = false; btnEl.textContent = 'Réessayer import'; }
+      const st = this.panelEl?.querySelector('#live-wb-status');
+      if (st) st.textContent = err?.message || 'Erreur import ressource';
+    }
+  }
+
+  showWebResources({ requete = '', synthese_pedagogique = '', ressources = [], portails_pays = null, sources_web = [] } = {}) {
+    this.show(requete ? `Ressources web : ${requete}` : 'Cours & épreuves en ligne');
+    if (sources_web?.length) this.showWebSources(sources_web);
+    const box = this.panelEl?.querySelector('#live-wb-web-resources');
+    if (!box) return;
+
+    const wrap = document.createElement('div');
+    wrap.className = 'live-wb-stack';
+    if (synthese_pedagogique || portails_pays?.sites_annales_recommandes) {
+      const intro = document.createElement('div');
+      intro.className = 'live-wb-card';
+      intro.innerHTML = `
+        <div style="font-size:12px; font-weight:700; color:var(--accent); margin-bottom:4px;">Extraction légère en direct${portails_pays?.pays ? ` • ${this.escHtml(portails_pays.pays)}` : ''}</div>
+        ${synthese_pedagogique ? `<div style="font-size:12px; color:var(--text-main); margin-bottom:4px;">${this.escHtml(synthese_pedagogique)}</div>` : ''}
+        ${portails_pays?.sites_annales_recommandes ? `<div style="font-size:11.5px; color:var(--text-muted);">Portails : ${this.escHtml(portails_pays.sites_annales_recommandes)}</div>` : ''}
+      `;
+      wrap.appendChild(intro);
+    }
+
+    (Array.isArray(ressources) ? ressources : []).forEach(r => {
+      const card = document.createElement('article');
+      card.className = 'live-wb-card';
+      card.innerHTML = `
+        <div style="display:flex; justify-content:space-between; align-items:flex-start; gap:8px; flex-wrap:wrap; margin-bottom:4px;">
+          <strong style="font-size:12.5px;">${this.escHtml(r.titre)}</strong>
+          <span class="subtle-badge blue">${this.escHtml(r.type_ressource || 'ressource')}</span>
+        </div>
+        <div style="font-size:11.5px; color:var(--text-muted); margin-bottom:6px;">
+          ${this.escHtml([r.source_nom, r.annee_session, r.niveau].filter(Boolean).join(' • '))}
+          ${r.a_corrige ? ' • <strong style="color:var(--accent);">Avec corrigé</strong>' : ''}
+        </div>
+        ${r.methodologie_apc ? `<div style="font-size:11.5px; padding:6px 8px; border-radius:6px; background:var(--accent-soft); border:1px solid var(--accent-border); margin-bottom:6px;"><strong>Méthodologie APC :</strong> ${this.escHtml(r.methodologie_apc)}</div>` : ''}
+        <details style="margin-bottom:8px;">
+          <summary style="cursor:pointer; font-size:12px; font-weight:600; color:var(--accent);">Lire l’extrait et les éléments de corrigé</summary>
+          <div style="font-size:12px; white-space:pre-wrap; margin-top:6px; line-height:1.45;">${this.escHtml(r.contenu_extrait || r.resume || '')}</div>
+          ${r.corrige_resume ? `<div style="font-size:12px; margin-top:6px; padding-top:6px; border-top:1px solid var(--border);"><strong>Corrigé / Barème :</strong> ${this.escHtml(r.corrige_resume)}</div>` : ''}
+        </details>
+        <div style="display:flex; gap:6px; flex-wrap:wrap;">
+          <button type="button" class="btn-primary btn-xs wb-import-btn">Importer dans WISE</button>
+          ${this.safeHttpUrl(r.lien_source) ? `<a href="${this.escHtml(this.safeHttpUrl(r.lien_source))}" target="_blank" rel="noopener noreferrer" class="btn-outline btn-xs" style="text-decoration:none;">Voir source web</a>` : ''}
+        </div>
+      `;
+      const impBtn = card.querySelector('.wb-import-btn');
+      impBtn?.addEventListener('click', () => this.importOnlineResourceToWise(r, impBtn));
+      wrap.appendChild(card);
+      if (this.renderMathFn) this.renderMathFn(card);
+    });
+
+    box.prepend(wrap);
   }
 
   updateTranscript(roleLabel, text) {
@@ -268,9 +664,9 @@ class LiveWhiteboardController {
     const card = document.createElement('div');
     card.className = 'live-wb-card';
     card.innerHTML = `
-      <div style="font-size:12px; font-weight:700; color:var(--accent); margin-bottom:4px;">${String(step_title || 'Équation').replace(/</g, '&lt;')}</div>
-      <div class="live-wb-math" style="font-size:14.5px; margin:4px 0;">$$${cleanEq}$$</div>
-      ${explanation ? `<div style="font-size:12px; color:var(--text-muted);">${sanitizeLatexText(explanation).replace(/</g, '&lt;')}</div>` : ''}
+      <div style="font-size:12px; font-weight:700; color:var(--accent); margin-bottom:4px;">${this.escHtml(step_title || 'Équation')}</div>
+      <div class="live-wb-math" style="font-size:14.5px; margin:4px 0;">$$${this.escHtml(cleanEq)}$$</div>
+      ${explanation ? `<div style="font-size:12px; color:var(--text-muted);">${this.escHtml(sanitizeLatexText(explanation))}</div>` : ''}
     `;
     box.appendChild(card);
     if (this.renderMathFn) this.renderMathFn(card);
@@ -326,9 +722,16 @@ class LiveWhiteboardController {
     if (!st || !this.panelEl) return;
     const canvas = this.panelEl.querySelector('#live-wb-canvas');
     if (!canvas) return;
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const W = 600;
+    const H = 240;
+    if (canvas.width !== W * dpr || canvas.height !== H * dpr) {
+      canvas.width = W * dpr;
+      canvas.height = H * dpr;
+    }
     const ctx = canvas.getContext('2d');
-    const W = canvas.width;
-    const H = canvas.height;
+    ctx.save();
+    ctx.scale(dpr, dpr);
     const padL = 46;
     const padR = 24;
     const padT = 20;
@@ -402,6 +805,7 @@ class LiveWhiteboardController {
       const slider = this.panelEl.querySelector('#live-wb-t-slider');
       if (slider) slider.value = String(Math.round((st.curT / st.tMax) * 100));
     }
+    ctx.restore();
   }
 }
 
@@ -420,6 +824,7 @@ export class GeminiLiveSession {
   }
 
   async connect({ token = '', coursId = null, voice = 'Sulafat', langue = 'fr', pageVisible = 1, onStatus, renderMathFn, onPointPdf, onCapturePageImage }) {
+    liveWhiteboard.authToken = token || localStorage.getItem('ap_token') || localStorage.getItem('wise_token') || localStorage.getItem('agent_pedagogue_token') || '';
     liveWhiteboard.ensurePanel({ renderMathFn, onNavigatePage: onPointPdf });
     liveWhiteboard.show('Connexion Gemini 3.8 Live (WebSocket temps réel)…');
 
@@ -476,6 +881,18 @@ export class GeminiLiveSession {
           return;
         }
 
+        if (msg.type === 'closed') {
+          if (!settled) {
+            settled = true;
+            clearTimeout(timer);
+            this.close();
+            resolve(false);
+          } else {
+            onStatus?.('idle', 'Session Live fermée', msg.reason || 'Fin de session');
+          }
+          return;
+        }
+
         if (msg.type === 'server_content') {
           if (msg.interrupted) this.clearPlaybackQueue();
           if (msg.inputTranscription) liveWhiteboard.updateTranscript('Toi', msg.inputTranscription);
@@ -491,6 +908,11 @@ export class GeminiLiveSession {
           }
         }
 
+        if (msg.type === 'web_sources') {
+          liveWhiteboard.showWebSources(msg.sources || []);
+          return;
+        }
+
         if (msg.type === 'client_action' && Array.isArray(msg.actions)) {
           for (const action of msg.actions) {
             if (action.type === 'point_pdf_page') {
@@ -503,6 +925,10 @@ export class GeminiLiveSession {
                   if (b64) this.sendVideoFrame(b64, action.page);
                 } catch {}
               }
+            } else if (action.type === 'show_web_visuals') {
+              liveWhiteboard.showWebVisuals(action);
+            } else if (action.type === 'show_web_resources') {
+              liveWhiteboard.showWebResources(action);
             }
           }
           return;
@@ -645,6 +1071,10 @@ export class GeminiLiveSession {
     if (this.ws) {
       try { this.ws.close(); } catch {}
       this.ws = null;
+    }
+    if (this.audioCtx) {
+      try { this.audioCtx.close(); } catch {}
+      this.audioCtx = null;
     }
   }
 }

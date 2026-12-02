@@ -5,6 +5,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { store } from '../backend/db.mjs';
+import { getSimoFixture } from './_fixtures.mjs';
 import { classifyPageRole, selectRelevantChunks, verifyCitationsInCourse, evaluateCompositionLocally } from '../backend/ia.mjs';
 import { COGNITIVE_PHASES, inferConversationPhase } from '../frontend/cognitive-engine.js';
 
@@ -12,7 +13,7 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const BASE_URL = 'http://localhost:3000';
 
 test('Phase 3.1 : classifyPageRole distingue sommaire (p.5), leçon (p.29) et exercices (p.34)', () => {
-  const simo = store.data.cours.find(c => /simo/i.test(c.titre)) || store.data.cours[0];
+  const { simo } = getSimoFixture(store);
   assert.ok(simo && Array.isArray(simo.pages) && simo.pages.length >= 35, 'Manuel SIMO présent');
 
   const p5 = simo.pages.find(p => p.page === 5);
@@ -25,9 +26,7 @@ test('Phase 3.1 : classifyPageRole distingue sommaire (p.5), leçon (p.29) et ex
 });
 
 test('Phase 3.2 : Ciblage force de Lorentz résout la leçon Page 29 (jamais Sommaire p.5)', () => {
-  const simo = store.data.cours.find(c => /simo/i.test(c.titre)) || store.data.cours[0];
-  const notions = store.data.notions.filter(n => n.cours_id === simo.id);
-  const morceaux = store.data.morceaux.filter(m => m.cours_id === simo.id);
+  const { simo, notions, morceaux } = getSimoFixture(store);
 
   const chunks = selectRelevantChunks(simo, morceaux, 'C est quoi la force de Lorentz ?', 6);
   assert.ok(chunks.length > 0);

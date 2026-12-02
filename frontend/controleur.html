@@ -75,6 +75,7 @@
   <script>
     let ownerToken = sessionStorage.getItem('wise_owner_token') || '';
     const $ = id => document.getElementById(id);
+    const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
     async function ownerApi(url, opts = {}) {
       const res = await fetch(url, {
@@ -100,19 +101,19 @@
         $('ctrl-ver').value = d.app_release?.version || '3.4.0';
         $('ctrl-note').value = d.app_release?.release_note || '';
         $('ctrl-system-info').innerHTML = `
-          Modèle actif : <strong>${d.systeme.modele_ia}</strong><br/>
-          Clé serveur : <strong>${d.systeme.type_cle}</strong><br/>
-          Stockage : <code>${d.systeme.storage_engine}</code><br/>
-          Cache sémantique : <strong>${d.systeme.cache_stats?.entries || 0} entrées (${d.systeme.cache_stats?.hit_rate_pct || 0}%)</strong>
+          Modèle actif : <strong>${esc(d.systeme.modele_ia)}</strong><br/>
+          Clé serveur : <strong>${esc(d.systeme.type_cle)}</strong><br/>
+          Stockage : <code>${esc(d.systeme.storage_engine)}</code><br/>
+          Cache sémantique : <strong>${Number(d.systeme.cache_stats?.entries || 0)} entrées (${Number(d.systeme.cache_stats?.hit_rate_pct || 0)}%)</strong>
         `;
         $('ctrl-users-list').innerHTML = `<table style="width:100%; border-collapse:collapse;">
           <tr><th align="left">ID</th><th align="left">Prénom</th><th align="left">Pays</th><th align="left">Niveau</th><th align="left">Rôle</th><th align="left">Cours / Quiz / Comp</th></tr>
-          ${(d.comptes_clients || []).map(u => `<tr><td>${u.id}</td><td>${u.prenom}</td><td>${u.pays}</td><td>${u.niveau}</td><td>${u.role}</td><td>${u.nb_cours} / ${u.nb_quiz} / ${u.nb_compositions}</td></tr>`).join('')}
+          ${(d.comptes_clients || []).map(u => `<tr><td>${Number(u.id)}</td><td>${esc(u.prenom)}</td><td>${esc(u.pays)}</td><td>${esc(u.niveau)}</td><td>${esc(u.role)}</td><td>${Number(u.nb_cours || 0)} / ${Number(u.nb_quiz || 0)} / ${Number(u.nb_compositions || 0)}</td></tr>`).join('')}
         </table>`;
         $('ctrl-errors-list').innerHTML = (d.erreurs_clients || []).length
-          ? d.erreurs_clients.map(e => `<div style="padding:6px 0; border-bottom:1px solid var(--border);"><strong>${e.source}</strong> (${e.pays}) : ${e.message}</div>`).join('')
+          ? d.erreurs_clients.map(e => `<div style="padding:6px 0; border-bottom:1px solid var(--border);"><strong>${esc(e.source)}</strong> (${esc(e.pays)}) : ${esc(e.message)}</div>`).join('')
           : '<span style="color:var(--green);">Aucune erreur client signalée.</span>';
-        $('ctrl-ia-list').innerHTML = (d.journal_cout || []).slice(0, 20).map(j => `<div style="padding:5px 0; border-bottom:1px solid var(--border);"><code>${j.fonction}</code> • ${j.tokens_entree || 0}→${j.tokens_sortie || 0} tok • ${j.duree_ms}ms (${j.statut})</div>`).join('') || 'Aucune requête récente.';
+        $('ctrl-ia-list').innerHTML = (d.journal_cout || []).slice(0, 20).map(j => `<div style="padding:5px 0; border-bottom:1px solid var(--border);"><code>${esc(j.fonction)}</code> • ${Number(j.tokens_entree || 0)}→${Number(j.tokens_sortie || 0)} tok • ${Number(j.duree_ms || 0)}ms (${esc(j.statut)})</div>`).join('') || 'Aucune requête récente.';
       } catch (err) {
         $('ctrl-login-card').classList.remove('hidden');
         $('ctrl-dashboard').classList.add('hidden');

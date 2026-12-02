@@ -248,6 +248,40 @@ export function validateMultiFormatQuestions(rawQuestions, cours, notions, count
   return valid.slice(0, count);
 }
 
+const SI_UNIT_MAP_EXACT = {
+  'MV': { base: 'V', factor: 1e6 },
+  'MW': { base: 'W', factor: 1e6 },
+  'MHz': { base: 'Hz', factor: 1e6 },
+  'MJ': { base: 'J', factor: 1e6 },
+  'MN': { base: 'N', factor: 1e6 },
+  'MPa': { base: 'Pa', factor: 1e6 },
+  'mV': { base: 'V', factor: 1e-3 },
+  'mW': { base: 'W', factor: 1e-3 },
+  'mA': { base: 'A', factor: 1e-3 },
+  'mJ': { base: 'J', factor: 1e-3 },
+  'mT': { base: 'T', factor: 1e-3 },
+  'ms': { base: 's', factor: 1e-3 },
+  'mm': { base: 'm', factor: 1e-3 },
+  'mg': { base: 'kg', factor: 1e-6 },
+  'mL': { base: 'm3', factor: 1e-6 },
+  'ml': { base: 'm3', factor: 1e-6 },
+  'L': { base: 'm3', factor: 1e-3 },
+  'l': { base: 'm3', factor: 1e-3 },
+  'T': { base: 'T', factor: 1 },
+  't': { base: 'kg', factor: 1000 },
+  'S': { base: 'S', factor: 1 },
+  's': { base: 's', factor: 1 },
+  'C': { base: 'C', factor: 1 },
+  '°C': { base: 'K', factor: 1 },
+  'c': { base: 'C', factor: 1 },
+  'nm': { base: 'm', factor: 1e-9 },
+  'um': { base: 'm', factor: 1e-6 },
+  'eV': { base: 'J', factor: 1.602176634e-19 },
+  'rad/s': { base: 'rad/s', factor: 1 },
+  'mol/L': { base: 'mol/m3', factor: 1000 },
+  'g/mol': { base: 'kg/mol', factor: 1e-3 }
+};
+
 const SI_UNIT_MAP = {
   'kg': { base: 'kg', factor: 1 },
   'g': { base: 'kg', factor: 1e-3 },
@@ -261,9 +295,13 @@ const SI_UNIT_MAP = {
   'min': { base: 's', factor: 60 },
   'h': { base: 's', factor: 3600 },
   'm/s': { base: 'm/s', factor: 1 },
+  'm.s^-1': { base: 'm/s', factor: 1 },
   'km/h': { base: 'm/s', factor: 1 / 3.6 },
   'm/s2': { base: 'm/s2', factor: 1 },
   'm/s^2': { base: 'm/s2', factor: 1 },
+  'm.s^-2': { base: 'm/s2', factor: 1 },
+  'n/kg': { base: 'm/s2', factor: 1 },
+  'n.kg^-1': { base: 'm/s2', factor: 1 },
   'j': { base: 'J', factor: 1 },
   'kj': { base: 'J', factor: 1e3 },
   'w': { base: 'W', factor: 1 },
@@ -285,10 +323,19 @@ const SI_UNIT_MAP = {
   'hz': { base: 'Hz', factor: 1 },
   'khz': { base: 'Hz', factor: 1e3 },
   'mol': { base: 'mol', factor: 1 },
+  'mol/l': { base: 'mol/m3', factor: 1000 },
+  'mol.l^-1': { base: 'mol/m3', factor: 1000 },
+  'g/mol': { base: 'kg/mol', factor: 1e-3 },
   'n': { base: 'N', factor: 1 },
   'pa': { base: 'Pa', factor: 1 },
   'bar': { base: 'Pa', factor: 1e5 },
-  'k': { base: 'K', factor: 1 }
+  'k': { base: 'K', factor: 1 },
+  'ev': { base: 'J', factor: 1.602176634e-19 },
+  'rad/s': { base: 'rad/s', factor: 1 },
+  'nm': { base: 'm', factor: 1e-9 },
+  'um': { base: 'm', factor: 1e-6 },
+  'l': { base: 'm3', factor: 1e-3 },
+  'ml': { base: 'm3', factor: 1e-6 }
 };
 
 function stemFrToken(word) {
@@ -302,8 +349,12 @@ function stemFrToken(word) {
 export function parsePhysicalQuantity(rawStr = '') {
   const s0 = String(rawStr || '')
     .replace(/\u2212/g, '-')
+    .replace(/⁻¹/g, '^-1')
+    .replace(/⁻²/g, '^-2')
+    .replace(/⁻³/g, '^-3')
     .replace(/²/g, '^2')
     .replace(/³/g, '^3')
+    .replace(/[·⋅]/g, '.')
     .replace(/[μµ]/g, 'u')
     .replace(/Ω/g, 'Ohm')
     .replace(/\s+/g, ' ')
@@ -344,9 +395,11 @@ export function parsePhysicalQuantity(rawStr = '') {
 
   if (value === null || !Number.isFinite(value)) return null;
 
-  const uMatch = unitTail.match(/^(km\/h|m\/s\^?2|m\/s|kohm|ohm|kj|kw|kv|khz|kg|mg|km|cm|mm|ms|min|mv|ma|ua|mc|uc|nc|mt|hz|mol|pa|bar|[gmswvacntkj])(?:\b|$)/i);
-  const unitRaw = uMatch ? uMatch[1].toLowerCase() : '';
-  const unitInfo = unitRaw ? SI_UNIT_MAP[unitRaw] : null;
+  const normUnitTail = unitTail.replace(/\s*\.\s*/g, '.');
+  const uMatch = normUnitTail.match(/^(°C|km\/h|rad\/s|mol\/L|mol\.L\^-1|g\/mol|m\.s\^-2|m\.s\^-1|N\.kg\^-1|m\/s\^?2|m\/s|kOhm|Ohm|MHz|kHz|Hz|MV|MW|MJ|MN|MPa|mV|mW|mA|mJ|mT|mL|ml|kJ|kW|kV|kg|mg|km|cm|mm|ms|min|uA|mC|uC|nC|mol|Pa|bar|eV|nm|um|[gmswvancTtLkKhSl])(?:\b|$)/i);
+  const exactUnit = uMatch ? uMatch[1] : '';
+  const unitInfo = exactUnit ? (SI_UNIT_MAP_EXACT[exactUnit] || SI_UNIT_MAP[exactUnit.toLowerCase()] || null) : null;
+  const unitRaw = exactUnit ? exactUnit : '';
 
   return {
     rawValue: value,
@@ -362,17 +415,25 @@ export function arePhysicallyEquivalent(studentStr, expectedStr) {
   const qExp = parsePhysicalQuantity(expectedStr);
   if (!qStu || !qExp) return { comparable: false, matched: false, signError: false, unitMismatch: false };
 
-  if (qExp.baseUnit && qStu.baseUnit && qExp.baseUnit !== qStu.baseUnit) {
-    return { comparable: true, matched: false, signError: false, unitMismatch: true };
-  }
-  if (qExp.baseUnit && !qStu.baseUnit) {
-    return { comparable: true, matched: false, signError: false, unitMismatch: true };
-  }
-
   const magExp = Math.abs(qExp.siValue);
   const magStu = Math.abs(qStu.siValue);
   const denom = Math.max(1e-30, magExp);
   const magRelDiff = Math.abs(magStu - magExp) / denom;
+  const rawMagRelDiff = Math.abs(Math.abs(qStu.rawValue) - magExp) / denom;
+
+  if (qExp.baseUnit && qStu.baseUnit && qExp.baseUnit !== qStu.baseUnit) {
+    // Valeur numérique fausse ET mauvaise unité -> 0 immédiat (jamais 0.45 gratuit)
+    if (magRelDiff > 0.08 && rawMagRelDiff > 0.08) {
+      return { comparable: true, matched: false, signError: false, unitMismatch: false };
+    }
+    return { comparable: true, matched: false, signError: false, unitMismatch: true };
+  }
+  if (qExp.baseUnit && !qStu.baseUnit) {
+    if (rawMagRelDiff > 0.08 && magRelDiff > 0.08) {
+      return { comparable: true, matched: false, signError: false, unitMismatch: false };
+    }
+    return { comparable: true, matched: false, signError: false, unitMismatch: true };
+  }
   const sameSign = (qStu.siValue === 0 && qExp.siValue === 0) || (Math.sign(qStu.siValue) === Math.sign(qExp.siValue));
 
   if (!sameSign && magRelDiff <= 0.03) {
@@ -499,7 +560,9 @@ export function evaluateSingleAssessmentItem(q, rawAnswer) {
 export async function evaluateQrcSemanticallyIfAmbiguous({ user, q, rawAnswer, localEval, langue = 'fr' }) {
   const rep = String(rawAnswer || '').trim();
   if (!q || q.type !== 'qrc' || rep.length < 12) return localEval;
-  if (localEval.score_01 === 0 || localEval.score_01 >= 0.78 || localEval.score_01 <= 0.2) {
+  const negRe = /\b(ne|n'|pas|jamais|aucun|aucune|faux|non|impossible|nul)\b/i;
+  const hasNegMismatch = negRe.test(rep) !== negRe.test(String(q.bonne_reponse || ''));
+  if (!hasNegMismatch && (localEval.score_01 === 0 || localEval.score_01 >= 0.78 || localEval.score_01 <= 0.2)) {
     return localEval;
   }
 
@@ -554,11 +617,12 @@ export async function evaluateProgressiveExercise({
     throw new Error('Rédige une vraie réponse d’au moins quelques mots avant d’évaluer.');
   }
 
-  // Contrôle anti-charabia local immédiat avant tout appel coûteux
+  // Contrôle anti-charabia local immédiat avant tout appel coûteux (sans pénaliser les équations/calculs concis)
+  const looksScientificFormula = /([=<>≈±]|\\frac|\d+\s*(?:m|s|kg|N|J|W|V|A|Hz|mol|Pa|°C|rad))/i.test(cleanAns) && !/^(.)\1{4,}/.test(cleanAns);
   const localCheck = assessOpenAnswerLocally(`${enonce} ${critere} ${solutionDetaillee}`, cleanAns);
   let result;
 
-  if (localCheck.note_sur_20 === 0) {
+  if (localCheck.note_sur_20 === 0 && !looksScientificFormula) {
     result = {
       valide: false,
       score_01: 0,

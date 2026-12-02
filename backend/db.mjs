@@ -66,9 +66,19 @@ export function loadEnv() {
 export function saveApiKeyToEnv(newKey, newModel) {
   const envPath = path.join(ROOT_DIR, '.env');
   const cfg = loadEnv();
-  if (typeof newKey === 'string') cfg.GOOGLE_API_KEY = newKey.trim();
-  if (typeof newModel === 'string' && newModel.trim()) cfg.MODELE_IA = newModel.trim();
-  const content = Object.entries(cfg).map(([k, v]) => `${k}=${v}`).join('\n') + '\n';
+  if (typeof newKey === 'string') {
+    const cleanKey = newKey.trim();
+    if (/[\r\n]/.test(cleanKey)) throw new Error('CARACTERES_INTERDITS_CLE');
+    cfg.GOOGLE_API_KEY = cleanKey;
+  }
+  if (typeof newModel === 'string' && newModel.trim()) {
+    const cleanModel = newModel.trim();
+    if (/[\r\n]/.test(cleanModel) || !/^[a-zA-Z0-9._-]{2,64}$/.test(cleanModel)) {
+      throw new Error('MODELE_IA_INVALIDE');
+    }
+    cfg.MODELE_IA = cleanModel;
+  }
+  const content = Object.entries(cfg).map(([k, v]) => `${k}=${String(v).replace(/[\r\n]+/g, ' ')}`).join('\n') + '\n';
   fs.writeFileSync(envPath, content, 'utf8');
   return cfg;
 }
@@ -79,10 +89,17 @@ export function hashSecret(pin, salt = crypto.randomBytes(16).toString('hex')) {
 }
 
 export function verifySecret(pin, stored) {
-  if (!stored || !stored.includes(':')) return false;
-  const [salt, hash] = stored.split(':');
-  const derived = crypto.scryptSync(String(pin), salt, 32).toString('hex');
-  return crypto.timingSafeEqual(Buffer.from(hash, 'hex'), Buffer.from(derived, 'hex'));
+  if (!stored || !String(stored).includes(':')) return false;
+  const [salt, hash] = String(stored).split(':');
+  if (!salt || !hash) return false;
+  try {
+    const a = Buffer.from(hash, 'hex');
+    const b = Buffer.from(crypto.scryptSync(String(pin), salt, 32).toString('hex'), 'hex');
+    if (a.length === 0 || a.length !== b.length) return false;
+    return crypto.timingSafeEqual(a, b);
+  } catch {
+    return false;
+  }
 }
 
 export function todayISO() {

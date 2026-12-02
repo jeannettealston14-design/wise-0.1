@@ -178,7 +178,7 @@ test('Phase 8.4 : Schémas 2026, Compagnon articulé 8 états, Crop PDF authenti
   const coStudio = fs.readFileSync(path.join(ROOT, 'frontend/composition-studio.js'), 'utf8');
   assert.ok(iconsJs.includes('stroke-width="1.5"'));
   assert.ok(polishJs.includes('initUiPolish') && polishJs.includes('syncSlidingNavIndicator') && polishJs.includes('playBootLogoSequence'));
-  assert.ok(polishJs.includes('triggerWiseReaction') && polishJs.includes('wise-boot-orb-a') && polishJs.includes('wise-boot-blue-wash') && polishJs.includes('wise-boot-skip') && polishJs.includes('8000'));
+  assert.ok(polishJs.includes('triggerWiseReaction') && polishJs.includes('wise-boot-orb-a') && polishJs.includes('wise-boot-blue-wash') && polishJs.includes('wise-boot-skip') && polishJs.includes('wise_splash_seen') && polishJs.includes('1300'));
   assert.ok(css.includes('wiseBootArcDraw') && css.includes('.wise-boot-blue-wash') && css.includes('3800ms') && css.includes('.wise-boot-skip') && css.includes('.wise-reaction-banner') && css.includes('.wise-confetti-piece') && css.includes('.wise-shake'));
   assert.ok(exStudio.includes('triggerWiseReaction') && shStudio.includes('triggerWiseReaction') && coStudio.includes('triggerWiseReaction'));
   assert.ok(appJs.includes('initUiPolish'));
@@ -607,4 +607,138 @@ test('Phase 8.9 : Gemini 3.8 Live Voice — lecture intégrale A->Z, outils read
   assert.equal(statusRes.status, 200);
   const statusJson = await statusRes.json();
   assert.ok(statusJson.tools.includes('read_pdf_pages') && statusJson.tools.includes('search_course_document'));
+});
+
+test('Phase 8.10 — Portails multi-pays (cours/concours/APC), outils Live Web, panneau Liquid Glass flottant et route /api/cours/rechercher-en-ligne', async () => {
+  const fs = await import('node:fs');
+  const path = await import('node:path');
+  const { resolveCountryExamContext } = await import('../backend/epreuves-officielles.mjs');
+  const { LIVE_TUTOR_TOOL_DECLARATIONS } = await import('../backend/modules/live-ws-bridge.mjs');
+
+  const cm = resolveCountryExamContext('Cameroun');
+  assert.ok(cm.sites_annales_recommandes.includes('sujetexa.com'));
+  assert.ok(cm.sites_annales_recommandes.includes('camerecole.org'));
+  assert.ok(cm.sites_annales_recommandes.includes('epreuvesetcorriges.com'));
+  assert.ok(cm.sites_annales_recommandes.includes('kamerpower.com'));
+  assert.ok(cm.sites_annales_recommandes.includes('scribd.com'));
+  assert.ok(cm.examens_nationaux.includes('Concours'));
+
+  assert.ok(resolveCountryExamContext('Sénégal').sites_annales_recommandes.includes('samaschool.sn'));
+  assert.ok(resolveCountryExamContext('Tunisie').sites_annales_recommandes.includes('devoir.tn'));
+  assert.ok(resolveCountryExamContext('Maroc').sites_annales_recommandes.includes('alloschool.com'));
+  assert.ok(resolveCountryExamContext('Nigeria').sites_annales_recommandes.includes('waeconline.org.ng'));
+  assert.equal(resolveCountryExamContext('Congo-Brazzaville').pays, 'Congo-Brazzaville');
+  assert.equal(resolveCountryExamContext('RDC').pays, 'RDC');
+
+  const toolNames = LIVE_TUTOR_TOOL_DECLARATIONS.map(t => t.name);
+  assert.ok(toolNames.includes('fetch_scientific_visual'));
+  assert.ok(toolNames.includes('search_online_courses_and_exams'));
+  for (const webToolName of ['fetch_scientific_visual', 'search_online_courses_and_exams']) {
+    const decl = LIVE_TUTOR_TOOL_DECLARATIONS.find(t => t.name === webToolName);
+    assert.equal(decl.behavior, 'BLOCKING', `${webToolName} doit être BLOCKING`);
+  }
+
+  const bridgeSrc = fs.readFileSync(path.resolve('backend/modules/live-ws-bridge.mjs'), 'utf8');
+  assert.ok(bridgeSrc.includes('{ googleSearch: {} }'), 'live-ws-bridge doit activer googleSearch en Live');
+
+  const wbJs = fs.readFileSync(path.resolve('frontend/live-whiteboard.js'), 'utf8');
+  for (const id of [
+    'live-wb-minimize-btn',
+    'live-wb-expand-btn',
+    'live-wb-zoom-in',
+    'live-wb-zoom-out',
+    'live-wb-resize-handle',
+    'live-wb-visual-search-form',
+    'showWebVisuals',
+    'showWebResources'
+  ]) {
+    assert.ok(wbJs.includes(id), `live-whiteboard.js doit contenir ${id}`);
+  }
+
+  const wsUiJs = fs.readFileSync(path.resolve('frontend/workspace-studios.js'), 'utf8');
+  assert.ok(wsUiJs.includes('bib-web-resources-card') && wsUiJs.includes('/api/cours/rechercher-en-ligne'));
+
+  const css = fs.readFileSync(path.resolve('frontend/styles.css'), 'utf8');
+  const blurCount = (css.match(/(?<![-])backdrop-filter:\s*blur\(/g) || []).length;
+  assert.ok(blurCount <= 10, `Plafond backdrop-filter: blur dépassé (${blurCount} > 10)`);
+  assert.equal((css.match(/#(6366f1|8b5cf6|7c3aed|a855f7|9333ea)/gi) || []).length, 0, 'Zéro violet interdit');
+
+  const statusRes = await fetch(`${BASE_URL}/api/live/status`);
+  assert.equal(statusRes.status, 200);
+  const statusJson = await statusRes.json();
+  assert.ok(statusJson.tools.includes('fetch_scientific_visual'));
+  assert.ok(statusJson.tools.includes('search_online_courses_and_exams'));
+
+  const badRes = await fetch(`${BASE_URL}/api/cours/rechercher-en-ligne`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ query: '' })
+  });
+  assert.equal(badRes.status, 400);
+
+  const okRes = await fetch(`${BASE_URL}/api/cours/rechercher-en-ligne`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      query: 'SVTEEHB Terminale D génétique APC',
+      matiere: 'SVTEEHB',
+      niveau: 'Terminale D',
+      pays: 'Cameroun',
+      resource_type: 'tout'
+    })
+  });
+  assert.equal(okRes.status, 200);
+  const okJson = await okRes.json();
+  assert.equal(okJson.portails_pays?.pays, 'Cameroun');
+  assert.ok(Array.isArray(okJson.ressources));
+  assert.ok(okJson.mode_ia);
+});
+
+test('Phase 8.11 — Correctifs audit critique (neurones IA, schémas Wikimedia, unités SI/CAS, score_pct, SSRF/XSS, fenêtre graphes isolée & thème clair bleuté)', async () => {
+  const fs = await import('node:fs');
+  const path = await import('node:path');
+  const { arePhysicallyEquivalent } = await import('../backend/modules/exercises-engine.mjs');
+  const { areAlgebraicallyEquivalent } = await import('../backend/modules/cas-engine.mjs');
+  const { isBlockedPrivateIp } = await import('../backend/modules/exam-studio-engine.mjs');
+  const { searchScientificVisuals } = await import('../backend/modules/scientific-visuals.mjs');
+
+  // 1. Unités SI sensibles à la casse + aucune fausse note sur magnitude erronée
+  const mvVsMv = arePhysicallyEquivalent('5 mV', '5 MV');
+  assert.equal(mvVsMv.matched, false, '5 mV ne doit jamais valoir 5 MV');
+  const wrongMagNoUnit = arePhysicallyEquivalent('999999', '10 m/s');
+  assert.equal(wrongMagNoUnit.matched, false);
+  assert.equal(wrongMagNoUnit.unitMismatch, false, 'Valeur fausse sans unité doit obtenir 0, pas unitMismatch (0.45)');
+
+  // 2. CAS : échantillonnage négatif (sqrt(x^2) != x) et e physique (F = e*E)
+  const sqrtEq = areAlgebraicallyEquivalent('sqrt(x^2)', 'x');
+  assert.equal(sqrtEq.matched, false, 'sqrt(x^2) ne doit pas être considéré égal à x sur R');
+  const physEq = areAlgebraicallyEquivalent('F = e*E', 'F = E*e');
+  assert.equal(physEq.matched, true, 'e en physique (F = e*E) doit rester une variable');
+
+  // 3. Anti-SSRF IPv6 / IPv4-mappé / CGNAT
+  assert.equal(isBlockedPrivateIp('::ffff:127.0.0.1'), true);
+  assert.equal(isBlockedPrivateIp('[::1]'), true);
+  assert.equal(isBlockedPrivateIp('100.64.0.1'), true);
+  assert.equal(isBlockedPrivateIp('8.8.8.8'), false);
+
+  // 4. Pertinence Wikimedia Commons (zéro "Schema Grenade")
+  const vis = await searchScientificVisuals({ user: null, query: 'mitochondrie biologie', matiere: 'SVTEEHB', limit: 3 });
+  assert.ok(Array.isArray(vis.visuels));
+  for (const item of vis.visuels) {
+    assert.ok(!/grenade|megaloschema|plutchik/i.test(item.titre || ''), `Visuel hors-sujet filtré : ${item.titre}`);
+  }
+
+  // 5. Security & UI invariants (XSS controleur.html, score_pct quiz, Light ice-blue, SVG graph vars)
+  const ctrlHtml = fs.readFileSync(path.resolve('frontend/controleur.html'), 'utf8');
+  assert.ok(ctrlHtml.includes('esc(u.prenom)') && ctrlHtml.includes('esc(e.message)'));
+
+  const css = fs.readFileSync(path.resolve('frontend/styles.css'), 'utf8');
+  assert.ok(css.includes('--bg-surface: #F2F7FF;') && css.includes('[data-theme="light"] .live-wb-panel'));
+  assert.ok(css.includes('.live-wb-visual-viewport') && css.includes('.board-diag-toolbar'));
+  const blurCount = (css.match(/(?<![-])backdrop-filter:\s*blur\(/g) || []).length;
+  assert.ok(blurCount <= 10, `Plafond backdrop-filter: blur dépassé (${blurCount})`);
+  assert.equal((css.match(/#(6366f1|8b5cf6|7c3aed|a855f7|9333ea)/gi) || []).length, 0);
+
+  const appLines = fs.readFileSync(path.resolve('frontend/app.js'), 'utf8').split(/\r?\n/).length;
+  assert.ok(appLines < 2000, `app.js doit rester < 2000 lignes (${appLines})`);
 });

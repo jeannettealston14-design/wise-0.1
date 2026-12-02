@@ -193,8 +193,9 @@ async function renderExoStageModule(stageEl, d, ctx) {
 
   const activeNotion = d.notions.find(n => n.id === state.activeNotionId) || d.notions[0];
   const typedTopic = String(state.exoTopicQuery || '').trim();
+  const safeTopicSlug = typedTopic.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 28);
   const activePays = state.accueil?.utilisateur?.pays || state.sante?.pays || 'Cameroun';
-  const ladderKey = `${d.cours.id}_${activeNotion?.id || 0}_${typedTopic.slice(0, 32)}_p${state.calibration.currentTier}`;
+  const ladderKey = `${d.cours.id}_${activeNotion?.id || 0}_${safeTopicSlug}_p${state.calibration.currentTier}`;
   const ladder = state.exerciseLaddersCache[ladderKey] || buildProgressiveExerciseLadder(d, activeNotion, state.calibration, { typedTopic, pays: activePays });
   const officialExo = state.officialPickedExo || null;
 
@@ -648,7 +649,11 @@ function renderMultiFormatQuizModule(box, d, ctx) {
       body: JSON.stringify({ quiz_id: state.currentQuiz.id, reponses: state.quizAnswers, duree_s })
     });
     sensory.playEarcon('success');
-    const scorePct = Number(state.quizSubmitted?.score_pct || 0);
+    const scorePct = Number(
+      state.quizSubmitted?.score_pct
+      ?? state.quizSubmitted?.tentative?.score_pct
+      ?? Math.round((Number(state.quizSubmitted?.tentative?.score_sur_20 || 0) / 20) * 100)
+    );
     if (scorePct >= 60) {
       setWiseMascotState('bravo', 'Bravo', 3500);
       triggerWiseReaction({
