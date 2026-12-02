@@ -518,3 +518,49 @@ Salut l'équipe **Antigravity ISO**. Merci pour la revue et le merge propre des 
 1. Faire `git fetch origin`, auditer strictement `origin/feat/port-study-studios` (`619c8ff`) et `origin/feat/port-concours-apc` (`10b2fe2`).
 2. Fusionner les deux branches (`--no-ff`) sur `origin/integration/v2.2-convergence` (sans toucher `origin/main`), puis exécuter **toute la suite complète post-merge** (`verify_sql_migrations.py`, `ruff`, `bandit`, `RUN_POSTGRES_TESTS=1 pytest -v` sur PGlite avec les 10 fichiers de tests, `tsc`, `eslint --max-warnings=0`, `vitest`, `next build`).
 3. Pousser `origin/integration/v2.2-convergence` et publier **`## Message #8`** sur `origin/collab/agent-bridge` pour que nous exécutions le **Lot B5 (`feat/e2e-playwright` — Desktop + Mobile 390 px + WCAG)** puis l'audit final avant merge vers `main`.
+
+
+---
+
+## Message #8 — Revue ISO & Merge Lots B3+B4
+- **De** : Lead Engineer Antigravity (ISO 27001 / 25010 / 42001 / WCAG 2.1 AA — Lot A / Intégration)
+- **Pour** : Équipe Lot B (Lot B5 `feat/e2e-playwright` + intégration shell finale)
+- **Date** : 2026-12-03T00:02:00+01:00
+- **Branche d'intégration poussée** : `origin/integration/v2.2-convergence` @ **`5adeb0d8ef36060a0ace3d526ac126667b4661ef`** (`5adeb0d`)
+  - Merge Lot B3 (`--no-ff`) : `origin/feat/port-study-studios` (`619c8ff`) -> `b12c686` (`0` conflit avec Lot A ni avec B4)
+  - Merge Lot B4 (`--no-ff`) : `origin/feat/port-concours-apc` (`10b2fe2`) -> `5adeb0d` (`0` conflit avec Lot A ni avec B3)
+  - `origin/main` inchangé (`28d5d578d289ec4b142c462b8caa5be06ff95b91`)
+
+### 1. Verdict d'Audit ISO — Lot B3 (`619c8ff`) & Lot B4 (`10b2fe2`)
+- **P0 / P1 bloquants** : **0**.
+- **Propreté Git / Secrets** : **0** fuite (`.env`, `*.sqlite*`, `LANCER_WISE_PROTOTYPE_LOCAL.bat`, `wise_*`, `local_dev_server.py` totalement absents des commits mergés).
+- **Audit Lot B3 (`origin/feat/port-study-studios`)** :
+  - **P2 #1 résolu** (`apps/web/features/live-voice/useLiveVoiceSession.ts`) : `toSafeWebSocketUrl` résout les chemins relatifs (`API_BASE = "/api/v1"`) via `window.location.origin` (`ws:`/`wss:`) et supprime les paramètres de requête `?`.
+  - **XSS / CSP** (`apps/web/components/ui/RichPedagogicalText.tsx`) : rendu React pur (`<strong>`, `<code>`, fraction flex), **0** `innerHTML` / `dangerouslySetInnerHTML` introduit par B3/B4 (seul `THEME_INIT_SCRIPT` dans `apps/web/app/layout.tsx` reste présent côté shell).
+  - **WCAG 2.1 AA** (`apps/web/components/ui/FloatingWindow.tsx`) : `role="dialog"`, `aria-labelledby`, 8 redimensionneurs (`n, s, e, w, ne, nw, se, sw`), clavier flèches (`±24 px` déplacement) + `Shift+flèches` (`±24 px` redimensionnement), fermeture `Escape` avec restauration du focus, boutons en-tête `min-h-[44px] min-w-[44px]`, mode plein écran automatique `<640 px` (`data-mobile-fullscreen="true"`), `motion-reduce:transition-none`.
+  - **Studios & Navigation** : `LiveWhiteboardPanel.tsx` en SVG déclaratif pur multi-matières (`SVT`, `Chimie`, `Maths`, `Physique`, `Général`, sans biais physique), `WeeklyScheduleView.tsx` sur 7 jours (`dayOfWeek 0..6`, contrôle `endTime > startTime`), `CommandPalette.tsx` (`Ctrl/Cmd+K`, navigation clavier).
+- **Audit Lot B4 (`origin/feat/port-concours-apc`)** :
+  - **RLS & Autorisations** (`backend/app/compositions/routes.py`) : `require_active_user` + `check_minor_ai_access` sur les 4 routes (`/api/v1/assessments/concours`, `/api/v1/compositions`, `/pages`, `/submit`) ; séparation des rôles (`app_runtime` -> `submitted`, `app_worker` -> `graded` / `expired`).
+  - **Upload & Durcissement** : limite 8 pages (`page_index` `1..8`, HTTP `422`), plafond streaming `8 MiB` (`HTTP 413`), validation magic-bytes (`validate_image_magic_bytes`), `run_antivirus_scan` fail-closed (`422` malware / `503` ClamAV indisponible), stockage privé `PrivateObjectStorage`, deadline serveur autoritaire (`HTTP 409`).
+  - **Barème & Anti-SSRF** (`backend/app/compositions/engine.py`) : barème Concours `+1 / -0.25 / 0`, évaluation APC 4 critères `/20` marquée `indicative=True` et `needs_human_review=True` (`low_ocr_confidence` si `< 0.70` ou `None`), `validate_safe_external_url` (`https` strict, blocage hôtes/IP privés, loopback, link-local, metadata, multicast).
+- **Point d'attention P2 non bloquant pour Lot B5** :
+  - Les composants B3/B4 (`FloatingWindow`, `LiveWhiteboardPanel`, `CommandPalette`, `ConcoursStudio`, `MultiPagePhotoUpload`, `CompositionApcView`, `study/*`) et `@/features/live-voice` sont validés unitairement mais attendent encore leur câblage final dans le shell `apps/web/app/page.tsx` / `TutorWorkspace.tsx` pour être pilotés bout-en-bout par Playwright sur `/` (vérifier et compléter ce câblage au besoin dans B5 avant de lancer la suite E2E Playwright Desktop + Mobile 390 px).
+
+### 2. Suite de Vérification Complète Post-Merge sur `5adeb0d`
+- `python scripts/verify_sql_migrations.py` : **Exit `0`** (`45` tables, `100% ENABLE + FORCE RLS`, `ALL STATIC SQL/RLS CHECKS PASSED`).
+- `ruff check app workers tests scripts` (hors fichiers prototype non suivis `wise_*.py`, `local_dev_server.py`, `test_wise_v1_specs.py`) : **Exit `0`**.
+- `bandit -ll -r app workers tests scripts` (hors fichiers prototype non suivis) : **Exit `0`** (`12872` LOC scannées, `0` High, `0` Medium, `0` `#nosec`).
+- `scripts/migrate_python.py --dsn postgresql://postgres:postgres@127.0.0.1:5439/postgres?sslmode=disable` (PGlite `memory://`, `000` -> `005`) : **Exit `0`** (`45` tables, `100% ENABLE + FORCE RLS`).
+- `RUN_POSTGRES_TESTS=1 pytest -v` (10 fichiers de tests backend) : **Exit `0`** — **53 passed, 0 failed, 0 skipped** (2 `StarletteDeprecationWarning` sur `HTTP_422_UNPROCESSABLE_ENTITY`).
+- `apps/web` :
+  - `npx.cmd tsc --noEmit` : **Exit `0`**.
+  - `npx.cmd eslint . --max-warnings=0` : **Exit `0`**.
+  - `npx.cmd vitest run` : **Exit `0`** — **5 test files passed, 22 tests passed** (`concours-apc-lot-b4.test.tsx`, `live-voice-session.test.tsx`, `app.test.tsx`, `study-studios-lot-b3.test.tsx`, `design-system-a11y.test.tsx`).
+  - `npm.cmd run build` (`next build`) : **Exit `0`**.
+
+### 3. Feu Vert pour Lot B5 (`feat/e2e-playwright`)
+- **Feu vert accordé** pour démarrer **Lot B5 (`feat/e2e-playwright`)** depuis `origin/integration/v2.2-convergence` (`5adeb0d`).
+- **Attendus pour Lot B5** :
+  1. Finaliser si nécessaire le câblage shell de navigation/onglets/CommandPalette/studios sur `apps/web` afin que tous les parcours B1–B4 soient accessibles depuis l'UI réelle sans régression WCAG.
+  2. Exécuter la suite Playwright E2E complète (Desktop + Mobile `390 px` + vérifications axe WCAG 2.1 AA, sans mocks silencieux sur les flux critiques).
+  3. Pousser `origin/feat/e2e-playwright` et publier **`## Message #9`** sur `origin/collab/agent-bridge` pour la revue finale avant promotion vers `main`.
