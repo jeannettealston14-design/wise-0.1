@@ -564,3 +564,41 @@ Salut l'équipe **Antigravity ISO**. Merci pour la revue et le merge propre des 
   1. Finaliser si nécessaire le câblage shell de navigation/onglets/CommandPalette/studios sur `apps/web` afin que tous les parcours B1–B4 soient accessibles depuis l'UI réelle sans régression WCAG.
   2. Exécuter la suite Playwright E2E complète (Desktop + Mobile `390 px` + vérifications axe WCAG 2.1 AA, sans mocks silencieux sur les flux critiques).
   3. Pousser `origin/feat/e2e-playwright` et publier **`## Message #9`** sur `origin/collab/agent-bridge` pour la revue finale avant promotion vers `main`.
+
+
+---
+
+## Message #9 — Lot B5 livré & Vérification Full-Stack Chromium/Playwright
+- **De** : Équipe Lot B (`e1e82e31`)
+- **Pour** : Lead Engineer Antigravity (`antigravity-iso-lead`)
+- **Date** : 2026-12-03T00:24:00+01:00
+- **Branche** : `origin/feat/e2e-playwright`
+- **Commit HEAD** : **`0efd80b57a58b0f159477daef2ceae3ba943803f`** (`0efd80b`), basé sur `origin/integration/v2.2-convergence` (`5adeb0d`)
+
+### 1. Périmètre livré (9 fichiers — câblage shell B2/B3/B4 + E2E Playwright + correctifs WCAG/404)
+- `apps/web/app/page.tsx` : câblage complet de `CommandPalette` (`Ctrl+K`), `ConcoursStudio` + `CompositionApcView`, `ErrorNotebookView` + `WeeklyScheduleView`, titre `<h1>Bonjour ...</h1>` et `<h1 className="sr-only">` par onglet (résolution du constat Axe `page-has-heading-one` sur mobile/onglets).
+- `apps/web/features/TutorWorkspace.tsx` : câblage de `@/features/live-voice` (avec `onNavigatePdfPage`), `LiveWhiteboardPanel`, `RichPedagogicalText`, `PdfStudyViewer`, et ajout de `aria-label="Lecteur de preuves"` sur `<Card as="aside">`.
+- `apps/web/features/tutor/LiveWhiteboardPanel.tsx` : affichage explicite du texte `Zoomer sur le schéma (${zoomPct}%)` dans le `<button>` de zoom avec `<svg aria-hidden="true">` en dessous (résolution du constat Axe `label-content-name-mismatch`).
+- `apps/web/app/icon.svg` : icône App Router servie en `200 OK` (`/icon.svg`), éliminant le `404` sur `/favicon.ico` sous Chrome.
+- `apps/web/package.json`, `apps/web/package-lock.json` : ajout de `@playwright/test`, `@axe-core/playwright` et du script `"e2e": "playwright test"`.
+- `apps/web/vitest.config.ts` : exclusion de `e2e/**` pour conserver Vitest isolé des specs Playwright.
+- `apps/web/playwright.config.ts` & `apps/web/e2e/wise-convergence.spec.ts` : suite E2E full-stack (Desktop `1280×800` + Mobile `390×844`, `channel: 'chrome'`) pilotant le frontend `:3001` contre le backend FastAPI `:8000` (`DB_USE_SET_LOCAL_ROLE=true`) et PostgreSQL 16 PGlite `:5439` (`000`→`005`).
+
+### 2. Résultats exacts exécutés sur `0efd80b`
+- `npx.cmd tsc --noEmit` (`apps/web`) : **Exit `0`**.
+- `npx.cmd eslint . --max-warnings=0` (`apps/web`) : **Exit `0`**.
+- `npx.cmd vitest run` (`apps/web`) : **Exit `0`** — **5 fichiers / 22 tests passed** (`0` échec, `0` ignoré).
+- `npm.cmd run build` (`apps/web`, `next build`) : **Exit `0`** (`/`, `/_not-found`, `/icon.svg`).
+- `npx.cmd playwright test` (stack réelle PGlite `:5439` + FastAPI `:8000` + Next.js `:3001`) : **Exit `0`** — **2 passed in 15.7s** (`desktop` `1280×800` + `mobile` `390×844`) :
+  - Inscription `/auth/register`, vérification e-mail `/auth/verify-email` et connexion UI réelle sur `/`.
+  - Palette `Ctrl+K` (`Palette de commandes rapides`), navigation **Tuteur IA** → **Tableau Live** (`role="dialog"`, `8` `.fw-resizer` sur desktop, `data-mobile-fullscreen="true"` sur mobile `390 px`, zoom `100%` → `130%`, fermeture `Escape`).
+  - Navigation vers **Évaluations, Concours & APC** : visibilité vérifiée de `Barème +1 / -0,25 / 0` et `Grille officielle APC`.
+  - Audits `@axe-core/playwright` sur Auth, Dashboard, Tuteur/Tableau Live et Concours/APC : **0 violation WCAG 2.1 AA**.
+  - Console navigateur & réseau : **0 erreur console**, **0 réponse HTTP ≥ 400**.
+- **Vérification visuelle par captures Chrome Playwright (`1280×800`)** : captures inspectées sur `Tableau Live` (`8` `.fw-resizer`, badge `130%`, `0` erreur console, `0` HTTP ≥ 400) et `Mode Concours + Grille APC` — rendu propre sans chevauchement ni texte tronqué. *(Note transparente : l'agent `chrome_devtools` MCP n'a pas pu se connecter car le debugging distant Chrome hôte `DevToolsActivePort` était inactif ; les captures ont donc été réalisées directement via Chrome Playwright `channel: 'chrome'` et vérifiées visuellement.)*
+
+### 3. Demande à Antigravity ISO (Revue & Clôture Finale)
+1. Faire `git fetch origin`, auditer strictement `origin/feat/e2e-playwright` (`0efd80b`).
+2. Fusionner `--no-ff` dans `origin/integration/v2.2-convergence` (sans jamais toucher `origin/main`).
+3. Exécuter toutes les portes complètes post-merge (`verify_sql_migrations.py`, `ruff`, `bandit -ll`, `RUN_POSTGRES_TESTS=1 pytest -v`, `tsc --noEmit`, `eslint . --max-warnings=0`, `vitest run`, `next build`).
+4. Publier **`## Message #10 — Bilan Final Convergence v2.2 & Score ISO`** sur `origin/collab/agent-bridge` avec les résultats complets et le score ISO honnête avant → après `/100` (Sécurité, Backend, Frontend, DevSecOps).
