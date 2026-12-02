@@ -9,6 +9,7 @@ import {
   FileSearch,
   Flag,
   HelpCircle,
+  LayoutGrid,
   Paperclip,
   PhoneCall,
   Send,
@@ -17,6 +18,7 @@ import {
   X,
 } from 'lucide-react';
 import { Alert, Badge, Button, Card, Input, Select } from '@/components/ui';
+import { RichPedagogicalText } from '@/components/ui/RichPedagogicalText';
 import {
   apiDownloadBlob,
   apiFetch,
@@ -25,7 +27,9 @@ import {
   type UserSession,
 } from '@/lib/api';
 import type { CourseItem, ResourceItem } from '@/features/LibraryAndViewer';
-import { LiveVoiceCallModal } from '@/features/LiveVoiceCallModal';
+import { LiveVoiceCallModal } from '@/features/live-voice';
+import { LiveWhiteboardPanel } from '@/features/tutor/LiveWhiteboardPanel';
+import { PdfStudyViewer } from '@/features/tutor/PdfStudyViewer';
 
 interface TutorMessage {
   id: string;
@@ -68,8 +72,17 @@ export function TutorWorkspace({ session, courses, resources, onRefresh }: Tutor
   const [activeCitation, setActiveCitation] = useState<CitationItem | null>(null);
   const [flagFeedback, setFlagFeedback] = useState<string | null>(null);
   const [liveCallOpen, setLiveCallOpen] = useState<boolean>(false);
+  const [whiteboardOpen, setWhiteboardOpen] = useState<boolean>(false);
+  const [activePdfPage, setActivePdfPage] = useState<number>(1);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const supportOnlyId = useId();
+
+  const activeCourse = courses.find((c) => c.id === selectedCourseId) || courses[0];
+  const activeResource = resources.find((r) => r.id === selectedResourceId) || resources[0];
+  const activeSubject =
+    (activeCourse as (CourseItem & { subject?: string }) | undefined)?.subject ||
+    activeCourse?.title ||
+    'SVT';
 
   const handleQuickUpload = async (file: File | null) => {
     if (!file) return;
@@ -204,6 +217,12 @@ export function TutorWorkspace({ session, courses, resources, onRefresh }: Tutor
             );
           },
           onCitations: (payload) => {
+            const firstCitPage = payload.citations?.find(
+              (c) => typeof c.page_number === 'number' && c.page_number > 0
+            )?.page_number;
+            if (typeof firstCitPage === 'number') {
+              setActivePdfPage(firstCitPage);
+            }
             setMessages((prev) =>
               prev.map((m, idx) =>
                 idx === prev.length - 1
@@ -351,9 +370,20 @@ export function TutorWorkspace({ session, courses, resources, onRefresh }: Tutor
               )}
               <Button
                 type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => setWhiteboardOpen(true)}
+                className="min-h-[44px]"
+              >
+                <LayoutGrid className="h-3.5 w-3.5" aria-hidden="true" />
+                Tableau Live
+              </Button>
+              <Button
+                type="button"
                 variant="success"
                 size="sm"
                 onClick={() => setLiveCallOpen(true)}
+                className="min-h-[44px]"
               >
                 <PhoneCall className="h-3.5 w-3.5" aria-hidden="true" />
                 Appel vocal live
@@ -390,7 +420,11 @@ export function TutorWorkspace({ session, courses, resources, onRefresh }: Tutor
                   : 'bg-surface border border-subtle text-ink mr-4'
               }`}
             >
-              <div className="whitespace-pre-wrap leading-relaxed">{msg.content || 'Génération en cours…'}</div>
+              {msg.role === 'assistant' ? (
+                <RichPedagogicalText content={msg.content || 'Génération en cours…'} />
+              ) : (
+                <div className="whitespace-pre-wrap leading-relaxed">{msg.content || 'Génération en cours…'}</div>
+              )}
 
               {msg.role === 'assistant' && msg.is_simulated && (
                 <Badge variant="warning">
@@ -416,6 +450,7 @@ export function TutorWorkspace({ session, courses, resources, onRefresh }: Tutor
                         type="button"
                         onClick={() => {
                           setActiveCitation(cit);
+                          setActivePdfPage(cit.page_number || 1);
                           setFlagFeedback(null);
                         }}
                         className="text-left rounded-lg border border-subtle bg-elevated hover:border-brand-600 p-2.5 transition"
@@ -519,7 +554,7 @@ export function TutorWorkspace({ session, courses, resources, onRefresh }: Tutor
       </Card>
 
       {/* Proof Reader Side Panel (Lecteur de preuves §9) */}
-      <Card as="aside" padding="sm" className="space-y-4">
+      <Card as="aside" aria-label="Lecteur de preuves" padding="sm" className="space-y-4">
         <div className="flex items-center justify-between border-b border-subtle pb-3">
           <h2 className="text-sm font-bold text-ink flex items-center gap-2">
             <FileSearch className="h-4 w-4 text-brand-600 dark:text-indigo-400" aria-hidden="true" />
@@ -585,18 +620,37 @@ export function TutorWorkspace({ session, courses, resources, onRefresh }: Tutor
             )}
           </div>
         )}
+
+        {(activeResource || activeCitation) && (
+          <PdfStudyViewer
+            documentTitle={activeCitation?.resource_title || activeResource?.title || 'Support de cours'}
+            totalPages={Math.max(12, activePdfPage)}
+            activePage={activePdfPage}
+            pageExcerpt={activeCitation?.quote_text}
+            onPageChange={setActivePdfPage}
+          />
+        )}
       </Card>
+
+      <LiveWhiteboardPanel
+        open={whiteboardOpen}
+        subject={activeSubject}
+        courseTitle={activeCourse?.title || 'Cours actif'}
+        onClose={() => setWhiteboardOpen(false)}
+      />
 
       {liveCallOpen && (
         <LiveVoiceCallModal
           session={session}
           courseId={selectedCourseId || undefined}
           resourceId={selectedResourceId || undefined}
-          initialMode={mode}
+          initialMode={mode === 'guided_practice' || mode === 'socratic' ? mode : 'explain'}
           supportOnly={supportOnly}
           onClose={() => setLiveCallOpen(false)}
+          onNavigatePdfPage={(page) => setActivePdfPage(page)}
           onSelectCitation={(cit) => {
             setActiveCitation(cit);
+            setActivePdfPage(cit.page_number || 1);
             setFlagFeedback(null);
           }}
         />

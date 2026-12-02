@@ -1,14 +1,31 @@
 'use client';
 
 import React, { useCallback, useEffect, useState } from 'react';
-import { ArrowRight, BookOpen, GraduationCap, KeyRound, RotateCcw, ShieldCheck, TrendingUp } from 'lucide-react';
+import { ArrowRight, BookOpen, GraduationCap, KeyRound, RotateCcw, Search, ShieldCheck, TrendingUp } from 'lucide-react';
 import { AppShell, type ActiveTab } from '@/components/AppShell';
 import { AuthView } from '@/components/AuthView';
 import { Alert, Button, Card, Input } from '@/components/ui';
 import { AssessmentsAndMastery, type ReviewItem } from '@/features/AssessmentsAndMastery';
+import { CompositionApcView, ConcoursStudio, type ConcoursQuestion } from '@/features/concours';
 import { LibraryAndViewer, type CourseItem, type ResourceItem } from '@/features/LibraryAndViewer';
+import { CommandPalette, type CommandItem } from '@/features/navigation/CommandPalette';
+import { ErrorNotebookView } from '@/features/study/ErrorNotebookView';
+import { WeeklyScheduleView } from '@/features/study/WeeklyScheduleView';
 import { AdminSpace, ParentConsentSpace, TeacherSpace } from '@/features/TeacherParentAdmin';
 import { TutorWorkspace } from '@/features/TutorWorkspace';
+
+const DEFAULT_CONCOURS_QUESTIONS: ConcoursQuestion[] = [
+  {
+    id: 'q1',
+    prompt: 'Quelle phase de la méiose correspond au brassage intrachromosomique (chiasma) ?',
+    choices: ['Prophase I', 'Métaphase II', 'Télophase II'],
+  },
+  {
+    id: 'q2',
+    prompt: "À l'équivalence d'un titrage acido-basique, quelle relation est exacte ?",
+    choices: ['CA·VA = CB·VB,E', 'CA + VA = CB + VB,E', 'CA / VA = CB / VB,E'],
+  },
+];
 import {
   apiFetch,
   getStoredSession,
@@ -36,6 +53,7 @@ export default function HomePage() {
   const [joinMessage, setJoinMessage] = useState<{ text: string; variant: 'success' | 'danger' } | null>(
     null
   );
+  const [cmdOpen, setCmdOpen] = useState<boolean>(false);
 
   const resetAppState = useCallback(() => {
     setCourses([]);
@@ -199,19 +217,30 @@ export default function HomePage() {
         <div className="space-y-6">
           <div className="rounded-2xl bg-gradient-to-r from-brand-700 to-indigo-600 text-white p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
             <div className="space-y-1">
-              <h2 className="text-xl font-bold">Bonjour {session.user.display_name}</h2>
+              <h1 className="text-xl font-bold">Bonjour {session.user.display_name}</h1>
               <p className="text-sm text-indigo-100">
                 Reprenez vos supports versionnés, vérifiez votre compréhension et suivez votre maîtrise réelle.
               </p>
             </div>
-            <Button
-              type="button"
-              variant="outline"
-              onClick={() => setActiveTab('tutor')}
-              className="bg-white text-brand-700 hover:bg-indigo-50 border-transparent dark:bg-white dark:text-brand-700 dark:hover:bg-indigo-50"
-            >
-              Ouvrir le tuteur IA <ArrowRight className="h-4 w-4" aria-hidden="true" />
-            </Button>
+            <div className="flex flex-wrap items-center gap-2">
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => setCmdOpen(true)}
+                className="min-h-[44px] bg-white/10 text-white hover:bg-white/20 border-white/30"
+              >
+                <Search className="h-4 w-4" aria-hidden="true" />
+                Commandes (Ctrl+K)
+              </Button>
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => setActiveTab('tutor')}
+                className="min-h-[44px] bg-white text-brand-700 hover:bg-indigo-50 border-transparent dark:bg-white dark:text-brand-700 dark:hover:bg-indigo-50"
+              >
+                Ouvrir le tuteur IA <ArrowRight className="h-4 w-4" aria-hidden="true" />
+              </Button>
+            </div>
           </div>
 
           {loadError && (
@@ -291,34 +320,81 @@ export default function HomePage() {
       )}
 
       {activeTab === 'library' && !isGuardian && (
-        <LibraryAndViewer
-          session={session}
-          courses={courses}
-          resources={resources}
-          onRefresh={refreshAll}
-        />
+        <div>
+          <h1 className="sr-only">Bibliothèque &amp; Supports</h1>
+          <LibraryAndViewer
+            session={session}
+            courses={courses}
+            resources={resources}
+            onRefresh={refreshAll}
+          />
+        </div>
       )}
 
       {activeTab === 'tutor' && !isGuardian && (
-        <TutorWorkspace
-          session={session}
-          courses={courses}
-          resources={resources}
-          onRefresh={refreshAll}
-        />
+        <div>
+          <h1 className="sr-only">Tuteur IA &amp; Tableau Live</h1>
+          <TutorWorkspace
+            session={session}
+            courses={courses}
+            resources={resources}
+            onRefresh={refreshAll}
+          />
+        </div>
       )}
 
       {(activeTab === 'assessments' || activeTab === 'mastery') && !isGuardian && (
-        <AssessmentsAndMastery
-          session={session}
-          courses={courses}
-          resources={resources}
-          mastery={mastery}
-          reviews={reviews}
-          mode={activeTab}
-          onRefresh={refreshAll}
-        />
+        <div className="space-y-6">
+          <h1 className="sr-only">
+            {activeTab === 'assessments' ? 'Quiz, Concours & Diagnostic APC' : 'Progression, Erreurs & Planning'}
+          </h1>
+          <AssessmentsAndMastery
+            session={session}
+            courses={courses}
+            resources={resources}
+            mastery={mastery}
+            reviews={reviews}
+            mode={activeTab}
+            onRefresh={refreshAll}
+          />
+          {activeTab === 'assessments' ? (
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
+              <ConcoursStudio
+                session={session}
+                courseId={courses[0]?.id}
+                questions={DEFAULT_CONCOURS_QUESTIONS}
+              />
+              <CompositionApcView
+                criteria={{ pertinence: 4.5, correction: 4.0, coherence: 4.0, perfectionnement: 3.5 }}
+                totalOver20={16.0}
+              />
+            </div>
+          ) : (
+            <div className="space-y-5">
+              {courses[0]?.id ? (
+                <ErrorNotebookView session={session} courseId={courses[0].id} />
+              ) : null}
+              <WeeklyScheduleView />
+            </div>
+          )}
+        </div>
       )}
+
+      {!isGuardian ? (
+        <CommandPalette
+          open={cmdOpen}
+          onOpenChange={setCmdOpen}
+          items={(
+            [
+              { id: 'nav-dashboard', label: 'Tableau de bord', section: 'Navigation', onSelect: () => setActiveTab('dashboard') },
+              { id: 'nav-library', label: 'Bibliothèque & Supports', section: 'Navigation', onSelect: () => setActiveTab('library') },
+              { id: 'nav-tutor', label: 'Tuteur IA & Tableau Live', section: 'Étude', onSelect: () => setActiveTab('tutor') },
+              { id: 'nav-assessments', label: 'Évaluations, Concours & APC', section: 'Évaluation', onSelect: () => setActiveTab('assessments') },
+              { id: 'nav-mastery', label: 'Maîtrise, Erreurs & Planning 7j', section: 'Révision', onSelect: () => setActiveTab('mastery') },
+            ] satisfies CommandItem[]
+          )}
+        />
+      ) : null}
 
       {activeTab === 'teacher' && (
         <TeacherSpace session={session} courses={courses} onRefresh={refreshAll} />

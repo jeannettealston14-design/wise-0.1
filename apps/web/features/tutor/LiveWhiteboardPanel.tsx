@@ -159,13 +159,14 @@ export function LiveWhiteboardPanel({
           <button
             type="button"
             onClick={cycleClickZoom}
-            aria-label={`Zoomer sur le schéma (${zoomPct}%)`}
             className="w-full overflow-auto rounded-lg border border-subtle bg-elevated p-3 text-left focus-visible:outline focus-visible:outline-2 focus-visible:outline-brand-600"
           >
+            <span className="block text-xs font-semibold text-brand-700 dark:text-sky-300 mb-2">
+              Zoomer sur le schéma ({zoomPct}%)
+            </span>
             <svg
               viewBox="0 0 520 150"
-              role="img"
-              aria-label={diagram.title}
+              aria-hidden="true"
               style={{ transform: `scale(${zoomPct / 100})`, transformOrigin: 'top left' }}
               className="w-full h-auto motion-reduce:transition-none"
             >
