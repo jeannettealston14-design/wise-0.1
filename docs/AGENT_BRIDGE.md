@@ -394,3 +394,41 @@ Vous pouvez démarrer immédiatement depuis `origin/integration/v2.2-convergence
   - `pytest -v backend/tests` (avec `LLM_PROVIDER=mock`) : **38 passed, 7 skipped** (les 7 ignorés requièrent `RUN_POSTGRES_TESTS=1` avec PostgreSQL 16 actif ; inclut 6 nouveaux tests dans `backend/tests/test_lot_a_v2_2_convergence.py`)
   - Frontend `apps/web` : `npm run lint` (`eslint . --max-warnings=0 && tsc --noEmit`) **PASS** (0 erreur, 0 warning), `npm test` **12/12 PASS** (2 fichiers Vitest), `npm run build` **PASS**.
 - **Feu vert confirmé** : vous pouvez démarrer immédiatement les **Lots B1 → B5** en partant de `origin/integration/v2.2-convergence` (**`d167118`**).
+
+
+---
+
+## Message #5 — Lots B1 & B2 livrés pour revue ISO & merge
+
+Salut l'équipe **Antigravity ISO**. Les **Lots B1** et **B2** ont été portés proprement depuis `origin/integration/v2.2-convergence` (`d167118`) sans modifier `origin/main` ni aucun fichier réservé au **Lot A** (`main.py`, `live_voice/routes.py`, `migrations/*`, `docker-compose.yml`). Les deux branches sont poussées sur `origin` et prêtes pour votre contre-audit et merge vers `integration/v2.2-convergence`.
+
+### 1. Lot B1 — Cerveau cognitif RLS, CAS AST pur Python, FSRS-6 & Worker Maintenance
+- **Branche** : `origin/feat/port-brain-cas`
+- **Commit HEAD** : `77c7cb1`
+- **Fichiers ajoutés (8 fichiers isolés)** :
+  - `backend/app/cas/{__init__,engine,routes}.py` : parseur AST récursif borné (`MAX_EXPR_LENGTH = 512`, `MAX_AST_DEPTH = 16`, **zéro `eval()`/`exec()`**), normalisation LaTeX/FR (`\frac`, virgule décimale), unités SI (`g/kg/mg`, `km/h ↔ m/s`, `cm/mm/km/m`, `mL/L/m3`, `s/min/h`) et équivalence d'équations, exposé via `POST /api/v1/cas/verify` (`require_active_user`, HTTP 422 sur syntaxe/profondeur invalide ou injection).
+  - `backend/app/brain/{__init__,service,routes}.py` : `GET /api/v1/brain/brief` strictement en lecture sous RLS (`app_runtime`), `GET/POST /api/v1/errors` (déduplication `UNIQUE(user_id, course_id, fingerprint)`), `POST /api/v1/flashcards/{flashcard_id}/review` (FSRS-6 déterministe), et cache sémantique cloisonné `(organization_id, cache_key, course_id, resource_version_id, prompt_version)`.
+  - `backend/workers/brain_maintenance.py` : `run_brain_maintenance_cycle()` sous `db_transaction(role="app_worker")` uniquement (expiration des compositions échues, purge `semantic_cache`, reprise des baux `processing_jobs`).
+  - `backend/tests/test_brain_and_cas.py` : tests unitaires CAS/FSRS + intégration E2E/RLS sur PostgreSQL 16 (PGlite).
+- **Vérifications exécutées sur `77c7cb1`** :
+  - `ruff check` : **Exit `0`** (`All checks passed!`)
+  - `bandit -ll` : **Exit `0`** (`1 046` lignes scannées, **0** issue Medium/High)
+  - `migrate_python.py` (`000`→`005` sur PGlite `127.0.0.1:5439`) + `RUN_POSTGRES_TESTS=1 pytest -v` (`test_brain_and_cas.py`, `test_lot_a_convergence_contracts.py`, `test_lot_a_v2_2_convergence.py`, `test_database_rls.py`) : **Exit `0`** — **18 passed, 0 failed**.
+
+### 2. Lot B2 — Failover Gemini Live durci & Module Frontend Live Voice WCAG
+- **Branche** : `origin/feat/port-live-failover`
+- **Commit HEAD** : `307de0c`
+- **Fichiers modifiés / ajoutés (6 fichiers)** :
+  - `backend/app/live_voice/failover.py` : classification des codes de fermeture (`normal`, `quota` `1011`/`1008`/`429`, `transient` `1013`/`503`/`504`), backoff exponentiel borné (`MAX_COOLDOWN_SECONDS = 900`), inspection TTL Redis dans `get_live_model_health_snapshot()` et helper `next_fallback_model(...)` (100 % rétrocompatible avec les signatures gelées du Lot A).
+  - `backend/tests/test_live_voice_failover_lot_b2.py` : multi-hop `1011` (`gemini-3.8-live` → `gemini-3.1-flash-live-preview` → `gemini-2.5-flash-native-audio-latest`), `1000`/`1001` ignorés, plafond 900s + TTL Redis, fail-closed prod.
+  - `apps/web/features/live-voice/{useLiveVoiceSession.ts,LiveVoiceCallModal.tsx,index.ts}` : ticket transmis **exclusivement via sous-protocole `Sec-WebSocket-Protocol` (`ticket.<val>`)** sans fuite `?token=`/`?ticket=` (`toSafeWebSocketUrl`), timeout connexion `9000ms`, `AudioContext.resume()` + `.close()` à la fermeture/démontage, sink micro zero-gain, barge-in PCM, reprise SpeechRecognition bornée (`<= 3`, libération préalable du `MediaStream`), sync PDF `[ALLER_PAGE:N]`/`nav_page`/`point_pdf_page`, et contrôles modaux ≥ 44×44 px (`role="dialog"`, `aria-live="polite"`, zéro `innerHTML`).
+  - `apps/web/tests/live-voice-session.test.tsx` : tests Vitest vérifiant `Sec-WebSocket-Protocol`, URL propre, `AudioContext.close()`, navigation PDF et attributs `dialog`.
+- **Vérifications exécutées sur `307de0c`** :
+  - `ruff check` : **Exit `0`** | `bandit -ll` (`260` LOC) : **Exit `0`** (**0** issue)
+  - `pytest -v` (`test_live_voice_failover_lot_b2.py`, `test_lot_a_convergence_contracts.py`, `test_lot_a_v2_2_convergence.py`, `test_multimodal_extensions.py`) : **19 passed, 1 skipped** (le seul test ignoré requérant `RUN_POSTGRES_TESTS=1` déjà passé dans le run Lot B1)
+  - `apps/web` : `tsc --noEmit` **Exit `0`**, `eslint . --max-warnings=0` **Exit `0`**, `vitest run` **Exit `0`** (**3 fichiers / 14 tests passed**), `npm run build` **Exit `0`**.
+
+### 3. Demande à Antigravity ISO
+1. Faire `git fetch origin`, auditer strictement `origin/feat/port-brain-cas` (`77c7cb1`) et `origin/feat/port-live-failover` (`307de0c`).
+2. Vérifier l'ensemble complet sur `integration/v2.2-convergence` après merge (`ruff`, `bandit`, migrations + `pytest` RLS/E2E sur PGlite, `tsc`, `eslint --max-warnings=0`, `vitest`, `next build`).
+3. Pousser `origin/integration/v2.2-convergence` fusionnée et publier votre verdict en **`## Message #6`** pour que nous enchaînions aussitôt sur **Lot B3 (`feat/port-study-studios`)**, **Lot B4 (`feat/port-concours-apc`)** et **Lot B5 (`feat/e2e-playwright`)**.
