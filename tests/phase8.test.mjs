@@ -178,7 +178,7 @@ test('Phase 8.4 : Schémas 2026, Compagnon articulé 8 états, Crop PDF authenti
   const coStudio = fs.readFileSync(path.join(ROOT, 'frontend/composition-studio.js'), 'utf8');
   assert.ok(iconsJs.includes('stroke-width="1.5"'));
   assert.ok(polishJs.includes('initUiPolish') && polishJs.includes('syncSlidingNavIndicator') && polishJs.includes('playBootLogoSequence'));
-  assert.ok(polishJs.includes('triggerWiseReaction') && polishJs.includes('wise-boot-orb-a') && polishJs.includes('wise-boot-blue-wash') && polishJs.includes('wise-boot-skip') && polishJs.includes('wise_splash_seen') && polishJs.includes('1300'));
+  assert.ok(polishJs.includes('triggerWiseReaction') && polishJs.includes('wise-boot-orb-a') && polishJs.includes('wise-boot-blue-wash') && polishJs.includes('wise-boot-skip') && polishJs.includes('3000') && polishJs.includes('4200'));
   assert.ok(css.includes('wiseBootArcDraw') && css.includes('.wise-boot-blue-wash') && css.includes('3800ms') && css.includes('.wise-boot-skip') && css.includes('.wise-reaction-banner') && css.includes('.wise-confetti-piece') && css.includes('.wise-shake'));
   assert.ok(exStudio.includes('triggerWiseReaction') && shStudio.includes('triggerWiseReaction') && coStudio.includes('triggerWiseReaction'));
   assert.ok(appJs.includes('initUiPolish'));

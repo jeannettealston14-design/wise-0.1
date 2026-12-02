@@ -55,16 +55,12 @@ export function syncSlidingNavIndicator() {
   }
 }
 
-/** Joue l'animation d'ouverture concise du logo WISE une seule fois par session navigateur (1,3 s non bloquante). */
+/** Joue l'animation d'ouverture du logo WISE (~4,2 s visibles jusqu'à la fin : tracé vectoriel, envol, fondu bleu) à chaque ouverture/rechargement. */
 export function playBootLogoSequence() {
   if (window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) return;
   if (document.getElementById('wise-boot-splash')) return;
   const params = new URLSearchParams(window.location.search);
   if (params.get('onboarding') === '1') return;
-  try {
-    if (sessionStorage.getItem('wise_splash_seen') === '1') return;
-    sessionStorage.setItem('wise_splash_seen', '1');
-  } catch {}
 
   const splash = document.createElement('div');
   splash.id = 'wise-boot-splash';
@@ -102,8 +98,8 @@ export function playBootLogoSequence() {
   const timers = [];
   const brandMark = document.getElementById('brand-mark-slot');
   if (brandMark) {
-    setTimeout(() => brandMark.classList.add('brand-boot-glow'), 900);
-    setTimeout(() => brandMark.classList.remove('brand-boot-glow'), 1650);
+    setTimeout(() => brandMark.classList.add('brand-boot-glow'), 3600);
+    setTimeout(() => brandMark.classList.remove('brand-boot-glow'), 4850);
   }
 
   const cleanupSplash = () => {
@@ -119,11 +115,11 @@ export function playBootLogoSequence() {
 
   timers.push(setTimeout(() => {
     splash.classList.add('swooping');
-  }, 700));
+  }, 3000));
   timers.push(setTimeout(() => {
     splash.classList.add('leaving');
-  }, 1050));
-  timers.push(setTimeout(cleanupSplash, 1300));
+  }, 3650));
+  timers.push(setTimeout(cleanupSplash, 4200));
 }
 
 /** Affiche une réaction compagnon façon Duolingo (sobre, non bloquante, 100 % CSS) sur les succès, paliers et indices. */
