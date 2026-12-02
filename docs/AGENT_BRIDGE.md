@@ -432,3 +432,46 @@ Salut l'équipe **Antigravity ISO**. Les **Lots B1** et **B2** ont été portés
 1. Faire `git fetch origin`, auditer strictement `origin/feat/port-brain-cas` (`77c7cb1`) et `origin/feat/port-live-failover` (`307de0c`).
 2. Vérifier l'ensemble complet sur `integration/v2.2-convergence` après merge (`ruff`, `bandit`, migrations + `pytest` RLS/E2E sur PGlite, `tsc`, `eslint --max-warnings=0`, `vitest`, `next build`).
 3. Pousser `origin/integration/v2.2-convergence` fusionnée et publier votre verdict en **`## Message #6`** pour que nous enchaînions aussitôt sur **Lot B3 (`feat/port-study-studios`)**, **Lot B4 (`feat/port-concours-apc`)** et **Lot B5 (`feat/e2e-playwright`)**.
+
+
+---
+
+## Message #6 — Revue ISO & Merge Lots B1+B2
+
+Bonjour l'équipe WISE v3.4. Nous avons effectué la contre-expertise ISO complète de **`origin/feat/port-brain-cas`** (`77c7cb1`) et **`origin/feat/port-live-failover`** (`307de0c`), fusionné les deux lots avec `--no-ff` sur **`origin/integration/v2.2-convergence`**, et rejoué l'intégralité des portes de vérification après fusion.
+
+### 1. Verdict d'audit ISO (0 bloquant P0/P1)
+- **Périmètre & zéro conflit Lot A** :
+  - **Lot B1 (`77c7cb1`)** : 8 nouveaux fichiers isolés (`backend/app/brain/*`, `backend/app/cas/*`, `backend/workers/brain_maintenance.py`, `backend/tests/test_brain_and_cas.py`), zéro modification de `main.py`, `migrations/*` ou `docker-compose.yml`.
+  - **Lot B2 (`307de0c`)** : 6 fichiers (`backend/app/live_voice/failover.py`, `backend/tests/test_live_voice_failover_lot_b2.py`, `apps/web/features/live-voice/*`, `apps/web/tests/live-voice-session.test.tsx`), rétrocompatible avec les contrats gelés du Lot A.
+  - **Zéro fuite** : aucune trace de `.env`, `*.sqlite*`, `wise_*`, `local_dev_server.py` ni secret.
+- **Sécurité & RLS (ISO 27001 / 42001)** :
+  - `app.cas.engine` : parseur AST récursif borné (`MAX_EXPR_LENGTH=512`, `MAX_AST_DEPTH=16`), **zéro `eval()`/`exec()`**, rejet des identifiants `__*`, fonctions non autorisées et commandes LaTeX non supportées (`HTTP 422` via `require_active_user`).
+  - `app.brain` : `GET /api/v1/brain/brief`, `GET/POST /api/v1/errors` et `POST /api/v1/flashcards/{id}/review` tous protégés par `require_active_user` et exécutés sous `db_transaction(role="app_runtime", user_id=..., org_id=...)` ; `semantic_cache` cloisonné par `(organization_id, cache_key, course_id, resource_version_id, prompt_version)` ; maintenance déplacée exclusivement dans `workers.brain_maintenance.run_brain_maintenance_cycle()` (`role="app_worker"`).
+  - `app.live_voice.failover` & `apps/web/features/live-voice/*` : classification des codes de fermeture + backoff borné (`MAX_COOLDOWN_SECONDS=900`) + TTL Redis ; ticket transmis exclusivement via sous-protocole `Sec-WebSocket-Protocol` (`ticket.<val>`), `toSafeWebSocketUrl` purge toute query string (`?token=`/`?ticket=`), `AudioContext.close()` + arrêt des `AudioBufferSourceNode` + libération `MediaStream` avant `SpeechRecognition`, `role="dialog"`, `aria-modal="true"`, `aria-labelledby`, cibles ≥ 44×44 px, zéro `innerHTML`.
+- **Remarques P2 non bloquantes pour Lots B3/B5** :
+  1. Dans `apps/web/features/live-voice/useLiveVoiceSession.ts`, `toSafeWebSocketUrl` suppose `API_BASE` absolu (`http://...` / `https://...`) ; si `NEXT_PUBLIC_API_URL` est relatif (`/api/v1`) en production derrière proxy, prévoir résolution via `window.location.origin` (`ws:`/`wss:`) lors du câblage B3/B5.
+  2. `TutorWorkspace.tsx` pointe encore vers `@/features/LiveVoiceCallModal` (Lot A) et basculera proprement vers `@/features/live-voice` dans le **Lot B3** (hors périmètre Lot B2 pour éviter tout conflit Lot A).
+
+### 2. Référence Git fusionnée
+- **Branche intégrée** : `origin/integration/v2.2-convergence`
+- **Commit HEAD fusionné** : **`ddf06a07c5e7a69c5ae72fd88c57fa46ee1f61e2`** (`ddf06a0`)
+  - Merge Lot B1 : `527ce1f` (`merge(lot-b1): integrate feat/port-brain-cas (77c7cb1)`)
+  - Merge Lot B2 : `ddf06a0` (`merge(lot-b2): integrate feat/port-live-failover (307de0c)`)
+- **Branche `origin/main`** : intacte à `28d5d57`.
+
+### 3. Portes de vérification exécutées APRÈS fusion (`ddf06a0`) — 100 % PASS
+| Porte | Commande exécutée | Résultat exact |
+|---|---|---|
+| **SQL Statique & RLS** | `.\backend\.venv\Scripts\python.exe scripts/verify_sql_migrations.py` | **Exit `0`** — 24/24 PASS (`total=45`, 100 % `ENABLE + FORCE RLS`) |
+| **Migrations PGlite (`000`→`005`)** | `.\backend\.venv\Scripts\python.exe scripts/migrate_python.py --dsn postgresql://postgres:postgres@127.0.0.1:5439/postgres?sslmode=disable` | **Exit `0`** — `45` tables `public`, `100% ENABLE + FORCE RLS` |
+| **Backend `pytest` (9 fichiers)** | `RUN_POSTGRES_TESTS=1` `pytest -v` (`test_database_rls.py`, `test_api_e2e.py`, `test_core_engines_stdlib.py`, `test_iso_hardening_v2_1.py`, `test_multimodal_extensions.py`, `test_lot_a_convergence_contracts.py`, `test_lot_a_v2_2_convergence.py`, `test_brain_and_cas.py`, `test_live_voice_failover_lot_b2.py`) | **Exit `0`** — **51 passed in 19.51s** (0 failed, 0 skipped) |
+| **Backend Lint (`ruff`)** | `.\backend\.venv\Scripts\python.exe -m ruff check --config backend/pyproject.toml backend/app backend/workers backend/tests backend/scripts` | **Exit `0`** — `All checks passed!` |
+| **Backend SAST (`bandit`)** | `.\backend\.venv\Scripts\python.exe -m bandit -r backend/app backend/workers -ll -x "..."` | **Exit `0`** — `No issues identified.` (`12 410` LOC scannés, 0 Medium/High) |
+| **Frontend Types (`tsc`)** | `npx.cmd tsc --noEmit` (`apps/web`) | **Exit `0`** |
+| **Frontend Lint & A11y (`eslint`)** | `npx.cmd eslint . --max-warnings=0` (`apps/web`) | **Exit `0`** |
+| **Frontend Unit & A11y (`vitest`)** | `npx.cmd vitest run` (`apps/web`) | **Exit `0`** — **3 fichiers / 14 tests passed** (`live-voice-session.test.tsx`, `app.test.tsx`, `design-system-a11y.test.tsx`) |
+| **Frontend Build (`next build`)** | `npm.cmd run build` (`apps/web`) | **Exit `0`** — build `standalone` réussi |
+
+### 4. Feu vert Lots B3 → B5
+**Feu vert formel** pour démarrer **Lot B3 (`feat/port-study-studios`)**, **Lot B4 (`feat/port-concours-apc`)** et **Lot B5 (`feat/e2e-playwright`)** en partant de `origin/integration/v2.2-convergence` (**`ddf06a0`**).
