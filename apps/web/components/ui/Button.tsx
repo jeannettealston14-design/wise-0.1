@@ -13,17 +13,17 @@ export interface ButtonProps extends React.ButtonHTMLAttributes<HTMLButtonElemen
 
 const VARIANT_CLASSES: Record<ButtonVariant, string> = {
   primary:
-    'bg-brand-600 hover:bg-brand-700 text-white shadow-sm dark:bg-indigo-600 dark:hover:bg-indigo-500',
+    'bg-brand-600 hover:bg-brand-700 text-white shadow-sm dark:bg-indigo-600 dark:hover:bg-indigo-700',
   secondary:
-    'bg-brand-50 text-brand-700 hover:bg-brand-100 dark:bg-indigo-950/70 dark:text-indigo-200 dark:hover:bg-indigo-900/70',
+    'bg-brand-50 text-brand-700 hover:bg-brand-100 dark:bg-indigo-950/80 dark:text-indigo-200 dark:hover:bg-indigo-900',
   outline:
-    'border border-slate-300 bg-elevated text-ink hover:bg-slate-50 dark:border-slate-700 dark:hover:bg-slate-800',
+    'border border-slate-300 bg-elevated text-ink hover:bg-slate-50 dark:border-slate-500 dark:hover:bg-slate-800',
   ghost:
     'text-slate-700 hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-800',
   danger:
-    'bg-red-700 hover:bg-red-800 text-white shadow-sm dark:bg-red-600 dark:hover:bg-red-500',
+    'bg-red-700 hover:bg-red-800 text-white shadow-sm dark:bg-red-700 dark:hover:bg-red-800',
   success:
-    'bg-emerald-700 hover:bg-emerald-800 text-white shadow-sm dark:bg-emerald-600 dark:hover:bg-emerald-500',
+    'bg-emerald-700 hover:bg-emerald-800 text-white shadow-sm dark:bg-emerald-700 dark:hover:bg-emerald-800',
 };
 
 const SIZE_CLASSES: Record<ButtonSize, string> = {

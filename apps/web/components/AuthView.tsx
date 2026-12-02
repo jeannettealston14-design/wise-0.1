@@ -27,7 +27,7 @@ export function AuthView({ onAuthenticated }: AuthViewProps) {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [displayName, setDisplayName] = useState('');
-  const [role, setRole] = useState<'learner' | 'teacher' | 'guardian' | 'admin'>('learner');
+  const [role, setRole] = useState<'learner' | 'teacher' | 'guardian'>('learner');
   const [countryCode, setCountryCode] = useState('CM');
   const [ageBand, setAgeBand] = useState<'under_13' | '13_15' | '16_17' | 'adult'>('adult');
   const [educationLevel, setEducationLevel] = useState('Terminale / Licence 1');
@@ -193,6 +193,7 @@ export function AuthView({ onAuthenticated }: AuthViewProps) {
               id="login-email"
               label="Adresse e-mail"
               type="email"
+              autoComplete="email"
               required
               value={email}
               onChange={(e) => setEmail(e.target.value)}
@@ -203,6 +204,7 @@ export function AuthView({ onAuthenticated }: AuthViewProps) {
               id="login-password"
               label="Mot de passe"
               type="password"
+              autoComplete="current-password"
               required
               minLength={8}
               value={password}
@@ -238,6 +240,7 @@ export function AuthView({ onAuthenticated }: AuthViewProps) {
               id="reg-name"
               label="Nom affiché"
               type="text"
+              autoComplete="name"
               required
               minLength={2}
               value={displayName}
@@ -248,6 +251,7 @@ export function AuthView({ onAuthenticated }: AuthViewProps) {
               id="reg-email"
               label="Adresse e-mail"
               type="email"
+              autoComplete="email"
               required
               value={email}
               onChange={(e) => setEmail(e.target.value)}
@@ -257,6 +261,7 @@ export function AuthView({ onAuthenticated }: AuthViewProps) {
               id="reg-password"
               label="Mot de passe (8 caractères min.)"
               type="password"
+              autoComplete="new-password"
               required
               minLength={8}
               value={password}
@@ -267,12 +272,11 @@ export function AuthView({ onAuthenticated }: AuthViewProps) {
                 id="reg-role"
                 label="Profil"
                 value={role}
-                onChange={(e) => setRole(e.target.value as 'learner' | 'teacher' | 'guardian' | 'admin')}
+                onChange={(e) => setRole(e.target.value as 'learner' | 'teacher' | 'guardian')}
               >
                 <option value="learner">Apprenant</option>
                 <option value="teacher">Enseignant</option>
                 <option value="guardian">Parent / Responsable</option>
-                <option value="admin">Administrateur (dev)</option>
               </Select>
               <Select
                 id="reg-country"
@@ -323,6 +327,7 @@ export function AuthView({ onAuthenticated }: AuthViewProps) {
               id="verif-token"
               label="Jeton de vérification e-mail"
               type="text"
+              autoComplete="one-time-code"
               required
               value={verifToken}
               onChange={(e) => setVerifToken(e.target.value)}

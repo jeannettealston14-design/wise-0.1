@@ -161,8 +161,9 @@ describe('Design System, Accessibility (WCAG 2.1 AA) & Security Flows', () => {
     expect(screen.queryByRole('button', { name: 'Administration' })).not.toBeInTheDocument();
   });
 
-  it('LiveVoiceCallModal renders accessible dialog and passes ws_ticket instead of raw JWT on WebSocket', async () => {
+  it('LiveVoiceCallModal renders accessible dialog and passes ws_ticket via subprotocol without URL tokens', async () => {
     const wsUrls: string[] = [];
+    const wsProtocols: Array<string | string[] | undefined> = [];
     class MockWebSocket {
       static OPEN = 1;
       readyState = 1;
@@ -170,8 +171,9 @@ describe('Design System, Accessibility (WCAG 2.1 AA) & Security Flows', () => {
       onmessage: ((e: MessageEvent) => void) | null = null;
       onerror: (() => void) | null = null;
       onclose: (() => void) | null = null;
-      constructor(url: string) {
+      constructor(url: string, protocols?: string | string[]) {
         wsUrls.push(url);
+        wsProtocols.push(protocols);
       }
       send = vi.fn();
       close = vi.fn();
@@ -213,8 +215,10 @@ describe('Design System, Accessibility (WCAG 2.1 AA) & Security Flows', () => {
     await waitFor(() => {
       expect(wsUrls.length).toBe(1);
     });
-    expect(wsUrls[0]).toContain('?ticket=ephemeral-ws-ticket-xyz');
+    expect(wsUrls[0]).not.toContain('?ticket=');
+    expect(wsUrls[0]).not.toContain('?token=');
     expect(wsUrls[0]).not.toContain('jwt-access-123');
+    expect(wsProtocols[0]).toEqual(['ticket.ephemeral-ws-ticket-xyz']);
 
     fireEvent.keyDown(document, { key: 'Escape' });
     await waitFor(() => {
@@ -359,5 +363,34 @@ describe('Design System, Accessibility (WCAG 2.1 AA) & Security Flows', () => {
     expect(fetchMock.mock.calls[0][1]?.credentials).toBe('include');
     expect(fetchMock.mock.calls[1][0]).toContain('/auth/refresh');
     expect(getStoredSession()?.access_token).toBe('new-jwt-999');
+  });
+
+  it('Modal keeps focus on typed input when onClose callback reference changes across renders', () => {
+    function TypingModalHarness() {
+      const [val, setVal] = useState('');
+      return (
+        <Modal open={true} onClose={() => undefined} title="Saisie stable">
+          <input aria-label="Champ stable" value={val} onChange={(e) => setVal(e.target.value)} />
+        </Modal>
+      );
+    }
+    render(<TypingModalHarness />);
+    const input = screen.getByLabelText('Champ stable');
+    input.focus();
+    expect(document.activeElement).toBe(input);
+    fireEvent.change(input, { target: { value: 'abc' } });
+    expect(document.activeElement).toBe(input);
+  });
+
+  it('AuthView enforces WCAG autoComplete attributes and excludes admin self-registration', () => {
+    render(<AuthView onAuthenticated={vi.fn()} />);
+    expect(screen.getByLabelText('Adresse e-mail')).toHaveAttribute('autocomplete', 'email');
+    expect(screen.getByLabelText('Mot de passe')).toHaveAttribute('autocomplete', 'current-password');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Créer un compte' }));
+    const roleSelect = screen.getByLabelText('Profil') as HTMLSelectElement;
+    const optionValues = Array.from(roleSelect.options).map((o) => o.value);
+    expect(optionValues).not.toContain('admin');
+    expect(screen.getByLabelText('Nom affiché')).toHaveAttribute('autocomplete', 'name');
   });
 });

@@ -445,6 +445,16 @@ resource "aws_db_subnet_group" "postgres" {
   subnet_ids = aws_subnet.private_db[*].id
 }
 
+resource "aws_db_parameter_group" "postgres" {
+  name   = "${var.project_prefix}-${var.environment}-pg16-params"
+  family = "postgres16"
+
+  parameter {
+    name  = "rds.force_ssl"
+    value = "1"
+  }
+}
+
 resource "aws_db_instance" "postgres" {
   identifier                  = "${var.project_prefix}-${var.environment}-pg16"
   engine                      = "postgres"
@@ -459,6 +469,7 @@ resource "aws_db_instance" "postgres" {
   username                    = "app_migrator"
   manage_master_user_password = true
   db_subnet_group_name        = aws_db_subnet_group.postgres.name
+  parameter_group_name        = aws_db_parameter_group.postgres.name
   vpc_security_group_ids      = [aws_security_group.rds.id]
   publicly_accessible         = false
   backup_retention_period     = 35
@@ -572,6 +583,27 @@ resource "aws_lb_listener" "https" {
   }
 }
 
+resource "aws_lb_listener_rule" "block_public_metrics" {
+  listener_arn = aws_lb_listener.https.arn
+  priority     = 5
+
+  action {
+    type = "fixed-response"
+
+    fixed_response {
+      content_type = "application/json"
+      message_body = "{\"detail\":\"Forbidden\"}"
+      status_code  = "403"
+    }
+  }
+
+  condition {
+    path_pattern {
+      values = ["/api/v1/metrics*"]
+    }
+  }
+}
+
 resource "aws_lb_listener_rule" "api" {
   listener_arn = aws_lb_listener.https.arn
   priority     = 10
@@ -628,6 +660,13 @@ resource "aws_wafv2_web_acl" "edge" {
       managed_rule_group_statement {
         name        = "AWSManagedRulesCommonRuleSet"
         vendor_name = "AWS"
+
+        rule_action_override {
+          name = "SizeRestrictions_BODY"
+          action_to_use {
+            count {}
+          }
+        }
       }
     }
     visibility_config {
@@ -817,6 +856,11 @@ resource "aws_iam_role_policy" "ecs_task_least_privilege" {
   policy = data.aws_iam_policy_document.ecs_task_least_privilege.json
 }
 
+resource "aws_iam_role" "ecs_task_web" {
+  name               = "${var.project_prefix}-${var.environment}-ecs-task-web-role"
+  assume_role_policy = data.aws_iam_policy_document.ecs_assume_role.json
+}
+
 # -----------------------------------------------------------------------------
 # 12. ECS Fargate Cluster, Task Definitions, Services & Autoscaling
 # -----------------------------------------------------------------------------
@@ -840,7 +884,7 @@ resource "aws_ecs_task_definition" "api" {
   container_definitions = jsonencode([
     {
       name      = "api"
-      image     = "${aws_ecr_repository.api.repository_url}:latest"
+      image     = "${aws_ecr_repository.api.repository_url}:${var.api_image_tag}"
       essential = true
       portMappings = [
         {
@@ -853,10 +897,15 @@ resource "aws_ecs_task_definition" "api" {
         { name = "APP_ENV", value = var.environment },
         { name = "AWS_REGION", value = var.aws_region },
         { name = "STORAGE_BACKEND", value = "s3" },
+        { name = "S3_ENDPOINT_URL", value = "" },
         { name = "S3_BUCKET_NAME", value = aws_s3_bucket.resources.bucket },
         { name = "QUEUE_BACKEND", value = "sqs" },
+        { name = "SQS_ENDPOINT_URL", value = "" },
         { name = "SQS_QUEUE_URL", value = aws_sqs_queue.ingestion.url },
         { name = "SQS_DLQ_URL", value = aws_sqs_queue.ingestion_dlq.url },
+        { name = "ANTIVIRUS_MODE", value = "clamav" },
+        { name = "TRUSTED_PROXIES", value = var.vpc_cidr },
+        { name = "CORS_ORIGINS", value = "https://${var.domain_name}" },
         { name = "WEB_CONCURRENCY", value = "2" }
       ]
       secrets = [
@@ -891,17 +940,20 @@ resource "aws_ecs_task_definition" "worker" {
   container_definitions = jsonencode([
     {
       name      = "worker"
-      image     = "${aws_ecr_repository.api.repository_url}:latest"
+      image     = "${aws_ecr_repository.api.repository_url}:${var.api_image_tag}"
       essential = true
       command   = ["python", "-m", "workers.runner"]
       environment = [
         { name = "APP_ENV", value = var.environment },
         { name = "AWS_REGION", value = var.aws_region },
         { name = "STORAGE_BACKEND", value = "s3" },
+        { name = "S3_ENDPOINT_URL", value = "" },
         { name = "S3_BUCKET_NAME", value = aws_s3_bucket.resources.bucket },
         { name = "QUEUE_BACKEND", value = "sqs" },
+        { name = "SQS_ENDPOINT_URL", value = "" },
         { name = "SQS_QUEUE_URL", value = aws_sqs_queue.ingestion.url },
-        { name = "SQS_DLQ_URL", value = aws_sqs_queue.ingestion_dlq.url }
+        { name = "SQS_DLQ_URL", value = aws_sqs_queue.ingestion_dlq.url },
+        { name = "ANTIVIRUS_MODE", value = "clamav" }
       ]
       secrets = [
         { name = "DATABASE_WORKER_URL", valueFrom = "${aws_secretsmanager_secret.app_secrets.arn}:DATABASE_WORKER_URL::" },
@@ -926,12 +978,12 @@ resource "aws_ecs_task_definition" "web" {
   cpu                      = tostring(var.web_cpu)
   memory                   = tostring(var.web_memory)
   execution_role_arn       = aws_iam_role.ecs_execution.arn
-  task_role_arn            = aws_iam_role.ecs_task.arn
+  task_role_arn            = aws_iam_role.ecs_task_web.arn
 
   container_definitions = jsonencode([
     {
       name      = "web"
-      image     = "${aws_ecr_repository.web.repository_url}:latest"
+      image     = "${aws_ecr_repository.web.repository_url}:${var.web_image_tag}"
       essential = true
       portMappings = [
         {

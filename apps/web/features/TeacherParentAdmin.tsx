@@ -2,7 +2,7 @@
 
 import React, { useCallback, useEffect, useState } from 'react';
 import { Activity, KeyRound, PlusCircle, ShieldAlert, ShieldCheck, Users } from 'lucide-react';
-import { Alert, Button, Card, Input, Select } from '@/components/ui';
+import { Alert, Button, Card, Input, Modal, Select } from '@/components/ui';
 import { apiFetch, type UserSession } from '@/lib/api';
 import type { CourseItem } from '@/features/LibraryAndViewer';
 
@@ -55,6 +55,10 @@ interface DlqJob {
   error_message: string;
 }
 
+function getErr(err: unknown, fallback: string): string {
+  return err instanceof Error && err.message ? err.message : fallback;
+}
+
 export function TeacherSpace({
   session,
   courses,
@@ -72,54 +76,95 @@ export function TeacherSpace({
   const [inviteCode, setInviteCode] = useState<string | null>(null);
   const [analytics, setAnalytics] = useState<CourseAnalytics | null>(null);
   const [feedback, setFeedback] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
 
   const createCourse = async (e: React.FormEvent) => {
     e.preventDefault();
-    const res = await apiFetch<{ id: string; title: string }>('/courses', {
-      method: 'POST',
-      token: session.access_token,
-      orgId: session.user.active_org_id,
-      body: JSON.stringify({ title, subject, education_level: level, visibility: 'private' }),
-    });
-    setSelectedCourse(res.id);
-    setTitle('');
-    setFeedback(`Cours « ${res.title} » créé.`);
-    await onRefresh();
+    setError(null);
+    setFeedback(null);
+    setBusy(true);
+    try {
+      const res = await apiFetch<{ id: string; title: string }>('/courses', {
+        method: 'POST',
+        token: session.access_token,
+        orgId: session.user.active_org_id,
+        body: JSON.stringify({ title, subject, education_level: level, visibility: 'private' }),
+      });
+      setSelectedCourse(res.id);
+      setTitle('');
+      setFeedback(`Cours « ${res.title} » créé.`);
+      await onRefresh();
+    } catch (err: unknown) {
+      setError(getErr(err, 'Impossible de créer le cours.'));
+    } finally {
+      setBusy(false);
+    }
   };
 
   const addObjective = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!selectedCourse || !objTitle.trim()) return;
-    await apiFetch(`/courses/${selectedCourse}/objectives`, {
-      method: 'POST',
-      token: session.access_token,
-      body: JSON.stringify({ title: objTitle }),
-    });
-    setObjTitle('');
-    setFeedback('Objectif pédagogique ajouté.');
-    await onRefresh();
+    setError(null);
+    setFeedback(null);
+    setBusy(true);
+    try {
+      await apiFetch(`/courses/${selectedCourse}/objectives`, {
+        method: 'POST',
+        token: session.access_token,
+        body: JSON.stringify({ title: objTitle }),
+      });
+      setObjTitle('');
+      setFeedback('Objectif pédagogique ajouté.');
+      await onRefresh();
+    } catch (err: unknown) {
+      setError(getErr(err, "Impossible d'ajouter l'objectif."));
+    } finally {
+      setBusy(false);
+    }
   };
 
   const generateInvite = async () => {
     if (!selectedCourse) return;
-    const inv = await apiFetch<{ invite_code: string }>(`/courses/${selectedCourse}/invitations`, {
-      method: 'POST',
-      token: session.access_token,
-      body: JSON.stringify({ expires_in_hours: 168, max_uses: 50 }),
-    });
-    setInviteCode(inv.invite_code);
+    setError(null);
+    setBusy(true);
+    try {
+      const inv = await apiFetch<{ invite_code: string }>(`/courses/${selectedCourse}/invitations`, {
+        method: 'POST',
+        token: session.access_token,
+        body: JSON.stringify({ expires_in_hours: 168, max_uses: 50 }),
+      });
+      setInviteCode(inv.invite_code);
+    } catch (err: unknown) {
+      setError(getErr(err, "Impossible de générer le code d'invitation."));
+    } finally {
+      setBusy(false);
+    }
   };
 
   const loadAnalytics = async () => {
     if (!selectedCourse) return;
-    const data = await apiFetch<CourseAnalytics>(`/courses/${selectedCourse}/analytics`, {
-      token: session.access_token,
-    });
-    setAnalytics(data);
+    setError(null);
+    setBusy(true);
+    try {
+      const data = await apiFetch<CourseAnalytics>(`/courses/${selectedCourse}/analytics`, {
+        token: session.access_token,
+      });
+      setAnalytics(data);
+    } catch (err: unknown) {
+      setError(getErr(err, 'Impossible de charger les statistiques de classe.'));
+    } finally {
+      setBusy(false);
+    }
   };
 
   return (
     <div className="space-y-5">
+      {error && (
+        <Alert variant="danger" className="text-xs">
+          {error}
+        </Alert>
+      )}
       {feedback && (
         <Alert variant="success" className="text-xs">
           {feedback}
@@ -159,7 +204,7 @@ export function TeacherSpace({
                 placeholder="Niveau"
               />
             </div>
-            <Button type="submit" size="sm">
+            <Button type="submit" size="sm" isLoading={busy}>
               Créer le cours
             </Button>
           </form>
@@ -193,16 +238,16 @@ export function TeacherSpace({
               placeholder="Nouvel objectif pédagogique…"
               wrapperClassName="flex-1"
             />
-            <Button type="submit" variant="outline" size="sm">
+            <Button type="submit" variant="outline" size="sm" disabled={busy}>
               Ajouter
             </Button>
           </form>
 
           <div className="flex flex-wrap gap-2">
-            <Button type="button" variant="secondary" size="sm" onClick={generateInvite}>
+            <Button type="button" variant="secondary" size="sm" disabled={busy} onClick={generateInvite}>
               Générer un code d&apos;invitation (7 j)
             </Button>
-            <Button type="button" variant="outline" size="sm" onClick={loadAnalytics}>
+            <Button type="button" variant="outline" size="sm" disabled={busy} onClick={loadAnalytics}>
               Voir progression &amp; alertes OCR
             </Button>
           </div>
@@ -249,8 +294,12 @@ export function ParentConsentSpace({ session }: { session: UserSession }) {
   const [data, setData] = useState<GuardianLinksResponse | null>(null);
   const [learnerEmail, setLearnerEmail] = useState('');
   const [msg, setMsg] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [pendingRevokeId, setPendingRevokeId] = useState<string | null>(null);
 
   const load = useCallback(async () => {
+    setError(null);
     const res = await apiFetch<GuardianLinksResponse>('/guardians/links', {
       token: session.access_token,
     });
@@ -258,39 +307,59 @@ export function ParentConsentSpace({ session }: { session: UserSession }) {
   }, [session.access_token]);
 
   useEffect(() => {
-    load().catch(() => {
-      // Handled gracefully when unlinked
+    load().catch((err: unknown) => {
+      setError(getErr(err, 'Impossible de charger les consentements parentaux.'));
     });
   }, [load]);
 
   const linkAndGrant = async (e: React.FormEvent) => {
     e.preventDefault();
-    const link = await apiFetch<{ id: string }>('/guardians/links', {
-      method: 'POST',
-      token: session.access_token,
-      body: JSON.stringify({ learner_email: learnerEmail, relationship_label: 'parent' }),
-    });
-    await apiFetch('/guardians/consents', {
-      method: 'POST',
-      token: session.access_token,
-      body: JSON.stringify({
-        learner_guardian_id: link.id,
-        consent_scope: 'all_required',
-        notice_version: 'v2.0-2026-11',
-      }),
-    });
-    setMsg('Lien activé et consentement parental vérifié enregistré.');
-    setLearnerEmail('');
-    await load();
+    setError(null);
+    setMsg(null);
+    setBusy(true);
+    try {
+      const link = await apiFetch<{ id: string }>('/guardians/links', {
+        method: 'POST',
+        token: session.access_token,
+        body: JSON.stringify({ learner_email: learnerEmail, relationship_label: 'parent' }),
+      });
+      await apiFetch('/guardians/consents', {
+        method: 'POST',
+        token: session.access_token,
+        body: JSON.stringify({
+          learner_guardian_id: link.id,
+          consent_scope: 'all_required',
+          notice_version: 'v2.0-2026-11',
+        }),
+      });
+      setMsg('Lien activé et consentement parental vérifié enregistré.');
+      setLearnerEmail('');
+      await load();
+    } catch (err: unknown) {
+      setError(getErr(err, "Échec de la création du lien ou de l'octroi du consentement."));
+    } finally {
+      setBusy(false);
+    }
   };
 
-  const revoke = async (consentId: string) => {
-    await apiFetch(`/guardians/consents/${consentId}/revoke`, {
-      method: 'POST',
-      token: session.access_token,
-    });
-    setMsg('Consentement révoqué immédiatement : les traitements IA du mineur sont bloqués.');
-    await load();
+  const confirmRevoke = async () => {
+    if (!pendingRevokeId) return;
+    setError(null);
+    setMsg(null);
+    setBusy(true);
+    try {
+      await apiFetch(`/guardians/consents/${pendingRevokeId}/revoke`, {
+        method: 'POST',
+        token: session.access_token,
+      });
+      setPendingRevokeId(null);
+      setMsg('Consentement révoqué immédiatement : les traitements IA du mineur sont bloqués.');
+      await load();
+    } catch (err: unknown) {
+      setError(getErr(err, 'Impossible de révoquer ce consentement.'));
+    } finally {
+      setBusy(false);
+    }
   };
 
   return (
@@ -303,6 +372,11 @@ export function ParentConsentSpace({ session }: { session: UserSession }) {
         {data?.notice?.summary ||
           "Au MVP, l'espace parent gère exclusivement les notices, l'octroi et la révocation du consentement (pas de lecture automatique des conversations privées de l'élève)."}
       </p>
+      {error && (
+        <Alert variant="danger" className="text-xs">
+          {error}
+        </Alert>
+      )}
       {msg && (
         <Alert variant="success" className="text-xs">
           {msg}
@@ -321,7 +395,7 @@ export function ParentConsentSpace({ session }: { session: UserSession }) {
             placeholder="E-mail du compte apprenant mineur"
             wrapperClassName="flex-1 min-w-[220px]"
           />
-          <Button type="submit" size="sm">
+          <Button type="submit" size="sm" isLoading={busy}>
             Lier &amp; accorder le consentement
           </Button>
         </form>
@@ -344,8 +418,9 @@ export function ParentConsentSpace({ session }: { session: UserSession }) {
                 type="button"
                 variant="outline"
                 size="sm"
-                onClick={() => revoke(c.id)}
-                className="border-red-300 text-red-700 hover:bg-red-50 dark:border-red-800 dark:text-red-300 dark:hover:bg-red-950/50"
+                disabled={busy}
+                onClick={() => setPendingRevokeId(c.id)}
+                className="border-red-300 text-red-700 hover:bg-red-50 dark:border-red-700 dark:text-red-300 dark:hover:bg-red-950/60"
               >
                 Révoquer
               </Button>
@@ -353,6 +428,38 @@ export function ParentConsentSpace({ session }: { session: UserSession }) {
           </div>
         ))}
       </div>
+
+      <Modal
+        open={pendingRevokeId !== null}
+        onClose={() => !busy && setPendingRevokeId(null)}
+        title="Confirmer la révocation du consentement"
+        description="Cette action bloque immédiatement tous les traitements IA pour ce compte mineur."
+        maxWidthClass="max-w-md"
+      >
+        <div className="p-5 space-y-4 text-sm text-muted">
+          <p>Voulez-vous vraiment révoquer ce consentement parental (F-017) ?</p>
+          <div className="flex justify-end gap-2">
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={busy}
+              onClick={() => setPendingRevokeId(null)}
+            >
+              Annuler
+            </Button>
+            <Button
+              type="button"
+              variant="danger"
+              size="sm"
+              isLoading={busy}
+              onClick={() => void confirmRevoke()}
+            >
+              Confirmer la révocation
+            </Button>
+          </div>
+        </div>
+      </Modal>
     </Card>
   );
 }
@@ -361,8 +468,11 @@ export function AdminSpace({ session }: { session: UserSession }) {
   const [overview, setOverview] = useState<AdminOverview | null>(null);
   const [audit, setAudit] = useState<AuditEvent[]>([]);
   const [dlq, setDlq] = useState<DlqJob[]>([]);
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
 
   const load = useCallback(async () => {
+    setError(null);
     const [ov, au, dj] = await Promise.all([
       apiFetch<AdminOverview>('/admin/overview', { token: session.access_token }),
       apiFetch<{ events?: AuditEvent[] }>('/admin/audit?limit=25', { token: session.access_token }),
@@ -374,18 +484,31 @@ export function AdminSpace({ session }: { session: UserSession }) {
   }, [session.access_token]);
 
   useEffect(() => {
-    load().catch(() => {
-      // Handled gracefully when unauthorized
+    load().catch((err: unknown) => {
+      setError(getErr(err, "Impossible de charger les données d'administration."));
     });
   }, [load]);
 
   const retryJob = async (jobId: string) => {
-    await apiFetch(`/admin/dlq/${jobId}/retry`, { method: 'POST', token: session.access_token });
-    await load();
+    setError(null);
+    setBusy(true);
+    try {
+      await apiFetch(`/admin/dlq/${jobId}/retry`, { method: 'POST', token: session.access_token });
+      await load();
+    } catch (err: unknown) {
+      setError(getErr(err, 'Impossible de relancer ce job DLQ.'));
+    } finally {
+      setBusy(false);
+    }
   };
 
   return (
     <div className="space-y-5">
+      {error && (
+        <Alert variant="danger" className="text-xs">
+          {error}
+        </Alert>
+      )}
       {overview && (
         <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
           <Card padding="sm">
@@ -431,7 +554,13 @@ export function AdminSpace({ session }: { session: UserSession }) {
                   </p>
                   <p className="text-red-700 dark:text-red-400">{j.error_message}</p>
                 </div>
-                <Button type="button" variant="outline" size="sm" onClick={() => retryJob(j.id)}>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  disabled={busy}
+                  onClick={() => void retryJob(j.id)}
+                >
                   Relancer
                 </Button>
               </div>

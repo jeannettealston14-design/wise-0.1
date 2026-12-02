@@ -129,3 +129,15 @@ variable "web_max_capacity" {
   type    = number
   default = 8
 }
+
+variable "api_image_tag" {
+  type        = string
+  default     = "v2.2.0"
+  description = "Immutable container image tag for API and Worker ECR images."
+}
+
+variable "web_image_tag" {
+  type        = string
+  default     = "v2.2.0"
+  description = "Immutable container image tag for Web ECR image."
+}

@@ -3,7 +3,7 @@ import './globals.css';
 import { ServiceWorkerRegister } from '@/components/ServiceWorkerRegister';
 
 export const metadata: Metadata = {
-  title: 'Agent Pédagogique Multimodal v2.0',
+  title: 'Agent Pédagogique Multimodal v2.2',
   description:
     'Tuteur pédagogique ancré dans vos supports de cours versionnés, citations SourceBlock vérifiables et maîtrise mesurée.',
   manifest: '/manifest.json',
@@ -15,9 +15,14 @@ export const viewport: Viewport = {
   initialScale: 1,
 };
 
+const THEME_INIT_SCRIPT = `(function(){try{var t=localStorage.getItem('apm_theme');if(t==='dark'||(!t&&window.matchMedia('(prefers-color-scheme:dark)').matches)){document.documentElement.classList.add('dark');}}catch(e){}})();`;
+
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
     <html lang="fr" suppressHydrationWarning>
+      <head>
+        <script dangerouslySetInnerHTML={{ __html: THEME_INIT_SCRIPT }} />
+      </head>
       <body className="min-h-screen bg-surface text-ink">
         <a
           href="#main-content"

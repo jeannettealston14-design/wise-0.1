@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useCallback, useEffect, useState } from 'react';
-import { ArrowRight, BookOpen, GraduationCap, KeyRound, TrendingUp } from 'lucide-react';
+import { ArrowRight, BookOpen, GraduationCap, KeyRound, RotateCcw, ShieldCheck, TrendingUp } from 'lucide-react';
 import { AppShell, type ActiveTab } from '@/components/AppShell';
 import { AuthView } from '@/components/AuthView';
 import { Alert, Button, Card, Input } from '@/components/ui';
@@ -12,6 +12,7 @@ import { TutorWorkspace } from '@/features/TutorWorkspace';
 import {
   apiFetch,
   getStoredSession,
+  onSessionExpired,
   saveSession,
   type MasteryObjective,
   type UserSession,
@@ -28,11 +29,25 @@ export default function HomePage() {
   const [resources, setResources] = useState<ResourceItem[]>([]);
   const [mastery, setMastery] = useState<MasteryObjective[]>([]);
   const [reviews, setReviews] = useState<ReviewItem[]>([]);
+  const [loadingData, setLoadingData] = useState<boolean>(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [llmSimulated, setLlmSimulated] = useState<boolean>(false);
   const [joinCode, setJoinCode] = useState('');
   const [joinMessage, setJoinMessage] = useState<{ text: string; variant: 'success' | 'danger' } | null>(
     null
   );
+
+  const resetAppState = useCallback(() => {
+    setCourses([]);
+    setResources([]);
+    setMastery([]);
+    setReviews([]);
+    setJoinCode('');
+    setJoinMessage(null);
+    setLoadError(null);
+    setLoadingData(false);
+    setActiveTab('dashboard');
+  }, []);
 
   useEffect(() => {
     const stored = getStoredSession();
@@ -42,42 +57,78 @@ export default function HomePage() {
       .catch(() => {
         // Ignore offline health probe failure
       });
-  }, []);
+    return onSessionExpired(() => {
+      setSession(null);
+      resetAppState();
+    });
+  }, [resetAppState]);
 
   const refreshAll = useCallback(async () => {
     if (!session) return;
-    try {
-      const [c, r, m, rev] = await Promise.all([
-        apiFetch<{ courses?: CourseItem[] }>('/courses', {
-          token: session.access_token,
-          orgId: session.user.active_org_id,
-        }),
-        apiFetch<{ resources?: ResourceItem[] }>('/resources', {
-          token: session.access_token,
-          orgId: session.user.active_org_id,
-        }),
-        apiFetch<{ objectives?: MasteryObjective[] }>('/mastery', {
-          token: session.access_token,
-          orgId: session.user.active_org_id,
-        }),
-        apiFetch<{ reviews?: ReviewItem[] }>('/mastery/reviews', {
-          token: session.access_token,
-          orgId: session.user.active_org_id,
-        }),
-      ]);
-      setCourses(c.courses || []);
-      setResources(r.resources || []);
-      setMastery(m.objectives || []);
-      setReviews(rev.reviews || []);
-    } catch {
-      // Handled gracefully when unauthenticated or guardian-only role
+    if (session.user.platform_role === 'guardian') {
+      setLoadingData(false);
+      setLoadError(null);
+      return;
     }
+    setLoadingData(true);
+    setLoadError(null);
+    const results = await Promise.allSettled([
+      apiFetch<{ courses?: CourseItem[] }>('/courses', {
+        token: session.access_token,
+        orgId: session.user.active_org_id,
+      }),
+      apiFetch<{ resources?: ResourceItem[] }>('/resources', {
+        token: session.access_token,
+        orgId: session.user.active_org_id,
+      }),
+      apiFetch<{ objectives?: MasteryObjective[] }>('/mastery', {
+        token: session.access_token,
+        orgId: session.user.active_org_id,
+      }),
+      apiFetch<{ reviews?: ReviewItem[] }>('/mastery/reviews', {
+        token: session.access_token,
+        orgId: session.user.active_org_id,
+      }),
+    ]);
+
+    const [cRes, rRes, mRes, revRes] = results;
+    let failureCount = 0;
+    let firstError = '';
+
+    if (cRes.status === 'fulfilled') setCourses(cRes.value.courses || []);
+    else {
+      failureCount += 1;
+      firstError = cRes.reason instanceof Error ? cRes.reason.message : 'Erreur chargement cours.';
+    }
+
+    if (rRes.status === 'fulfilled') setResources(rRes.value.resources || []);
+    else {
+      failureCount += 1;
+      if (!firstError) firstError = rRes.reason instanceof Error ? rRes.reason.message : 'Erreur chargement supports.';
+    }
+
+    if (mRes.status === 'fulfilled') setMastery(mRes.value.objectives || []);
+    else {
+      failureCount += 1;
+      if (!firstError) firstError = mRes.reason instanceof Error ? mRes.reason.message : 'Erreur chargement maîtrise.';
+    }
+
+    if (revRes.status === 'fulfilled') setReviews(revRes.value.reviews || []);
+    else {
+      failureCount += 1;
+      if (!firstError) firstError = revRes.reason instanceof Error ? revRes.reason.message : 'Erreur chargement rappels.';
+    }
+
+    if (failureCount > 0) {
+      setLoadError(firstError || 'Impossible de charger certaines données de votre espace.');
+    }
+    setLoadingData(false);
   }, [session]);
 
   useEffect(() => {
     if (session) {
       if (session.user.platform_role === 'guardian') setActiveTab('parent');
-      refreshAll();
+      void refreshAll();
     }
   }, [session, refreshAll]);
 
@@ -92,6 +143,7 @@ export default function HomePage() {
     }
     saveSession(null);
     setSession(null);
+    resetAppState();
   };
 
   const handleJoinCourse = async (e: React.FormEvent) => {
@@ -118,6 +170,8 @@ export default function HomePage() {
     return <AuthView onAuthenticated={(s) => setSession(s)} />;
   }
 
+  const isGuardian = session.user.platform_role === 'guardian';
+
   return (
     <AppShell
       session={session}
@@ -126,7 +180,22 @@ export default function HomePage() {
       onLogout={handleLogout}
       llmSimulated={llmSimulated}
     >
-      {activeTab === 'dashboard' && (
+      {activeTab === 'dashboard' && isGuardian && (
+        <Card className="space-y-4">
+          <h2 className="text-lg font-bold text-ink flex items-center gap-2">
+            <ShieldCheck className="h-5 w-5 text-brand-600 dark:text-indigo-400" aria-hidden="true" />
+            Espace Responsable Légal
+          </h2>
+          <p className="text-sm text-muted">
+            Votre compte responsable est dédié à la gestion et au suivi du consentement parental (F-017).
+          </p>
+          <Button type="button" onClick={() => setActiveTab('parent')}>
+            Ouvrir la gestion du consentement parental <ArrowRight className="h-4 w-4" aria-hidden="true" />
+          </Button>
+        </Card>
+      )}
+
+      {activeTab === 'dashboard' && !isGuardian && (
         <div className="space-y-6">
           <div className="rounded-2xl bg-gradient-to-r from-brand-700 to-indigo-600 text-white p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
             <div className="space-y-1">
@@ -145,6 +214,16 @@ export default function HomePage() {
             </Button>
           </div>
 
+          {loadError && (
+            <Alert variant="danger" className="flex flex-wrap items-center justify-between gap-3 text-xs">
+              <span>{loadError}</span>
+              <Button type="button" variant="outline" size="sm" onClick={() => void refreshAll()}>
+                <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
+                Réessayer
+              </Button>
+            </Alert>
+          )}
+
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
             <button
               type="button"
@@ -152,7 +231,9 @@ export default function HomePage() {
               className="text-left rounded-2xl border border-subtle bg-elevated p-5 hover:border-brand-600 transition"
             >
               <BookOpen className="h-5 w-5 text-brand-600 dark:text-indigo-400" aria-hidden="true" />
-              <p className="mt-3 text-2xl font-bold text-ink">{resources.length}</p>
+              <p className="mt-3 text-2xl font-bold text-ink">
+                {loadingData ? '…' : loadError ? '—' : resources.length}
+              </p>
               <p className="text-xs text-muted">Supports versionnés indexés</p>
             </button>
             <button
@@ -161,7 +242,9 @@ export default function HomePage() {
               className="text-left rounded-2xl border border-subtle bg-elevated p-5 hover:border-brand-600 transition"
             >
               <GraduationCap className="h-5 w-5 text-brand-600 dark:text-indigo-400" aria-hidden="true" />
-              <p className="mt-3 text-2xl font-bold text-ink">{courses.length}</p>
+              <p className="mt-3 text-2xl font-bold text-ink">
+                {loadingData ? '…' : loadError ? '—' : courses.length}
+              </p>
               <p className="text-xs text-muted">Cours accessibles</p>
             </button>
             <button
@@ -171,7 +254,11 @@ export default function HomePage() {
             >
               <TrendingUp className="h-5 w-5 text-emerald-700 dark:text-emerald-400" aria-hidden="true" />
               <p className="mt-3 text-2xl font-bold text-ink">
-                {mastery.filter((m) => m.mastery_state === 'mastered').length} / {mastery.length}
+                {loadingData
+                  ? '…'
+                  : loadError
+                  ? '—'
+                  : `${mastery.filter((m) => m.mastery_state === 'mastered').length} / ${mastery.length}`}
               </p>
               <p className="text-xs text-muted">Objectifs maîtrisés</p>
             </button>
@@ -203,7 +290,7 @@ export default function HomePage() {
         </div>
       )}
 
-      {activeTab === 'library' && (
+      {activeTab === 'library' && !isGuardian && (
         <LibraryAndViewer
           session={session}
           courses={courses}
@@ -212,7 +299,7 @@ export default function HomePage() {
         />
       )}
 
-      {activeTab === 'tutor' && (
+      {activeTab === 'tutor' && !isGuardian && (
         <TutorWorkspace
           session={session}
           courses={courses}
@@ -221,7 +308,7 @@ export default function HomePage() {
         />
       )}
 
-      {(activeTab === 'assessments' || activeTab === 'mastery') && (
+      {(activeTab === 'assessments' || activeTab === 'mastery') && !isGuardian && (
         <AssessmentsAndMastery
           session={session}
           courses={courses}

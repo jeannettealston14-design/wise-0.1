@@ -13,7 +13,7 @@ services:
       - ./backend/migrations:/migrations:ro
       - ./infrastructure/docker/postgres/init-all.sh:/docker-entrypoint-initdb.d/01-init-all.sh:ro
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER:-postgres} -d $${POSTGRES_DB:-agent_pedagogique} && [ \"$$(psql -U $${POSTGRES_USER:-postgres} -d $${POSTGRES_DB:-agent_pedagogique} -tAc 'SELECT count(*) >= 46 FROM information_schema.tables WHERE table_schema = chr(39)||$$public$$||chr(39) AND table_type = chr(39)||$$BASE TABLE$$||chr(39)')\" = t ]"]
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER:-postgres} -d $${POSTGRES_DB:-agent_pedagogique} && [ \"$$(psql -U $${POSTGRES_USER:-postgres} -d $${POSTGRES_DB:-agent_pedagogique} -tAc 'SELECT count(*) >= 45 FROM information_schema.tables WHERE table_schema = chr(39)||$$public$$||chr(39) AND table_type = chr(39)||$$BASE TABLE$$||chr(39)')\" = t ]"]
       interval: 5s
       timeout: 5s
       retries: 20

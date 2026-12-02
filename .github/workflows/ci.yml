@@ -1,8 +1,8 @@
-name: CI — Agent Pedagogique Multimodal v2.1
+name: CI — Agent Pedagogique Multimodal v2.2
 
 on:
   push:
-    branches: [main, develop, integration/v2.2-convergence]
+    branches: [main, develop, "integration/*"]
   pull_request:
 
 permissions:
@@ -25,6 +25,15 @@ jobs:
           --health-interval 5s
           --health-timeout 5s
           --health-retries 10
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
     steps:
       - uses: actions/checkout@v4
 
@@ -32,7 +41,7 @@ jobs:
         with:
           python-version: "3.12"
           cache: "pip"
-          cache-dependency-path: backend/requirements.txt
+          cache-dependency-path: backend/requirements*.txt
 
       - name: Install system tools (psql, ffmpeg, tesseract, libmagic)
         run: |
@@ -47,8 +56,7 @@ jobs:
       - name: Install backend dependencies & security tools
         run: |
           python -m pip install --upgrade pip
-          pip install -r backend/requirements.txt
-          pip install bandit pip-audit pytest-cov
+          pip install -r backend/requirements-dev.txt
 
       - name: Run Ruff lint
         run: ruff check backend/app backend/workers backend/tests
@@ -67,16 +75,26 @@ jobs:
       - name: Verify SQL & RLS static invariants
         run: python scripts/verify_sql_migrations.py
 
-      - name: Run pytest suite with coverage (PostgreSQL 16 + RLS + E2E + Multimodal)
+      - name: Run pytest suite with coverage (PostgreSQL 16 + Redis + RLS + E2E)
         env:
           PYTHONPATH: backend
           RUN_POSTGRES_TESTS: "1"
+          REDIS_URL: redis://localhost:6379/0
           DATABASE_URL: postgresql://app_runtime:change_me_runtime@localhost:5432/agent_pedagogique
           DATABASE_WORKER_URL: postgresql://app_worker:change_me_worker@localhost:5432/agent_pedagogique
           DATABASE_ADMIN_URL: postgresql://app_admin:change_me_admin@localhost:5432/agent_pedagogique
           DATABASE_MIGRATOR_URL: postgresql://postgres:postgres@localhost:5432/agent_pedagogique
           LLM_PROVIDER: mock
-        run: pytest -v --cov=app backend/tests
+        run: pytest -v --cov=app --cov-fail-under=70 backend/tests
+
+      - name: Verify PostgreSQL backup & restore drill
+        env:
+          DATABASE_MIGRATOR_URL: postgresql://postgres:postgres@localhost:5432/agent_pedagogique
+          BACKUP_DIR: /tmp/apm-ci-backups
+          MIN_EXPECTED_TABLES: "45"
+        run: |
+          bash scripts/backup_pg.sh
+          bash scripts/verify_restore_pg.sh
 
   frontend:
     runs-on: ubuntu-latest

@@ -8,7 +8,7 @@ set -euo pipefail
 
 BACKUP_DIR="${BACKUP_DIR:-./backups}"
 BASE_DSN="${DATABASE_MIGRATOR_URL:-postgresql://postgres:postgres@localhost:5432/agent_pedagogique}"
-MIN_TABLES="${MIN_EXPECTED_TABLES:-39}"
+MIN_TABLES="${MIN_EXPECTED_TABLES:-45}"
 
 BACKUP_FILE="${1:-}"
 if [ -z "$BACKUP_FILE" ]; then

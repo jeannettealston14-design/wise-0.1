@@ -65,6 +65,24 @@ export class ApiError extends Error {
 
 let memorySession: UserSession | null = null;
 let refreshInFlight: Promise<UserSession | null> | null = null;
+const sessionExpiredListeners = new Set<() => void>();
+
+export function onSessionExpired(listener: () => void): () => void {
+  sessionExpiredListeners.add(listener);
+  return () => {
+    sessionExpiredListeners.delete(listener);
+  };
+}
+
+function notifySessionExpired(): void {
+  for (const listener of sessionExpiredListeners) {
+    try {
+      listener();
+    } catch {
+      // Ignore listener errors
+    }
+  }
+}
 
 export function getStoredSession(): UserSession | null {
   if (memorySession) return memorySession;
@@ -92,7 +110,13 @@ export function saveSession(session: UserSession | null): void {
     if (!session) {
       window.sessionStorage.removeItem(SESSION_STORAGE_KEY);
       if ('serviceWorker' in navigator && navigator.serviceWorker.controller) {
-        navigator.serviceWorker.controller.postMessage({ type: 'CLEAR_USER_CACHE' });
+        navigator.serviceWorker.controller.postMessage({ type: 'CLEAR_CACHES' });
+      }
+      if ('caches' in window) {
+        caches
+          .keys()
+          .then((keys) => Promise.all(keys.map((k) => caches.delete(k))))
+          .catch(() => undefined);
       }
     } else {
       window.sessionStorage.setItem(SESSION_STORAGE_KEY, JSON.stringify(session));
@@ -105,6 +129,8 @@ export function saveSession(session: UserSession | null): void {
 async function performRefresh(): Promise<UserSession | null> {
   const current = getStoredSession();
   if (!current?.refresh_token) {
+    saveSession(null);
+    notifySessionExpired();
     return null;
   }
   if (refreshInFlight) {
@@ -121,11 +147,13 @@ async function performRefresh(): Promise<UserSession | null> {
       });
       if (!res.ok) {
         saveSession(null);
+        notifySessionExpired();
         return null;
       }
       const data = (await res.json()) as Partial<UserSession>;
       if (!data?.access_token) {
         saveSession(null);
+        notifySessionExpired();
         return null;
       }
       const updated: UserSession = {

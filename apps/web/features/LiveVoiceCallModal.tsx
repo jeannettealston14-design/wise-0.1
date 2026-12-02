@@ -64,18 +64,10 @@ type WindowWithSpeech = Window & {
   webkitAudioContext?: typeof AudioContext;
 };
 
-function toWebSocketUrl(
-  httpBase: string,
-  wsPath: string,
-  wsTicket?: string | null,
-  fallbackToken?: string
-): string {
+function toWebSocketUrl(httpBase: string, wsPath: string): string {
   const origin = httpBase.replace(/\/api\/v1\/?$/, '');
   const wsOrigin = origin.replace(/^http/, 'ws');
-  if (wsTicket) {
-    return `${wsOrigin}${wsPath}?ticket=${encodeURIComponent(wsTicket)}`;
-  }
-  return `${wsOrigin}${wsPath}?token=${encodeURIComponent(fallbackToken || '')}`;
+  return `${wsOrigin}${wsPath}`;
 }
 
 export function LiveVoiceCallModal({
@@ -104,6 +96,7 @@ export function LiveVoiceCallModal({
   const wsRef = useRef<WebSocket | null>(null);
   const recognitionRef = useRef<SpeechRecognitionInstance | null>(null);
   const audioCtxRef = useRef<AudioContext | null>(null);
+  const activeSourcesRef = useRef<Set<AudioBufferSourceNode>>(new Set());
   const mediaStreamRef = useRef<MediaStream | null>(null);
   const playQueueTimeRef = useRef<number>(0);
 
@@ -111,6 +104,15 @@ export function LiveVoiceCallModal({
     if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
       window.speechSynthesis.cancel();
     }
+    for (const src of activeSourcesRef.current) {
+      try {
+        src.stop();
+        src.disconnect();
+      } catch {
+        // Ignore already-stopped source
+      }
+    }
+    activeSourcesRef.current.clear();
     playQueueTimeRef.current = 0;
     setSpeaking(false);
   }, []);
@@ -148,11 +150,13 @@ export function LiveVoiceCallModal({
     const source = ctx.createBufferSource();
     source.buffer = audioBuffer;
     source.connect(ctx.destination);
+    activeSourcesRef.current.add(source);
     const startAt = Math.max(ctx.currentTime, playQueueTimeRef.current);
     source.start(startAt);
     playQueueTimeRef.current = startAt + audioBuffer.duration;
     setSpeaking(true);
     source.onended = () => {
+      activeSourcesRef.current.delete(source);
       if (ctx.currentTime >= playQueueTimeRef.current - 0.05) setSpeaking(false);
     };
   };
@@ -167,6 +171,10 @@ export function LiveVoiceCallModal({
     recognitionRef.current = null;
     mediaStreamRef.current?.getTracks().forEach((t) => t.stop());
     mediaStreamRef.current = null;
+    if (audioCtxRef.current) {
+      audioCtxRef.current.close().catch(() => undefined);
+      audioCtxRef.current = null;
+    }
     wsRef.current?.close();
     wsRef.current = null;
     setListening(false);
@@ -193,17 +201,15 @@ export function LiveVoiceCallModal({
           support_only: supportOnly,
         }),
       });
+      if (!created.ws_ticket) {
+        throw new Error("Ticket WebSocket manquant : connexion vocale impossible de manière sécurisée.");
+      }
       setLiveSessionId(created.session_id);
       setProviderLabel(created.provider);
       setIsSimulated(Boolean(created.is_simulated));
 
-      const wsUrl = toWebSocketUrl(
-        API_BASE,
-        created.ws_path,
-        created.ws_ticket,
-        session.access_token
-      );
-      const ws = new WebSocket(wsUrl);
+      const wsUrl = toWebSocketUrl(API_BASE, created.ws_path);
+      const ws = new WebSocket(wsUrl, [`ticket.${created.ws_ticket}`]);
       wsRef.current = ws;
 
       ws.onopen = () => {
@@ -488,7 +494,7 @@ export function LiveVoiceCallModal({
 
       {/* Call Controls */}
       <div className="border-t border-subtle p-4 bg-elevated space-y-3">
-        {callState === 'connected' && (
+        {liveSessionId !== null && (
           <form
             onSubmit={(e) => {
               e.preventDefault();

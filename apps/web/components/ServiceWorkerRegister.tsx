@@ -7,7 +7,7 @@ export function ServiceWorkerRegister() {
     if (
       typeof window === 'undefined' ||
       !('serviceWorker' in navigator) ||
-      process.env.NODE_ENV === 'test' ||
+      process.env.NODE_ENV !== 'production' ||
       typeof (globalThis as Record<string, unknown>).vitest !== 'undefined'
     ) {
       return;
