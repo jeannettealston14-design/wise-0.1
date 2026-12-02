@@ -1,0 +1,4 @@
+"postgres" "${POSTGRES_PASSWORD}"
+"app_runtime" "${APP_RUNTIME_PASSWORD}"
+"app_worker" "${APP_WORKER_PASSWORD}"
+"app_admin" "${APP_ADMIN_PASSWORD}"

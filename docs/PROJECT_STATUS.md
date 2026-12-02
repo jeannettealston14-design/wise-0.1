@@ -1,30 +1,41 @@
-# État d'Avancement du Projet — Agent Pédagogique Multimodal v2.0
+# État d'Avancement du Projet — Agent Pédagogique Multimodal v2.1
 
-Date de mise à jour : 24 novembre 2026
+Date de mise à jour : 02 décembre 2026
 
-> Règle stricte de contrôle qualité (§16) :
-> - **PASS** : fonctionnalité implémentée ET validée par des tests exécutés avec succès.
-> - **PARTIAL** : fonctionnalité implémentée mais validation complète en attente d'infrastructure externe (PostgreSQL 16+ / Docker / PyPI / npm / k6 bloqués ou absents sur ce poste).
-> - **FAIL** : fonctionnalité absente ou test en échec.
+> Règle stricte d'audit :
+> - **PASS** : vérifié par exécution réelle et reproductible sur ce poste le 02/12/2026.
+> - **PARTIAL** : implémenté et testé côté code/contrat, validation complémentaire dépendante d'un outil ou environnement externe absent localement.
+> - **NON VÉRIFIABLE LOCALEMENT** : non exécutable sans infrastructure staging, LLM externe en production ou protocole humain terrain.
 
-## Tableau de bord réel des phases
+## 1. Architecture unifiée (Décision utilisateur confirmée)
 
-| Phase | Intitulé | État honnête | Preuves exécutées & Reste à valider |
-|---|---|---|---|
-| **Phase 0** | Audit initial & Cadrage | **PASS** | 6 documents de référence lus et copiés dans `docs/reference/`, 3 diagrammes extraits (`architecture_v2.png`, `lineage_v2.png`, `mcd_v2.png`), 9 anomalies SQL/RLS/CDC documentées (`docs/KNOWN_ISSUES.md`, `docs/DECISIONS.md`). |
-| **Phase 1** | Fondation technique | **PARTIAL** | Monorepo complet créé (`apps/web/`, `backend/`, `infrastructure/`, `scripts/`, `tests/`, `docs/`), `docker-compose.yml`, Dockerfiles, `.env.example`, `Makefile`. *Blocage poste local* : `docker` absent et connexion HTTPS sortante vers PyPI/npm réinitialisée par le réseau local (`ConnectionResetError 10054` / timeout TLS). |
-| **Phase 2** | Base de données & Sécurité RLS | **PARTIAL** | `000_create_roles.sql`, `001` (30 tables), `002` (37 tables), `003_v2_0_1_p0_hardening.sql` (39 tables, D-21..D-29) écrits ; **16/16 checks statiques SQL/RLS PASS** (`scripts/verify_sql_migrations.py`). *Reste* : exécution réelle sur PostgreSQL 16+ (`pytest backend/tests/test_database_rls.py`, configuré dans CI et Docker). |
-| **Phase 3** | Frontend Next.js & Comptes / Cours | **PARTIAL** | 100 % des composants frontend (`AuthView`, `AppShell`, `TutorWorkspace`, `LibraryAndViewer`, `AssessmentsAndMastery`, `TeacherSpace`, `ParentConsentSpace`, `AdminSpace`) + API Identity/Orgs/Courses implémentés ; **18/18 checks statiques frontend + AST backend PASS** ; sécurité scrypt/consentement pays **PASS**. *Reste* : `npm install && npm test && npm run build` sur un hôte avec accès npm. |
-| **Phase 4** | Documents, Ingestion, OCR & SourceBlocks | **PARTIAL** | Pipeline asynchrone idempotent (`ingestion/pipeline.py`, `workers/runner.py`), Document Analyst (PDF/DOCX/PPTX/TXT/MD + quarantaine EICAR/VBA + XLSX P1), Vision OCR (seuils 0,85/0,70/<0,70/NULL) et Chunker (`resource_chunk_blocks`) implémentés ; tests stdlib quarantaine/Markdown/OCR/chunking **PASS**. *Reste* : tests binaires `pypdf`/`python-docx`/`python-pptx`/`Pillow` + Tesseract après `pip install`. |
-| **Phase 5** | IA, RAG hybride, Citations & SSE | **PARTIAL** | Hybrid Retriever (SQL FTS `french` + pgvector 1536d + RRF + rerank 45/30/15/10), LLM Gateway (OpenAI + `mock-pedagogical-v2` explicite + circuit breaker), Verifier & Safety Critic, Orchestrator & SSE streaming implémentés ; **10/10 scénarios corpus IA + Recall@5 ≥ 90 % + Précision ≥ 95 % + Non-sourcé ≤ 2 % PASS** en exécution locale. *Reste* : exécution intégrée contre pgvector/PostgreSQL 16+. |
-| **Phase 6** | Professeur IA, Évaluations & Mastery | **PASS** (moteurs métier) / **PARTIAL** (E2E DB) | Mastery Engine exact (§8.4, 5 états, anti-gonflement, DAG prérequis, remédiation 3 étapes, J+1/J+3/J+7), Pedagogy Tutor (3 modes + socratique) et Assessment Engine (items sourcés, notation déterministe + grille) **100 % PASS** en tests exécutés (`test_core_engines_stdlib.py`, 17/17 OK en 0,40 s). |
-| **Phase 7** | Espaces Enseignant, Parent & Admin | **PARTIAL** | Routes API (`courses/analytics`, `guardians/*`, `admin/*`, `billing/quota`, `notifications`) et interfaces Next.js complètes implémentées et vérifiées statiquement (AST + frontend static verifier). *Reste* : tests E2E HTTP avec FastAPI + PostgreSQL 16+. |
-| **Phase 8** | Industrialisation, Charge & Recette | **PARTIAL** | Terraform AWS (`eu-west-3`), CI GitHub Actions (`.github/workflows/ci.yml`), runbook incident, alertes Prometheus, scripts de migration/backup/vérification, corpus non confidentiel, scripts k6 (5 000 sessions, 300 req/s, 4 h endurance) et tous les rapports livrés. *Reste* : exécution k6 en staging, test d'intrusion, pilote pédagogique J+7 (≥ 30 apprenants). |
+- **Produit officiel unifié** : `apps/web/app/page.tsx` sert de nouveau l'interface officielle v2.0/v2.1 raccordée à l'API FastAPI (`/api/v1/*`) + PostgreSQL 16 RLS (`backend/app/main.py`).
+- **Prototype local WISE isolé** : conservé intact sans suppression à des fins de référence/local dev sur la route dédiée `/wise` (`apps/web/app/wise/page.tsx`) et les modules `apps/web/wise/*`, `backend/app/wise_*.py`, `backend/app/local_dev_server.py`.
 
-## Synthèse des exécutions réelles sur ce poste (24/11/2026)
+## 2. Synthèse des exécutions réelles vérifiées (02/12/2026)
 
-- `scripts/verify_sql_migrations.py` : **16/16 PASS**
-- `backend/tests/test_core_engines_stdlib.py` : **17/17 PASS** (dont 1 faille SSRF découverte et corrigée avec non-régression)
-- `backend/tests/test_multimodal_extensions.py` : **6/6 PASS** (Excel `.xlsx` réel + blocage macro VBA, WAV audio FFmpeg réel, MP4 vidéo H.264/AAC + images-clés JPEG réelles via FFmpeg 8.1.2, Appel vocal live F-025 + citations & fallback)
-- `scripts/verify_frontend_static.mjs` : **19/19 PASS** (incluant `LiveVoiceCallModal.tsx`)
-- `scripts/benchmark_local_engines.py` : **4/4 PASS** (p95 < 0,20 ms pour Mastery/Chunker/Verifier, 10,7 ms pour embeddings 1536d simulés)
+| Contrôle exécuté | Commande / Périmètre | Résultat observé |
+|---|---|---|
+| Migrations PostgreSQL 16 (PGlite WASM) | `scripts/migrate_python.py` (`000` → `004`) | **PASS** (`MIGRATE_EXIT: 0`) — 39 tables, 100 % `ENABLE + FORCE ROW LEVEL SECURITY` |
+| Vérificateur statique SQL/RLS | `scripts/verify_sql_migrations.py` | **PASS** (`18/18 PASS`) |
+| Suite complète backend `pytest` | `RUN_POSTGRES_TESTS=1 DB_USE_SET_LOCAL_ROLE=true REDIS_URL="" LLM_PROVIDER=mock pytest -v backend/tests` | **PASS** (**42/42 tests réussis** en 24,13 s, `PYTEST_EXIT: 0`) |
+| Dont isolation RLS & anti-triche PG16 | `backend/tests/test_database_rls.py` | **PASS** (3/3 : cloisonnement multi-tenant + `InsufficientPrivilege` sur corrigés) |
+| Dont durcissement ISO v2.1 intégré | `backend/tests/test_iso_hardening_v2_1.py` | **PASS** (6/6 : fail-fast prod, lockout 429, refresh reuse, F-017 confirmation mineur, `ws_ticket`, budget 429, upload 413, purge RGPD 90j) |
+| Dont E2E pédagogique API + PG16 | `backend/tests/test_api_e2e.py` | **PASS** (1/1 : boucle F-001..F-020 avec citations `SourceBlock` vérifiées) |
+| Dont moteurs & multimodal stdlib/FFmpeg | `test_core_engines_stdlib.py` (17), `test_multimodal_extensions.py` (6), `test_wise_v1_specs.py` (9) | **PASS** (32/32) |
+| Lint backend | `ruff check --config backend/pyproject.toml backend/app backend/workers backend/tests` | **PASS** (`All checks passed!`, `RUFF_EXIT: 0`) |
+| SAST sécurité Python | `bandit -r backend/app backend/workers -x "backend/app/local_dev_server.py,backend/app/wise_*.py" -ll -q` | **PASS** (**0 High, 0 Medium**, `BANDIT_EXIT: 0`) |
+| Audit vulnérabilités Python `.venv` | `pip-audit --local` | **0 CVE dans les paquets applicatifs runtime** ; signale `pip 26.1.2` (`PYSEC-2026-3721`, fix `26.2.0` — outil installateur `.venv`, `PIP_AUDIT_EXIT: 1`) |
+| Typage TypeScript frontend | `tsc --noEmit` (`apps/web`) | **PASS** (`TSC_EXIT=0`, 0 erreur) |
+| Lint & accessibilité ESLint (`jsx-a11y`) | `eslint . --max-warnings=0` (`apps/web`) | **PASS** (`ESLINT_EXIT=0`, 0 erreur, 0 warning) |
+| Tests unitaires UI & A11y Vitest | `vitest run` (`apps/web`) | **PASS** (**2/2 fichiers, 9/9 tests**, `VITEST_EXIT=0`) |
+| Build production Next.js | `next build` (`apps/web`) | **PASS** (`BUILD_EXIT=0`, CSS compilé contenant `28` règles `emerald-`) |
+| Contrôle statique UI officielle (`page.tsx`, `layout.tsx`, `globals.css`, `components/`, `features/`) | Script d'inspection Python (18 fichiers) | `0` `<div onClick>`, `0` `alert()`/`confirm()`, `0` hex en dur dans composants/features (`#3730a3` uniquement dans `viewport.themeColor`), `7` `htmlFor`, `97` `aria-*`, `20` `role=`, `123` `dark:`, PWA icons + `sw.js` présents |
+
+## 3. Gates externes / staging restant non vérifiables localement
+
+Les éléments suivants n'ont **pas** été exécutés sur ce poste et restent obligatoires avant toute ouverture en production :
+1. **Conteneurs & IaC live** : `docker`, `psql` et `terraform` étant absents de ce poste Windows, le build réel des images Docker (`Dockerfile.backend`, `Dockerfile.web`), `terraform validate/plan/apply`, les scans image/Gitleaks CI et `scripts/verify_restore_pg.sh` doivent être joués en CI/staging AWS.
+2. **Test de charge & PRA** : campagne `k6` (5 000 sessions / 300 req/s / endurance 4 h) et test réel de restauration PITR RDS (RPO/RTO).
+3. **OCR Tesseract & ASR/Audio externes** : binaire `tesseract` absent localement (`F-006`) ; transcription ASR/diarisation externe (`F-022`, `F-024`) et session audio temps réel `gemini-3.8-live` (`F-025`) non testées contre les fournisseurs live.
+4. **Validation scientifique, sécurité et UX terrain** : évaluation corpus sur LLM réel avec annotations d'enseignants, test d'intrusion externe (OWASP Top 10 / IAM), revue ergonomique utilisateurs réels (ISO 9241-210) et pilote pédagogique J+7 (`>= 30` apprenants, `ΔScore >= +12 pts`).

@@ -14,6 +14,7 @@ Implements CDC §8.1 strictly:
 from __future__ import annotations
 
 import re
+import unicodedata
 from typing import Dict, List, Optional, Sequence
 
 import psycopg
@@ -24,7 +25,9 @@ from app.verifier.critic import EvidenceCandidate
 
 
 def _terms(text: str) -> set[str]:
-    return {t for t in re.findall(r"[a-zA-Zàâäéèêëîïôöùûüç0-9]{3,}", (text or "").lower())}
+    nfkd = unicodedata.normalize("NFKD", text or "")
+    clean = "".join(ch for ch in nfkd if not unicodedata.combining(ch)).lower()
+    return {t for t in re.findall(r"[a-z0-9]{3,}", clean)}
 
 
 def retrieve_evidence(
@@ -38,6 +41,8 @@ def retrieve_evidence(
     top_k: int = 6,
 ) -> List[EvidenceCandidate]:
     """Run hybrid ACL-enforced retrieval on an active RLS-scoped transaction."""
+    if not (query or "").strip():
+        return []
     settings = get_settings()
     space_id = settings.embedding_space_id
     top_k = max(1, min(8, top_k))
@@ -45,37 +50,23 @@ def retrieve_evidence(
     emb_res = embed_texts([query])
     q_vec = format_pgvector(emb_res.vectors[0])
 
-    # Build strict version & scope filters (RLS already isolates unauthorized tenants/users)
-    where_clauses = [
-        "rc.embedding_space_id = %(space_id)s",
-        "rc.source_mapping_status = 'mapped'",
-    ]
+    raw_words = re.findall(r"[a-zA-Zàâäéèêëîïôöùûüç0-9]{3,}", (query or "").lower())
+    relaxed_terms = sorted(_terms(query) | set(raw_words))
+    or_query = " | ".join(relaxed_terms[:12])
+
     params: Dict[str, object] = {
         "space_id": space_id,
         "query_text": query,
+        "or_query": or_query,
         "q_vec": q_vec,
         "cand_limit": 20,
+        "explicit_version_id": explicit_version_id,
+        "course_id": course_id,
+        "resource_ids": list(resource_ids) if resource_ids else None,
     }
 
-    if explicit_version_id:
-        where_clauses.append("rc.resource_version_id = %(explicit_version_id)s::uuid")
-        params["explicit_version_id"] = explicit_version_id
-    else:
-        # Strict active-version rule (§8.1): never select superseded historical versions
-        where_clauses.append("rc.resource_version_id = lr.current_version_id")
-        where_clauses.append("rv.published_at IS NOT NULL")
-
-    if course_id:
-        where_clauses.append("lr.course_id = %(course_id)s::uuid")
-        params["course_id"] = course_id
-    if resource_ids:
-        where_clauses.append("lr.id = ANY(%(resource_ids)s::uuid[])")
-        params["resource_ids"] = list(resource_ids)
-
-    where_sql = " AND ".join(where_clauses)
-
-    # 1. Lexical FTS candidates (French regconfig + fallback simple)
-    fts_sql = f"""
+    # 1. Lexical FTS candidates (French regconfig + fallback simple + relaxed OR terms)
+    fts_sql = """
         SELECT
             rc.id AS chunk_id,
             rc.resource_id,
@@ -86,22 +77,33 @@ def retrieve_evidence(
             (rc.resource_version_id = lr.current_version_id) AS is_latest_version,
             GREATEST(
                 ts_rank_cd(rc.search_vector, websearch_to_tsquery('french', %(query_text)s)),
-                ts_rank_cd(rc.search_vector, websearch_to_tsquery('simple', %(query_text)s))
+                ts_rank_cd(rc.search_vector, websearch_to_tsquery('simple', %(query_text)s)),
+                COALESCE(0.75 * ts_rank_cd(rc.search_vector, to_tsquery('french', NULLIF(%(or_query)s, ''))), 0.0),
+                COALESCE(0.75 * ts_rank_cd(rc.search_vector, to_tsquery('simple', NULLIF(%(or_query)s, ''))), 0.0)
             ) AS lex_rank
         FROM resource_chunks rc
         JOIN resource_versions rv ON rv.id = rc.resource_version_id
         JOIN learning_resources lr ON lr.id = rc.resource_id
-        WHERE {where_sql}
+        WHERE rc.embedding_space_id = %(space_id)s
+          AND rc.source_mapping_status = 'mapped'
+          AND (
+              (%(explicit_version_id)s::uuid IS NOT NULL AND rc.resource_version_id = %(explicit_version_id)s::uuid)
+              OR (%(explicit_version_id)s::uuid IS NULL AND rc.resource_version_id = lr.current_version_id AND rv.published_at IS NOT NULL)
+          )
+          AND (%(course_id)s::uuid IS NULL OR lr.course_id = %(course_id)s::uuid)
+          AND (%(resource_ids)s::uuid[] IS NULL OR lr.id = ANY(%(resource_ids)s::uuid[]))
           AND (
               rc.search_vector @@ websearch_to_tsquery('french', %(query_text)s)
               OR rc.search_vector @@ websearch_to_tsquery('simple', %(query_text)s)
+              OR (%(or_query)s <> '' AND rc.search_vector @@ to_tsquery('french', NULLIF(%(or_query)s, '')))
+              OR (%(or_query)s <> '' AND rc.search_vector @@ to_tsquery('simple', NULLIF(%(or_query)s, '')))
           )
         ORDER BY lex_rank DESC
         LIMIT %(cand_limit)s
     """
 
     # 2. Vector cosine candidates (pgvector <=>)
-    vec_sql = f"""
+    vec_sql = """
         SELECT
             rc.id AS chunk_id,
             rc.resource_id,
@@ -114,7 +116,14 @@ def retrieve_evidence(
         FROM resource_chunks rc
         JOIN resource_versions rv ON rv.id = rc.resource_version_id
         JOIN learning_resources lr ON lr.id = rc.resource_id
-        WHERE {where_sql}
+        WHERE rc.embedding_space_id = %(space_id)s
+          AND rc.source_mapping_status = 'mapped'
+          AND (
+              (%(explicit_version_id)s::uuid IS NOT NULL AND rc.resource_version_id = %(explicit_version_id)s::uuid)
+              OR (%(explicit_version_id)s::uuid IS NULL AND rc.resource_version_id = lr.current_version_id AND rv.published_at IS NOT NULL)
+          )
+          AND (%(course_id)s::uuid IS NULL OR lr.course_id = %(course_id)s::uuid)
+          AND (%(resource_ids)s::uuid[] IS NULL OR lr.id = ANY(%(resource_ids)s::uuid[]))
           AND rc.embedding IS NOT NULL
         ORDER BY rc.embedding <=> %(q_vec)s::vector ASC
         LIMIT %(cand_limit)s

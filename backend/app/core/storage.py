@@ -31,9 +31,10 @@ class PrivateObjectStorage:
             )
 
     def _safe_local_path(self, storage_key: str) -> Path:
-        clean = storage_key.lstrip("/").replace("..", "")
-        target = (self.base_dir / clean).resolve()
-        if not str(target).startswith(str(self.base_dir.resolve())):
+        clean = storage_key.lstrip("/")
+        base = self.base_dir.resolve()
+        target = (base / clean).resolve()
+        if not target.is_relative_to(base) or target == base:
             raise ValueError("Invalid storage key path traversal")
         return target
 
@@ -51,6 +52,7 @@ class PrivateObjectStorage:
             Key=storage_key,
             Body=data,
             ContentType=content_type,
+            IfNoneMatch="*",
         )
         return storage_key
 
@@ -60,6 +62,42 @@ class PrivateObjectStorage:
             return target.read_bytes()
         resp = self.s3.get_object(Bucket=self.settings.s3_bucket_name, Key=storage_key)
         return resp["Body"].read()
+
+    def delete_bytes(self, storage_key: str) -> bool:
+        """Delete an object from storage (used exclusively by GDPR retention purge)."""
+        if self.backend == "local":
+            target = self._safe_local_path(storage_key)
+            if target.exists() and target.is_file():
+                target.unlink()
+                return True
+            return False
+        self.s3.delete_object(Bucket=self.settings.s3_bucket_name, Key=storage_key)
+        return True
+
+    def delete_object_all_versions(self, storage_key: str) -> int:
+        """Delete all versions and delete markers of an S3 object for irreversible GDPR purge."""
+        if self.backend == "local":
+            return 1 if self.delete_bytes(storage_key) else 0
+
+        deleted = 0
+        paginator = self.s3.get_paginator("list_object_versions")
+        for page in paginator.paginate(Bucket=self.settings.s3_bucket_name, Prefix=storage_key):
+            to_delete = []
+            for v in page.get("Versions", []):
+                if v.get("Key") == storage_key and v.get("VersionId"):
+                    to_delete.append({"Key": storage_key, "VersionId": v["VersionId"]})
+            for dm in page.get("DeleteMarkers", []):
+                if dm.get("Key") == storage_key and dm.get("VersionId"):
+                    to_delete.append({"Key": storage_key, "VersionId": dm["VersionId"]})
+            if to_delete:
+                self.s3.delete_objects(
+                    Bucket=self.settings.s3_bucket_name,
+                    Delete={"Objects": to_delete, "Quiet": True},
+                )
+                deleted += len(to_delete)
+        if deleted == 0 and self.delete_bytes(storage_key):
+            deleted = 1
+        return deleted
 
     def exists(self, storage_key: str) -> bool:
         if self.backend == "local":

@@ -66,7 +66,7 @@ class Settings(BaseSettings):  # type: ignore[misc]
     # Private Object Storage (S3 / MinIO / Local)
     storage_backend: str = "local"
     local_storage_dir: str = str(Path(__file__).resolve().parents[3] / "data" / "storage")
-    s3_endpoint_url: str = "http://localhost:9000"
+    s3_endpoint_url: str = ""
     s3_bucket_name: str = "agent-pedagogique-private"
     s3_access_key_id: str = ""
     s3_secret_access_key: str = ""
@@ -81,7 +81,7 @@ class Settings(BaseSettings):  # type: ignore[misc]
 
     # Async Queue
     queue_backend: str = "database"
-    sqs_endpoint_url: str = "http://localhost:9324"
+    sqs_endpoint_url: str = ""
     sqs_queue_url: str = ""
     sqs_dlq_url: str = ""
     aws_region: str = "eu-west-3"
@@ -129,9 +129,59 @@ class Settings(BaseSettings):  # type: ignore[misc]
     enable_p2_video: bool = True
     enable_p2_live_voice: bool = True
 
+    # Production Security, SMTP, Antivirus & Observability
+    metrics_auth_token: str = ""
+    smtp_host: str = ""
+    smtp_port: int = 587
+    smtp_user: str = ""
+    smtp_password: str = ""
+    smtp_from: str = "noreply@agent-pedagogique.local"
+    smtp_use_tls: bool = True
+    antivirus_mode: str = "heuristic_dev"  # clamav | heuristic_dev
+    clamav_host: str = "127.0.0.1"
+    clamav_port: int = 3310
+    otel_exporter_otlp_endpoint: str = ""
+    otel_service_name: str = "agent-pedagogique-api"
+    trusted_proxies: str = ""
+
+    @property
+    def is_production(self) -> bool:
+        return (self.app_env or "").strip().lower() == "production"
+
     @property
     def cors_origin_list(self) -> List[str]:
         return [o.strip() for o in self.cors_origins.split(",") if o.strip()]
+
+    @property
+    def trusted_proxy_list(self) -> List[str]:
+        return [p.strip() for p in self.trusted_proxies.split(",") if p.strip()]
+
+    def validate_production_security(self) -> None:
+        """Fail fast on insecure defaults when APP_ENV=production."""
+        if not self.is_production:
+            return
+        errors: List[str] = []
+        if self.jwt_secret_key.startswith("dev-only") or len(self.jwt_secret_key) < 32:
+            errors.append("JWT_SECRET_KEY doit être défini (>= 32 caractères, sans préfixe 'dev-only').")
+        for name, dsn in (
+            ("DATABASE_URL", self.database_url),
+            ("DATABASE_WORKER_URL", self.database_worker_url),
+            ("DATABASE_ADMIN_URL", self.database_admin_url),
+        ):
+            if "change_me_" in dsn or "postgres:postgres" in dsn:
+                errors.append(f"{name} utilise des identifiants par défaut non sécurisés.")
+        if not self.metrics_auth_token or not self.metrics_auth_token.strip():
+            errors.append("METRICS_AUTH_TOKEN doit être défini en production.")
+        if (self.antivirus_mode or "").strip().lower() != "clamav":
+            errors.append("ANTIVIRUS_MODE doit être 'clamav' en production.")
+        if (self.storage_backend or "").strip().lower() == "local":
+            errors.append("STORAGE_BACKEND ne peut pas être 'local' en production.")
+        if (self.llm_provider or "").strip().lower() == "mock":
+            errors.append("LLM_PROVIDER ne peut pas être 'mock' en production.")
+        if "*" in self.cors_origin_list:
+            errors.append("CORS_ORIGINS ne peut pas contenir '*' en production.")
+        if errors:
+            raise RuntimeError("Configuration de sécurité production invalide : " + " ".join(errors))
 
     @property
     def effective_llm_provider(self) -> str:

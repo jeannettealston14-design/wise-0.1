@@ -182,6 +182,86 @@ def _transcribe_with_openai_whisper(wav_bytes: bytes) -> Optional[List[dict]]:
         return None
 
 
+def _transcribe_with_gemini(wav_bytes: bytes) -> Optional[List[dict]]:
+    """Optional Gemini multimodal audio transcription when GEMINI_API_KEY is configured."""
+    settings = get_settings()
+    if settings.effective_llm_provider != "gemini" or not settings.gemini_api_key or settings.simulate_llm_outage:
+        return None
+    try:
+        from google import genai
+        from google.genai import types
+
+        use_vertex = (
+            settings.gemini_use_vertexai == "true"
+            or (settings.gemini_use_vertexai == "auto" and settings.gemini_api_key.startswith("AQ."))
+        )
+        client = (
+            genai.Client(vertexai=True, api_key=settings.gemini_api_key)
+            if use_vertex
+            else genai.Client(api_key=settings.gemini_api_key)
+        )
+        prompt = (
+            "Transcris cet enregistrement audio en français en segments horodatés JSON stricts : "
+            '[{"start_ms": 0, "end_ms": 5000, "speaker_index": 0, "text": "..."}]. '
+            "Utilise uniquement speaker_index entier (0, 1, ...) et renvoie uniquement le tableau JSON."
+        )
+        resp = client.models.generate_content(
+            model=settings.gemini_chat_model,
+            contents=[prompt, types.Part.from_bytes(data=wav_bytes, mime_type="audio/wav")],
+        )
+        raw = (resp.text or "").strip()
+        if raw.startswith("```"):
+            raw = re.sub(r"^```(?:json)?\s*|\s*```$", "", raw, flags=re.I | re.S).strip()
+        parsed = json.loads(raw)
+        if not isinstance(parsed, list):
+            return None
+        out = []
+        for idx, item in enumerate(parsed):
+            if not isinstance(item, dict):
+                continue
+            txt = str(item.get("text") or "").strip()
+            if not txt:
+                continue
+            s_ms = max(0, int(item.get("start_ms", idx * 5000)))
+            e_ms = max(s_ms, int(item.get("end_ms", s_ms + 5000)))
+            out.append(
+                {
+                    "start": s_ms / 1000.0,
+                    "end": e_ms / 1000.0,
+                    "speaker_index": int(item.get("speaker_index", 0)),
+                    "text": txt,
+                    # Do not invent acoustic ASR confidence if Gemini does not supply one
+                    "confidence": (
+                        float(item["confidence"]) if item.get("confidence") is not None else None
+                    ),
+                }
+            )
+        return out or None
+    except Exception:
+        return None
+
+
+def _transcribe_with_asr(wav_bytes: bytes) -> Tuple[Optional[List[dict]], Optional[str]]:
+    """Run configured external ASR (OpenAI Whisper or Gemini) and return (segments, provider_name)."""
+    whisper_segs = _transcribe_with_openai_whisper(wav_bytes)
+    if whisper_segs:
+        return [
+            {
+                "start": float(ws.get("start", 0.0)),
+                "end": float(ws.get("end", 0.0)),
+                "speaker_index": 0,
+                "text": str(ws.get("text") or "").strip(),
+                "confidence": 0.88,
+            }
+            for ws in whisper_segs
+        ], "openai_whisper"
+
+    gemini_segs = _transcribe_with_gemini(wav_bytes)
+    if gemini_segs:
+        return gemini_segs, "gemini_audio"
+    return None, None
+
+
 def _parse_companion_segments(
     companion_transcript: Optional[List[dict]],
     duration_ms: int,
@@ -248,18 +328,19 @@ def extract_audio_resource(
                 capture_output=True,
                 timeout=60,
             )
-            whisper_segs = _transcribe_with_openai_whisper(wav_path.read_bytes()) if wav_path.exists() else None
-            if whisper_segs:
-                for idx, ws in enumerate(whisper_segs):
+            asr_segs, asr_provider = _transcribe_with_asr(wav_path.read_bytes()) if wav_path.exists() else (None, None)
+            if asr_segs:
+                for idx, ws in enumerate(asr_segs):
+                    spk_idx = int(ws.get("speaker_index", 0))
                     segments.append(
                         TranscriptSegmentContract(
                             segment_index=idx,
                             start_ms=int(float(ws.get("start", 0.0)) * 1000),
                             end_ms=int(float(ws.get("end", 0.0)) * 1000),
-                            speaker_label="speaker_1",
-                            speaker_index=0,
+                            speaker_label=f"speaker_{spk_idx + 1}",
+                            speaker_index=spk_idx,
                             transcript_text=str(ws.get("text") or "").strip(),
-                            transcription_confidence=0.88,
+                            transcription_confidence=ws.get("confidence"),
                             diarization_confidence=None,
                             language_code="fr",
                         )
@@ -267,7 +348,7 @@ def extract_audio_resource(
                 warnings.append({
                     "page": 1,
                     "code": "diarization_uncertainty",
-                    "message": "Diarisation multi-locuteurs non vérifiée : speaker_1 utilisé comme identifiant technique.",
+                    "message": f"Diarisation multi-locuteurs non vérifiée ({asr_provider}) : identifiants techniques speaker_N utilisés.",
                 })
             else:
                 windows = _detect_audio_segments_ms(ffmpeg, wav_path if wav_path.exists() else in_path, probe.duration_ms)
@@ -276,7 +357,7 @@ def extract_audio_resource(
                     "code": "asr_unconfigured_unmeasured",
                     "message": (
                         "Segmentation temporelle audio extraite via FFmpeg, mais aucun moteur ASR externe "
-                        "(OPENAI_API_KEY/Whisper) n'est configuré : confiance de transcription marquée non évaluée (NULL)."
+                        "(OPENAI_API_KEY/Whisper ou GEMINI_API_KEY) n'est configuré : confiance de transcription marquée non évaluée (NULL)."
                     ),
                 })
                 for idx, (s_ms, e_ms) in enumerate(windows):
@@ -457,18 +538,19 @@ def extract_video_resource(
                 capture_output=True,
                 timeout=90,
             )
-            whisper_segs = _transcribe_with_openai_whisper(wav_path.read_bytes()) if wav_path.exists() else None
-            if whisper_segs:
-                for idx, ws in enumerate(whisper_segs):
+            asr_segs, _ = _transcribe_with_asr(wav_path.read_bytes()) if wav_path.exists() else (None, None)
+            if asr_segs:
+                for idx, ws in enumerate(asr_segs):
+                    spk_idx = int(ws.get("speaker_index", 0))
                     segments.append(
                         TranscriptSegmentContract(
                             segment_index=idx,
                             start_ms=int(float(ws.get("start", 0.0)) * 1000),
                             end_ms=int(float(ws.get("end", 0.0)) * 1000),
-                            speaker_label="speaker_1",
-                            speaker_index=0,
+                            speaker_label=f"speaker_{spk_idx + 1}",
+                            speaker_index=spk_idx,
                             transcript_text=str(ws.get("text") or "").strip(),
-                            transcription_confidence=0.88,
+                            transcription_confidence=ws.get("confidence"),
                             diarization_confidence=None,
                             language_code="fr",
                         )

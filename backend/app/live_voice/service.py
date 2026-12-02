@@ -15,16 +15,22 @@ Supports two cleanly separated execution engines:
 
 from __future__ import annotations
 
+import hmac
+import secrets
 import uuid
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional
 
 from app.core.config import get_settings
+from app.live_voice.failover import get_live_model_health_snapshot, select_live_model_with_mode
 from app.tutor.pedagogy import build_system_prompt, wants_direct_explanation
 from app.verifier.critic import (
+    DISTRESS_SAFE_RESPONSE,
     EvidenceCandidate,
     VerifiedCitation,
+    check_minor_clause_safety,
+    detect_distress,
     verify_and_ground_response,
 )
 from app.tutor.llm_gateway import generate_pedagogical_reply
@@ -67,6 +73,10 @@ class LiveVoiceSessionState:
     socratic_hint_count: int = 0
     interrupted_count: int = 0
     active: bool = True
+    ws_ticket: Optional[str] = None
+    ws_ticket_expires_at: Optional[datetime] = None
+    ws_ticket_used: bool = False
+    is_minor_account: bool = False
 
 
 @dataclass
@@ -86,25 +96,18 @@ class LiveVoiceTurnOutput:
 
 def get_live_voice_provider_info() -> Dict[str, Any]:
     settings = get_settings()
-    has_gemini_key = bool(settings.gemini_api_key)
-    has_genai_sdk = False
-    try:
-        from google import genai  # noqa: F401
-
-        has_genai_sdk = True
-    except ImportError:
-        has_genai_sdk = False
-
-    native_live = settings.enable_p2_live_voice and has_gemini_key and has_genai_sdk
+    model_name, is_sim = select_live_model_with_mode(allow_mock_fallback=True)
+    native_live = settings.enable_p2_live_voice and not is_sim
     return {
         "enabled": settings.enable_p2_live_voice,
-        "provider": settings.gemini_live_model if native_live else "mock-live-voice-v2",
+        "provider": model_name if native_live else "mock-live-voice-v2",
         "is_simulated": not native_live,
         "native_gemini_live_ready": native_live,
         "input_audio_mime": "audio/pcm;rate=16000",
         "output_audio_rate_hz": 24000,
         "supports_video_frames": True,
         "supports_non_blocking_rag_tools": True,
+        "model_health": get_live_model_health_snapshot(),
     }
 
 
@@ -136,8 +139,10 @@ def create_live_session_state(
     resource_ids: Optional[List[str]] = None,
     tutor_mode: str = "explain",
     support_only: bool = True,
+    is_minor_account: bool = False,
 ) -> LiveVoiceSessionState:
     info = get_live_voice_provider_info()
+    now = datetime.now(timezone.utc)
     return LiveVoiceSessionState(
         session_id=str(uuid.uuid4()),
         user_id=user_id,
@@ -148,7 +153,33 @@ def create_live_session_state(
         support_only=support_only,
         provider=info["provider"],
         is_simulated=info["is_simulated"],
+        created_at=now,
+        ws_ticket=secrets.token_urlsafe(24),
+        ws_ticket_expires_at=now + timedelta(seconds=60),
+        ws_ticket_used=False,
+        is_minor_account=is_minor_account,
     )
+
+
+def consume_ws_ticket(state: LiveVoiceSessionState, ticket: Optional[str]) -> bool:
+    """Validate and consume a single-use opaque WebSocket ticket within its 60s TTL."""
+    if not ticket or state.ws_ticket_used or not state.ws_ticket or not state.ws_ticket_expires_at:
+        return False
+    now = datetime.now(timezone.utc)
+    if now > state.ws_ticket_expires_at:
+        state.ws_ticket = None
+        return False
+    if not hmac.compare_digest(state.ws_ticket, ticket):
+        return False
+    state.ws_ticket_used = True
+    state.ws_ticket = None
+    return True
+
+
+def is_session_expired(state: LiveVoiceSessionState, max_minutes: int) -> bool:
+    if max_minutes <= 0:
+        return False
+    return (datetime.now(timezone.utc) - state.created_at) >= timedelta(minutes=max_minutes)
 
 
 def process_grounded_live_turn(
@@ -160,6 +191,22 @@ def process_grounded_live_turn(
 ) -> LiveVoiceTurnOutput:
     """Process one live voice turn through Pedagogy Tutor + Verifier with strict citation grounding."""
     mode = requested_mode or state.tutor_mode
+    if detect_distress(user_transcript):
+        state.turn_count += 1
+        return LiveVoiceTurnOutput(
+            session_id=state.session_id,
+            turn_index=state.turn_count,
+            user_transcript=user_transcript,
+            agent_spoken_text=DISTRESS_SAFE_RESPONSE,
+            mode_used=mode,
+            decision="insufficient_support",
+            evidence_score=0.0,
+            citations=[],
+            provider="safety-critic",
+            is_simulated=True,
+            warnings=["Alerte sécurité déclenchée sur la transcription vocale."],
+        )
+
     if mode == "socratic" and wants_direct_explanation(user_transcript):
         mode = "explain"
         state.tutor_mode = "explain"
@@ -194,6 +241,10 @@ def process_grounded_live_turn(
         ref_spoken = f" (d'après {top.resource_title}, version {top.version_no}, page {top.page_number or 1})"
         if ref_spoken not in spoken and top.resource_title not in spoken:
             spoken = f"{spoken}{ref_spoken}."
+    if state.is_minor_account:
+        safe, screened_spoken = check_minor_clause_safety(spoken)
+        if not safe:
+            spoken = screened_spoken
 
     state.turn_count += 1
     if mode == "socratic" and ver.decision in ("direct", "cautious"):

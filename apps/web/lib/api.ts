@@ -1,10 +1,14 @@
 /**
  * Typed REST + SSE client for Agent Pédagogique Multimodal v2.0 API.
- * Strictly passes Bearer JWT; never injects raw org_id privileges client-side.
+ * Strictly passes Bearer JWT + credentials: 'include' for HttpOnly cookie support;
+ * stores session in memory + sessionStorage (never localStorage) and transparently
+ * refreshes expired access tokens via /auth/refresh.
  */
 
 export const API_BASE =
   process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000/api/v1';
+
+const SESSION_STORAGE_KEY = 'apm_session_v2';
 
 export interface UserSession {
   access_token: string;
@@ -59,43 +63,139 @@ export class ApiError extends Error {
   }
 }
 
+let memorySession: UserSession | null = null;
+let refreshInFlight: Promise<UserSession | null> | null = null;
+
 export function getStoredSession(): UserSession | null {
+  if (memorySession) return memorySession;
   if (typeof window === 'undefined') return null;
   try {
-    const raw = window.localStorage.getItem('apm_session_v2');
-    return raw ? (JSON.parse(raw) as UserSession) : null;
+    const raw = window.sessionStorage.getItem(SESSION_STORAGE_KEY);
+    if (!raw) return null;
+    memorySession = JSON.parse(raw) as UserSession;
+    return memorySession;
   } catch {
     return null;
   }
 }
 
 export function saveSession(session: UserSession | null): void {
+  memorySession = session;
   if (typeof window === 'undefined') return;
-  if (!session) {
-    window.localStorage.removeItem('apm_session_v2');
-  } else {
-    window.localStorage.setItem('apm_session_v2', JSON.stringify(session));
+  try {
+    // Ensure any legacy localStorage token is removed
+    window.localStorage.removeItem(SESSION_STORAGE_KEY);
+  } catch {
+    // Ignore storage access restrictions
+  }
+  try {
+    if (!session) {
+      window.sessionStorage.removeItem(SESSION_STORAGE_KEY);
+      if ('serviceWorker' in navigator && navigator.serviceWorker.controller) {
+        navigator.serviceWorker.controller.postMessage({ type: 'CLEAR_USER_CACHE' });
+      }
+    } else {
+      window.sessionStorage.setItem(SESSION_STORAGE_KEY, JSON.stringify(session));
+    }
+  } catch {
+    // Fallback to in-memory cache only
   }
 }
 
-export async function apiFetch<T = any>(
+async function performRefresh(): Promise<UserSession | null> {
+  const current = getStoredSession();
+  if (!current?.refresh_token) {
+    return null;
+  }
+  if (refreshInFlight) {
+    return refreshInFlight;
+  }
+
+  refreshInFlight = (async () => {
+    try {
+      const res = await fetch(`${API_BASE}/auth/refresh`, {
+        method: 'POST',
+        credentials: 'include',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ refresh_token: current.refresh_token }),
+      });
+      if (!res.ok) {
+        saveSession(null);
+        return null;
+      }
+      const data = (await res.json()) as Partial<UserSession>;
+      if (!data?.access_token) {
+        saveSession(null);
+        return null;
+      }
+      const updated: UserSession = {
+        ...current,
+        access_token: data.access_token,
+        refresh_token: data.refresh_token || current.refresh_token,
+        user: data.user || current.user,
+      };
+      saveSession(updated);
+      return updated;
+    } catch {
+      return null;
+    } finally {
+      refreshInFlight = null;
+    }
+  })();
+
+  return refreshInFlight;
+}
+
+const NO_REFRESH_PATHS = new Set([
+  '/auth/refresh',
+  '/auth/login',
+  '/auth/register',
+  '/auth/verify-email',
+  '/auth/demo-login',
+  '/auth/logout',
+]);
+
+export type ApiFetchOptions = RequestInit & {
+  token?: string;
+  orgId?: string | null;
+  _retried?: boolean;
+};
+
+export async function apiFetch<T = unknown>(
   path: string,
-  options: RequestInit & { token?: string; orgId?: string | null } = {}
+  options: ApiFetchOptions = {}
 ): Promise<T> {
-  const { token, orgId, headers, ...rest } = options;
+  const { token, orgId, headers, _retried, ...rest } = options;
   const h: Record<string, string> = {};
   if (!(rest.body instanceof FormData)) {
     h['Content-Type'] = 'application/json';
   }
-  if (token) h['Authorization'] = `Bearer ${token}`;
+  const activeToken = token ?? getStoredSession()?.access_token;
+  if (activeToken) h['Authorization'] = `Bearer ${activeToken}`;
   if (orgId) h['X-Org-Id'] = orgId;
   Object.assign(h, headers as Record<string, string> | undefined);
 
-  const res = await fetch(`${API_BASE}${path}`, { ...rest, headers: h });
+  const res = await fetch(`${API_BASE}${path}`, {
+    ...rest,
+    credentials: 'include',
+    headers: h,
+  });
+
+  if (res.status === 401 && !_retried && !NO_REFRESH_PATHS.has(path)) {
+    const refreshed = await performRefresh();
+    if (refreshed?.access_token) {
+      return apiFetch<T>(path, {
+        ...options,
+        token: refreshed.access_token,
+        _retried: true,
+      });
+    }
+  }
+
   const text = await res.text();
-  let parsed: any = null;
+  let parsed: { detail?: string } | null = null;
   try {
-    parsed = text ? JSON.parse(text) : null;
+    parsed = text ? (JSON.parse(text) as { detail?: string }) : null;
   } catch {
     parsed = { detail: text };
   }
@@ -105,8 +205,47 @@ export async function apiFetch<T = any>(
   return parsed as T;
 }
 
+export async function apiDownloadBlob(path: string, token?: string, orgId?: string | null): Promise<Blob> {
+  const activeToken = token ?? getStoredSession()?.access_token;
+  const buildHeaders = (tok?: string) => {
+    const h: Record<string, string> = {};
+    if (tok) h['Authorization'] = `Bearer ${tok}`;
+    if (orgId) h['X-Org-Id'] = orgId;
+    return h;
+  };
+
+  let res = await fetch(`${API_BASE}${path}`, {
+    credentials: 'include',
+    headers: buildHeaders(activeToken),
+  });
+
+  if (res.status === 401) {
+    const refreshed = await performRefresh();
+    if (refreshed?.access_token) {
+      res = await fetch(`${API_BASE}${path}`, {
+        credentials: 'include',
+        headers: buildHeaders(refreshed.access_token),
+      });
+    }
+  }
+
+  if (!res.ok) {
+    throw new ApiError(res.status, 'Téléchargement indisponible.');
+  }
+  return res.blob();
+}
+
+export interface StreamMeta {
+  assistant_message_id?: string;
+  mode_used?: string;
+  decision?: string;
+  evidence_score?: number;
+  provider?: string;
+  is_simulated?: boolean;
+}
+
 export interface StreamCallbacks {
-  onMeta?: (meta: any) => void;
+  onMeta?: (meta: StreamMeta) => void;
   onToken?: (chunk: string) => void;
   onCitations?: (payload: { citations: CitationItem[]; warnings: string[] }) => void;
   onDone?: () => void;
@@ -124,22 +263,34 @@ export async function streamTutorMessage(
   token: string,
   callbacks: StreamCallbacks
 ): Promise<void> {
-  const res = await fetch(`${API_BASE}/conversations/${conversationId}/messages/stream`, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${token}`,
-      Accept: 'text/event-stream',
-    },
-    body: JSON.stringify(body),
-  });
+  const openStream = (bearer: string) =>
+    fetch(`${API_BASE}/conversations/${conversationId}/messages/stream`, {
+      method: 'POST',
+      credentials: 'include',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${bearer}`,
+        Accept: 'text/event-stream',
+      },
+      body: JSON.stringify(body),
+    });
+
+  let res = await openStream(token);
+  if (res.status === 401) {
+    const refreshed = await performRefresh();
+    if (refreshed?.access_token) {
+      res = await openStream(refreshed.access_token);
+    }
+  }
 
   if (!res.ok || !res.body) {
     const errTxt = await res.text();
     let msg = `Erreur SSE ${res.status}`;
     try {
-      msg = JSON.parse(errTxt)?.detail || msg;
-    } catch {}
+      msg = (JSON.parse(errTxt) as { detail?: string })?.detail || msg;
+    } catch {
+      // Keep default status error message
+    }
     throw new ApiError(res.status, msg);
   }
 
@@ -165,8 +316,8 @@ export async function streamTutorMessage(
       if (!dataLine) continue;
       try {
         const parsed = JSON.parse(dataLine);
-        if (currentEvent === 'meta') callbacks.onMeta?.(parsed);
-        else if (currentEvent === 'token') callbacks.onToken?.(parsed.text || '');
+        if (currentEvent === 'meta') callbacks.onMeta?.(parsed as StreamMeta);
+        else if (currentEvent === 'token') callbacks.onToken?.(String(parsed.text || ''));
         else if (currentEvent === 'citations') callbacks.onCitations?.(parsed);
         else if (currentEvent === 'done') callbacks.onDone?.();
       } catch {

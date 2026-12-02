@@ -16,11 +16,20 @@ apps/web/coverage/
 
 # Data & Secrets
 .env
-.env.local
+.env.*
+!.env.example
 data/
+backups/
+*.dump
+*.dump.enc
+*.dump.gpg
 *.db
 *.sqlite3
 *.log
+infrastructure/docker/pgbouncer/userlist.txt
+apps/web/next-env.d.ts
+apps/web/tsconfig.tsbuildinfo
+scripts/pg_local/package-lock.json
 
 # Terraform
 infrastructure/terraform/.terraform/

@@ -1,13 +1,51 @@
 'use client';
 
-import React, { useState } from 'react';
-import { AlertTriangle, CheckCircle2, FileText, Layers, UploadCloud } from 'lucide-react';
-import { apiFetch, type UserSession } from '@/lib/api';
+import React, { useId, useState } from 'react';
+import { AlertTriangle, CheckCircle2, Download, FileText, Layers, UploadCloud } from 'lucide-react';
+import { Alert, Badge, Button, Card, Input, Select } from '@/components/ui';
+import { apiDownloadBlob, apiFetch, type UserSession } from '@/lib/api';
+
+export interface CourseItem {
+  id: string;
+  title: string;
+}
+
+export interface ResourceItem {
+  id: string;
+  title: string;
+  resource_type: string;
+  version_no?: number;
+  processing_status: string;
+  extraction_confidence_avg?: number | null;
+  current_version_id?: string | null;
+}
+
+interface ExtractionReport {
+  version_no: number;
+  extractor: string;
+  pages?: unknown[];
+  warnings?: Array<{ message: string }>;
+}
+
+interface SourceBlockItem {
+  id: string;
+  ordinal: number;
+  block_type: string;
+  page_number?: number | null;
+  text_content?: string | null;
+  extraction_confidence?: number | null;
+  locator?: {
+    sheet?: string;
+    row?: number;
+    timecode?: string;
+    speaker_label?: string;
+  };
+}
 
 interface LibraryProps {
   session: UserSession;
-  courses: any[];
-  resources: any[];
+  courses: CourseItem[];
+  resources: ResourceItem[];
   onRefresh: () => Promise<void>;
 }
 
@@ -21,8 +59,12 @@ export function LibraryAndViewer({ session, courses, resources, onRefresh }: Lib
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
-  const [selectedReport, setSelectedReport] = useState<any | null>(null);
-  const [selectedBlocks, setSelectedBlocks] = useState<any[]>([]);
+  const [selectedReport, setSelectedReport] = useState<ExtractionReport | null>(null);
+  const [selectedBlocks, setSelectedBlocks] = useState<SourceBlockItem[]>([]);
+
+  const fileInputId = useId();
+  const authCheckboxId = useId();
+  const privateCheckboxId = useId();
 
   const handleUpload = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -40,20 +82,23 @@ export function LibraryAndViewer({ session, courses, resources, onRefresh }: Lib
       fd.append('process_sync', 'true');
       fd.append('auto_publish', 'true');
 
-      const res = await apiFetch<any>('/resources/upload', {
-        method: 'POST',
-        token: session.access_token,
-        orgId: session.user.active_org_id,
-        body: fd,
-      });
+      const res = await apiFetch<{ version_no: number; ingestion?: { blocks_count?: number } }>(
+        '/resources/upload',
+        {
+          method: 'POST',
+          token: session.access_token,
+          orgId: session.user.active_org_id,
+          body: fd,
+        }
+      );
       setMessage(
         `Support importé et indexé (v${res.version_no}, ${res.ingestion?.blocks_count || 0} SourceBlocks créés).`
       );
       setFile(null);
       setTitle('');
       await onRefresh();
-    } catch (err: any) {
-      setError(err.message || "Erreur lors de l'import.");
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : "Erreur lors de l'import.");
     } finally {
       setUploading(false);
     }
@@ -63,161 +108,204 @@ export function LibraryAndViewer({ session, courses, resources, onRefresh }: Lib
     setError(null);
     try {
       const [rep, blk] = await Promise.all([
-        apiFetch<any>(`/resources/${resourceId}/versions/${versionId}/report`, {
+        apiFetch<ExtractionReport>(`/resources/${resourceId}/versions/${versionId}/report`, {
           token: session.access_token,
           orgId: session.user.active_org_id,
         }),
-        apiFetch<any>(`/resources/${resourceId}/versions/${versionId}/blocks`, {
-          token: session.access_token,
-          orgId: session.user.active_org_id,
-        }),
+        apiFetch<{ blocks?: SourceBlockItem[] }>(
+          `/resources/${resourceId}/versions/${versionId}/blocks`,
+          {
+            token: session.access_token,
+            orgId: session.user.active_org_id,
+          }
+        ),
       ]);
       setSelectedReport(rep);
       setSelectedBlocks(blk.blocks || []);
-    } catch (err: any) {
-      setError(err.message || "Impossible de charger le rapport d'extraction.");
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : "Impossible de charger le rapport d'extraction.");
     }
   };
 
   return (
     <div className="space-y-6">
       {/* Upload Card */}
-      <form
-        onSubmit={handleUpload}
-        className="rounded-2xl border border-slate-200 bg-white p-5 space-y-4"
-      >
-        <div className="flex items-center justify-between">
-          <div>
-            <h2 className="text-base font-bold text-ink flex items-center gap-2">
-              <UploadCloud className="h-5 w-5 text-brand-600" />
-              Importer un support de cours multimodal
-            </h2>
-            <p className="text-xs text-slate-500 mt-0.5">
-              Formats autorisés : PDF (≤ 100 p. / 25 Mo), Word DOCX, PowerPoint PPTX, Excel XLSX (≤ 30 Mo), TXT/Markdown, images PNG/JPEG/WebP (≤ 10 Mo), audio WAV/MP3/OGG/M4A (≤ 50 Mo) et vidéo MP4/WebM/MKV (≤ 200 Mo).
-            </p>
+      <Card>
+        <form onSubmit={handleUpload} className="space-y-4">
+          <div className="flex items-center justify-between">
+            <div>
+              <h2 className="text-base font-bold text-ink flex items-center gap-2">
+                <UploadCloud className="h-5 w-5 text-brand-600 dark:text-indigo-400" aria-hidden="true" />
+                Importer un support de cours multimodal
+              </h2>
+              <p className="text-xs text-muted mt-0.5">
+                Formats autorisés : PDF (≤ 100 p. / 25 Mo), Word DOCX, PowerPoint PPTX, Excel XLSX (≤ 30 Mo), TXT/Markdown, images PNG/JPEG/WebP (≤ 10 Mo), audio WAV/MP3/OGG/M4A (≤ 50 Mo) et vidéo MP4/WebM/MKV (≤ 200 Mo).
+              </p>
+            </div>
           </div>
-        </div>
 
-        {error && (
-          <div className="rounded-lg border border-red-200 bg-red-50 p-3 text-xs text-red-700">{error}</div>
-        )}
-        {message && (
-          <div className="rounded-lg border border-emerald-200 bg-emerald-50 p-3 text-xs text-emerald-800 flex items-center gap-2">
-            <CheckCircle2 className="h-4 w-4 shrink-0" />
-            <span>{message}</span>
-          </div>
-        )}
+          {error && (
+            <Alert variant="danger" className="text-xs">
+              {error}
+            </Alert>
+          )}
+          {message && (
+            <Alert variant="success" icon={<CheckCircle2 className="h-4 w-4" />} className="text-xs">
+              {message}
+            </Alert>
+          )}
 
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-          <input
-            type="text"
-            value={title}
-            onChange={(e) => setTitle(e.target.value)}
-            placeholder="Titre du cours (ex. Chapitre 3 — Photosynthèse)"
-            className="rounded-lg border border-slate-300 px-3 py-2 text-sm"
-          />
-          <select
-            aria-label="Associer à un cours"
-            value={courseId}
-            onChange={(e) => setCourseId(e.target.value)}
-            className="rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white"
-          >
-            <option value="">Espace personnel</option>
-            {courses.map((c) => (
-              <option key={c.id} value={c.id}>
-                {c.title}
-              </option>
-            ))}
-          </select>
-          <input
-            type="file"
-            accept=".pdf,.docx,.pptx,.xlsx,.txt,.md,.png,.jpg,.jpeg,.webp,.wav,.mp3,.ogg,.flac,.m4a,.mp4,.webm,.mkv,.mov"
-            required
-            onChange={(e) => setFile(e.target.files?.[0] || null)}
-            className="text-sm file:mr-3 file:rounded-lg file:border-0 file:bg-brand-50 file:px-3 file:py-2 file:text-xs file:font-semibold file:text-brand-700"
-          />
-        </div>
-
-        <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
-          <div className="flex flex-wrap gap-4 text-xs text-slate-600">
-            <label className="inline-flex items-center gap-1.5">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 items-end">
+            <Input
+              label="Titre du support"
+              type="text"
+              value={title}
+              onChange={(e) => setTitle(e.target.value)}
+              placeholder="Ex. Chapitre 3 — Photosynthèse"
+            />
+            <Select
+              label="Associer à un cours"
+              value={courseId}
+              onChange={(e) => setCourseId(e.target.value)}
+            >
+              <option value="">Espace personnel</option>
+              {courses.map((c) => (
+                <option key={c.id} value={c.id}>
+                  {c.title}
+                </option>
+              ))}
+            </Select>
+            <div>
+              <label
+                htmlFor={fileInputId}
+                className="block text-xs font-semibold uppercase tracking-wide text-muted mb-1"
+              >
+                Fichier à importer
+              </label>
               <input
-                type="checkbox"
-                checked={authorized}
-                onChange={(e) => setAuthorized(e.target.checked)}
+                id={fileInputId}
+                type="file"
+                accept=".pdf,.docx,.pptx,.xlsx,.txt,.md,.png,.jpg,.jpeg,.webp,.wav,.mp3,.ogg,.flac,.m4a,.mp4,.webm,.mkv,.mov"
+                required
+                onChange={(e) => setFile(e.target.files?.[0] || null)}
+                className="w-full text-sm text-ink file:mr-3 file:rounded-lg file:border-0 file:bg-brand-50 file:px-3 file:py-2 file:text-xs file:font-semibold file:text-brand-700 dark:file:bg-indigo-950/70 dark:file:text-indigo-200"
               />
-              Je confirme être autorisé à importer ce support (§12.4)
-            </label>
-            <label className="inline-flex items-center gap-1.5">
-              <input
-                type="checkbox"
-                checked={isPrivate}
-                onChange={(e) => setIsPrivate(e.target.checked)}
-              />
-              Support strictement privé
-            </label>
+            </div>
           </div>
-          <button
-            type="submit"
-            disabled={uploading || !file}
-            className="rounded-xl bg-brand-600 hover:bg-brand-700 text-white px-4 py-2 text-sm font-semibold disabled:opacity-50"
-          >
-            {uploading ? 'Analyse & indexation…' : 'Importer et indexer'}
-          </button>
-        </div>
-      </form>
+
+          <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+            <div className="flex flex-wrap gap-4 text-xs text-muted">
+              <label htmlFor={authCheckboxId} className="inline-flex items-center gap-1.5 cursor-pointer">
+                <input
+                  id={authCheckboxId}
+                  type="checkbox"
+                  checked={authorized}
+                  onChange={(e) => setAuthorized(e.target.checked)}
+                />
+                Je confirme être autorisé à importer ce support (§12.4)
+              </label>
+              <label htmlFor={privateCheckboxId} className="inline-flex items-center gap-1.5 cursor-pointer">
+                <input
+                  id={privateCheckboxId}
+                  type="checkbox"
+                  checked={isPrivate}
+                  onChange={(e) => setIsPrivate(e.target.checked)}
+                />
+                Support strictement privé
+              </label>
+            </div>
+            <Button type="submit" isLoading={uploading} disabled={!file}>
+              {uploading ? 'Analyse & indexation…' : 'Importer et indexer'}
+            </Button>
+          </div>
+        </form>
+      </Card>
 
       {/* Resource Library */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-        <div className="rounded-2xl border border-slate-200 bg-white p-5 space-y-3">
+        <Card className="space-y-3">
           <h3 className="text-sm font-bold text-ink flex items-center gap-2">
-            <Layers className="h-4 w-4 text-brand-600" />
+            <Layers className="h-4 w-4 text-brand-600 dark:text-indigo-400" aria-hidden="true" />
             Bibliothèque de supports ({resources.length})
           </h3>
           {resources.length === 0 ? (
-            <p className="text-xs text-slate-500">Aucun support importé pour le moment.</p>
+            <p className="text-xs text-muted">Aucun support importé pour le moment.</p>
           ) : (
-            <div className="divide-y divide-slate-100">
+            <div className="divide-y divide-subtle">
               {resources.map((r) => (
                 <div key={r.id} className="py-3 flex items-start justify-between gap-3">
                   <div className="min-w-0">
                     <p className="text-sm font-semibold text-ink truncate">{r.title}</p>
-                    <p className="text-xs text-slate-500">
+                    <p className="text-xs text-muted">
                       {r.resource_type.toUpperCase()} · v{r.version_no || 1} · Statut :{' '}
-                      <span className="font-medium text-emerald-700">{r.processing_status}</span>
+                      <span className="font-medium text-emerald-700 dark:text-emerald-300">
+                        {r.processing_status}
+                      </span>
                       {r.extraction_confidence_avg != null && (
                         <> · Confiance moy. : {Math.round(r.extraction_confidence_avg * 100)} %</>
                       )}
                     </p>
                   </div>
                   {r.current_version_id && (
-                    <button
-                      type="button"
-                      onClick={() => inspectVersion(r.id, r.current_version_id)}
-                      className="shrink-0 rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs font-medium hover:bg-slate-50"
-                    >
-                      Aperçu & Blocs
-                    </button>
+                    <div className="shrink-0 flex items-center gap-1.5">
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        onClick={async () => {
+                          try {
+                            const blob = await apiDownloadBlob(
+                              `/resources/${r.id}/download`,
+                              session.access_token,
+                              session.user.active_org_id
+                            );
+                            const url = window.URL.createObjectURL(blob);
+                            const a = document.createElement('a');
+                            a.href = url;
+                            a.download = r.title || 'support';
+                            document.body.appendChild(a);
+                            a.click();
+                            a.remove();
+                            window.URL.revokeObjectURL(url);
+                          } catch (err: unknown) {
+                            setError(
+                              err instanceof Error ? err.message : 'Impossible de télécharger ce support.'
+                            );
+                          }
+                        }}
+                      >
+                        <Download className="h-3.5 w-3.5" aria-hidden="true" />
+                        Télécharger
+                      </Button>
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        onClick={() => inspectVersion(r.id, r.current_version_id as string)}
+                      >
+                        Aperçu &amp; Blocs
+                      </Button>
+                    </div>
                   )}
                 </div>
               ))}
             </div>
           )}
-        </div>
+        </Card>
 
         {/* Extraction Report & SourceBlocks Inspector */}
-        <div className="rounded-2xl border border-slate-200 bg-white p-5 space-y-3">
+        <Card className="space-y-3">
           <h3 className="text-sm font-bold text-ink flex items-center gap-2">
-            <FileText className="h-4 w-4 text-brand-600" />
-            Rapport d&apos;extraction & SourceBlocks
+            <FileText className="h-4 w-4 text-brand-600 dark:text-indigo-400" aria-hidden="true" />
+            Rapport d&apos;extraction &amp; SourceBlocks
           </h3>
           {!selectedReport ? (
-            <p className="text-xs text-slate-500">
+            <p className="text-xs text-muted">
               Sélectionnez un support pour contrôler les pages extraites, les alertes OCR et les blocs canoniques.
             </p>
           ) : (
             <div className="space-y-3 text-xs">
-              <div className="rounded-xl bg-slate-50 p-3 flex flex-wrap gap-3">
+              <div className="rounded-xl bg-surface p-3 flex flex-wrap gap-3">
                 <span>
                   Version : <strong>v{selectedReport.version_no}</strong>
                 </span>
@@ -229,21 +317,23 @@ export function LibraryAndViewer({ session, courses, resources, onRefresh }: Lib
                 </span>
               </div>
 
-              {selectedReport.warnings?.length > 0 && (
-                <div className="rounded-xl border border-amber-200 bg-amber-50 p-3 space-y-1 text-amber-900">
-                  <p className="font-semibold flex items-center gap-1.5">
-                    <AlertTriangle className="h-4 w-4" /> Alertes d&apos;extraction
-                  </p>
-                  {selectedReport.warnings.map((w: any, idx: number) => (
+              {selectedReport.warnings && selectedReport.warnings.length > 0 && (
+                <Alert
+                  variant="warning"
+                  icon={<AlertTriangle className="h-4 w-4" />}
+                  title="Alertes d'extraction"
+                  className="text-xs"
+                >
+                  {selectedReport.warnings.map((w, idx) => (
                     <p key={idx}>• {w.message}</p>
                   ))}
-                </div>
+                </Alert>
               )}
 
               <div className="max-h-72 overflow-y-auto space-y-2">
                 {selectedBlocks.map((b) => (
-                  <div key={b.id} className="rounded-lg border border-slate-200 p-2.5 space-y-1">
-                    <div className="flex items-center justify-between text-[11px] text-slate-500">
+                  <div key={b.id} className="rounded-lg border border-subtle p-2.5 space-y-1">
+                    <div className="flex items-center justify-between text-[11px] text-muted">
                       <span>
                         #{b.ordinal} · <strong>{b.block_type}</strong> ·{' '}
                         {b.locator?.sheet
@@ -252,27 +342,27 @@ export function LibraryAndViewer({ session, courses, resources, onRefresh }: Lib
                           ? `Minutage ${b.locator.timecode}${b.locator.speaker_label ? ` · ${b.locator.speaker_label}` : ''}`
                           : `p.${b.page_number || 1}`}
                       </span>
-                      <span
-                        className={`rounded px-1.5 py-0.5 font-medium ${
+                      <Badge
+                        variant={
                           b.extraction_confidence == null || b.extraction_confidence < 0.7
-                            ? 'bg-red-50 text-red-700'
+                            ? 'danger'
                             : b.extraction_confidence < 0.85
-                            ? 'bg-amber-50 text-amber-800'
-                            : 'bg-emerald-50 text-emerald-700'
-                        }`}
+                            ? 'warning'
+                            : 'success'
+                        }
                       >
                         {b.extraction_confidence != null
                           ? `Confiance ${Math.round(b.extraction_confidence * 100)} %`
                           : 'Non évaluée'}
-                      </span>
+                      </Badge>
                     </div>
-                    <p className="text-slate-800 line-clamp-3">{b.text_content || '[Bloc vide / texte incertain]'}</p>
+                    <p className="text-ink line-clamp-3">{b.text_content || '[Bloc vide / texte incertain]'}</p>
                   </div>
                 ))}
               </div>
             </div>
           )}
-        </div>
+        </Card>
       </div>
     </div>
   );

@@ -9,6 +9,8 @@ from typing import Optional
 from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, HTTPException, Query, UploadFile, status
 from fastapi.responses import Response
 
+from app.core.antivirus import AntivirusUnavailableError
+from app.core.config import get_settings
 from app.core.db import db_transaction
 from app.core.observability import correlation_id_var
 from app.core.security import sha256_hex, verify_signed_download_token
@@ -18,6 +20,103 @@ from app.identity.deps import AuthPrincipal, get_current_user, require_verified_
 from app.ingestion.pipeline import process_ingestion_job
 
 router = APIRouter(tags=["Ressources & Versions"])
+
+_UPLOAD_CHUNK_BYTES = 1024 * 1024  # 1 MiB
+
+
+async def _read_upload_bounded(file: UploadFile) -> bytes:
+    """Stream upload in 1 MiB chunks and reject payloads exceeding the hard size limit with HTTP 413."""
+    settings = get_settings()
+    hard_cap = max(
+        settings.max_video_bytes,
+        settings.max_office_bytes,
+        settings.max_pdf_bytes,
+        settings.max_audio_bytes,
+        settings.max_image_bytes,
+    )
+    max_read = hard_cap + 1
+    chunks: list[bytes] = []
+    total = 0
+    while True:
+        chunk = await file.read(_UPLOAD_CHUNK_BYTES)
+        if not chunk:
+            break
+        total += len(chunk)
+        if total >= max_read:
+            raise HTTPException(
+                status_code=413,
+                detail=f"Fichier trop volumineux (> {hard_cap // (1024 * 1024)} Mo).",
+            )
+        chunks.append(chunk)
+    return b"".join(chunks)
+
+
+def _enqueue_sqs_job(
+    *,
+    job_id: str,
+    auto_publish: bool,
+    companion_ocr_text: Optional[str],
+    companion_confidence: Optional[float],
+    companion_transcript: Optional[list[dict]],
+) -> None:
+    import boto3
+
+    settings = get_settings()
+    sqs = boto3.client(
+        "sqs",
+        endpoint_url=settings.sqs_endpoint_url or None,
+        region_name=settings.aws_region,
+    )
+    payload = {
+        "job_id": job_id,
+        "auto_publish": auto_publish,
+        "companion_ocr_text": companion_ocr_text,
+        "companion_confidence": companion_confidence,
+        "companion_transcript": companion_transcript,
+    }
+    sqs.send_message(
+        QueueUrl=settings.sqs_queue_url,
+        MessageBody=json.dumps(payload, ensure_ascii=False),
+    )
+
+
+def _dispatch_ingestion_job(
+    background_tasks: BackgroundTasks,
+    *,
+    job_id: str,
+    process_sync: bool,
+    auto_publish: bool,
+    companion_ocr_text: Optional[str],
+    companion_confidence: Optional[float],
+    companion_transcript: Optional[list[dict]],
+) -> Optional[dict]:
+    if process_sync:
+        return process_ingestion_job(
+            job_id,
+            auto_publish=auto_publish,
+            companion_ocr_text=companion_ocr_text,
+            companion_confidence=companion_confidence,
+            companion_transcript=companion_transcript,
+        )
+    settings = get_settings()
+    if settings.queue_backend == "sqs" and settings.sqs_queue_url:
+        _enqueue_sqs_job(
+            job_id=job_id,
+            auto_publish=auto_publish,
+            companion_ocr_text=companion_ocr_text,
+            companion_confidence=companion_confidence,
+            companion_transcript=companion_transcript,
+        )
+    else:
+        background_tasks.add_task(
+            process_ingestion_job,
+            job_id,
+            auto_publish=auto_publish,
+            companion_ocr_text=companion_ocr_text,
+            companion_confidence=companion_confidence,
+            companion_transcript=companion_transcript,
+        )
+    return None
 
 
 @router.post("/resources/upload", status_code=status.HTTP_201_CREATED)
@@ -44,9 +143,11 @@ async def upload_resource(
         )
 
     filename = file.filename or "document.txt"
-    data = await file.read()
+    data = await _read_upload_bounded(file)
     try:
         res_type, real_mime = quarantine_scan(filename, data)
+    except AntivirusUnavailableError as exc:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)) from exc
     except ResourceValidationError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
@@ -64,6 +165,23 @@ async def upload_resource(
 
     with db_transaction(role="app_runtime", user_id=principal.user_id, org_id=principal.active_org_id) as conn:
         with conn.cursor() as cur:
+            if course_id:
+                cur.execute(
+                    """
+                    SELECT c.id, c.owner_user_id, app.is_course_member(c.id) AS is_member
+                    FROM courses c
+                    WHERE c.id = %s::uuid
+                    """,
+                    (course_id,),
+                )
+                course_row = cur.fetchone()
+                if not course_row or (
+                    str(course_row["owner_user_id"]) != principal.user_id and not bool(course_row["is_member"])
+                ):
+                    raise HTTPException(
+                        status_code=status.HTTP_403_FORBIDDEN,
+                        detail="Accès refusé : vous devez être propriétaire ou membre du cours ciblé.",
+                    )
             cur.execute(
                 """
                 INSERT INTO learning_resources (
@@ -128,24 +246,15 @@ async def upload_resource(
         except Exception as exc:
             raise HTTPException(status_code=422, detail="companion_transcript_json invalide.") from exc
 
-    ingestion_result = None
-    if process_sync:
-        ingestion_result = process_ingestion_job(
-            job_id,
-            auto_publish=auto_publish,
-            companion_ocr_text=companion_ocr_text,
-            companion_confidence=companion_confidence,
-            companion_transcript=companion_transcript,
-        )
-    else:
-        background_tasks.add_task(
-            process_ingestion_job,
-            job_id,
-            auto_publish=auto_publish,
-            companion_ocr_text=companion_ocr_text,
-            companion_confidence=companion_confidence,
-            companion_transcript=companion_transcript,
-        )
+    ingestion_result = _dispatch_ingestion_job(
+        background_tasks,
+        job_id=job_id,
+        process_sync=process_sync,
+        auto_publish=auto_publish,
+        companion_ocr_text=companion_ocr_text,
+        companion_confidence=companion_confidence,
+        companion_transcript=companion_transcript,
+    )
 
     return {
         "resource_id": res_id,
@@ -174,9 +283,11 @@ async def upload_new_resource_version(
 ):
     """Create a NEW immutable resource_version (F-005); historical versions & citations remain intact."""
     filename = file.filename or "document.txt"
-    data = await file.read()
+    data = await _read_upload_bounded(file)
     try:
         res_type, real_mime = quarantine_scan(filename, data)
+    except AntivirusUnavailableError as exc:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)) from exc
     except ResourceValidationError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
@@ -233,24 +344,15 @@ async def upload_new_resource_version(
         except Exception as exc:
             raise HTTPException(status_code=422, detail="companion_transcript_json invalide.") from exc
 
-    ingestion_result = None
-    if process_sync:
-        ingestion_result = process_ingestion_job(
-            job_id,
-            auto_publish=auto_publish,
-            companion_ocr_text=companion_ocr_text,
-            companion_confidence=companion_confidence,
-            companion_transcript=companion_transcript,
-        )
-    else:
-        background_tasks.add_task(
-            process_ingestion_job,
-            job_id,
-            auto_publish=auto_publish,
-            companion_ocr_text=companion_ocr_text,
-            companion_confidence=companion_confidence,
-            companion_transcript=companion_transcript,
-        )
+    ingestion_result = _dispatch_ingestion_job(
+        background_tasks,
+        job_id=job_id,
+        process_sync=process_sync,
+        auto_publish=auto_publish,
+        companion_ocr_text=companion_ocr_text,
+        companion_confidence=companion_confidence,
+        companion_transcript=companion_transcript,
+    )
 
     return {
         "resource_id": resource_id,
@@ -549,7 +651,53 @@ def download_presigned_resource(token: str = Query(...)):
     except Exception as exc:
         raise HTTPException(status_code=403, detail="Lien de téléchargement expiré ou invalide.") from exc
     data = get_storage().get_bytes(payload["storage_key"])
-    return Response(content=data, media_type="application/octet-stream")
+    return Response(
+        content=data,
+        media_type="application/octet-stream",
+        headers={
+            "Cache-Control": "no-store",
+            "X-Content-Type-Options": "nosniff",
+            "Content-Disposition": 'attachment; filename="resource.bin"',
+        },
+    )
+
+
+@router.get("/resources/{resource_id}/download")
+def download_authenticated_resource(
+    resource_id: str,
+    principal: AuthPrincipal = Depends(get_current_user),
+):
+    """Download the active version binary of an accessible resource with RLS enforcement."""
+    with db_transaction(role="app_runtime", user_id=principal.user_id, org_id=principal.active_org_id) as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                SELECT lr.storage_key AS fallback_key, lr.original_filename AS fallback_name,
+                       lr.mime_type AS fallback_mime,
+                       rv.storage_key, rv.original_filename, rv.mime_type
+                FROM learning_resources lr
+                LEFT JOIN resource_versions rv ON rv.id = lr.current_version_id
+                WHERE lr.id = %s::uuid
+                """,
+                (resource_id,),
+            )
+            row = cur.fetchone()
+            if not row:
+                raise HTTPException(status_code=404, detail="Ressource introuvable ou accès refusé.")
+
+    storage_key = str(row["storage_key"] or row["fallback_key"])
+    filename = str(row["original_filename"] or row["fallback_name"] or "document").replace('"', "")
+    mime_type = str(row["mime_type"] or row["fallback_mime"] or "application/octet-stream")
+    data = get_storage().get_bytes(storage_key)
+    return Response(
+        content=data,
+        media_type=mime_type,
+        headers={
+            "Content-Disposition": f'attachment; filename="{filename}"',
+            "Cache-Control": "no-store",
+            "X-Content-Type-Options": "nosniff",
+        },
+    )
 
 
 @router.get("/jobs/{job_id}")

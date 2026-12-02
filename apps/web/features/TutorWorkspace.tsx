@@ -1,18 +1,30 @@
 'use client';
 
-import React, { useState } from 'react';
+import React, { useId, useRef, useState } from 'react';
 import {
   AlertCircle,
   BookMarked,
+  CheckCircle2,
+  Download,
+  FileSearch,
   Flag,
   HelpCircle,
+  Paperclip,
   PhoneCall,
   Send,
   Sparkles,
-  FileSearch,
+  UploadCloud,
   X,
 } from 'lucide-react';
-import { apiFetch, streamTutorMessage, type CitationItem, type UserSession } from '@/lib/api';
+import { Alert, Badge, Button, Card, Input, Select } from '@/components/ui';
+import {
+  apiDownloadBlob,
+  apiFetch,
+  streamTutorMessage,
+  type CitationItem,
+  type UserSession,
+} from '@/lib/api';
+import type { CourseItem, ResourceItem } from '@/features/LibraryAndViewer';
 import { LiveVoiceCallModal } from '@/features/LiveVoiceCallModal';
 
 interface TutorMessage {
@@ -30,8 +42,9 @@ interface TutorMessage {
 
 interface TutorWorkspaceProps {
   session: UserSession;
-  courses: any[];
-  resources: any[];
+  courses: CourseItem[];
+  resources: ResourceItem[];
+  onRefresh?: () => Promise<void>;
 }
 
 const TUTOR_MODES = [
@@ -40,7 +53,7 @@ const TUTOR_MODES = [
   { id: 'socratic', label: 'Interroge-moi', desc: 'Une question socratique par tour' },
 ];
 
-export function TutorWorkspace({ session, courses, resources }: TutorWorkspaceProps) {
+export function TutorWorkspace({ session, courses, resources, onRefresh }: TutorWorkspaceProps) {
   const [selectedCourseId, setSelectedCourseId] = useState<string>(courses[0]?.id || '');
   const [selectedResourceId, setSelectedResourceId] = useState<string>(resources[0]?.id || '');
   const [mode, setMode] = useState<string>('explain');
@@ -49,14 +62,77 @@ export function TutorWorkspace({ session, courses, resources }: TutorWorkspacePr
   const [messages, setMessages] = useState<TutorMessage[]>([]);
   const [input, setInput] = useState('');
   const [streaming, setStreaming] = useState(false);
+  const [uploadingFile, setUploadingFile] = useState(false);
+  const [uploadSuccess, setUploadSuccess] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [activeCitation, setActiveCitation] = useState<CitationItem | null>(null);
   const [flagFeedback, setFlagFeedback] = useState<string | null>(null);
   const [liveCallOpen, setLiveCallOpen] = useState<boolean>(false);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const supportOnlyId = useId();
+
+  const handleQuickUpload = async (file: File | null) => {
+    if (!file) return;
+    setError(null);
+    setUploadSuccess(null);
+    setUploadingFile(true);
+    try {
+      const fd = new FormData();
+      fd.append('file', file);
+      fd.append('title', file.name.replace(/\.[^.]+$/, ''));
+      if (selectedCourseId) fd.append('course_id', selectedCourseId);
+      fd.append('is_private', 'false');
+      fd.append('authorized_declaration', 'true');
+      fd.append('process_sync', 'true');
+      fd.append('auto_publish', 'true');
+
+      const res = await apiFetch<{ resource_id?: string; ingestion?: { blocks_count?: number } }>(
+        '/resources/upload',
+        {
+          method: 'POST',
+          token: session.access_token,
+          orgId: session.user.active_org_id,
+          body: fd,
+        }
+      );
+      if (onRefresh) await onRefresh();
+      if (res.resource_id) setSelectedResourceId(res.resource_id);
+      setUploadSuccess(
+        `Cours « ${file.name} » importé et indexé (${res.ingestion?.blocks_count || 0} blocs). Vous pouvez poser vos questions dessus maintenant !`
+      );
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : "Erreur lors de l'import du cours.");
+    } finally {
+      setUploadingFile(false);
+      if (fileInputRef.current) fileInputRef.current.value = '';
+    }
+  };
+
+  const handleDownloadSelected = async () => {
+    if (!selectedResourceId) return;
+    try {
+      const blob = await apiDownloadBlob(
+        `/resources/${selectedResourceId}/download`,
+        session.access_token,
+        session.user.active_org_id
+      );
+      const chosen = resources.find((r) => r.id === selectedResourceId);
+      const url = window.URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `${chosen?.title || 'support-cours'}`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      window.URL.revokeObjectURL(url);
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : 'Impossible de télécharger ce support.');
+    }
+  };
 
   const ensureConversation = async (): Promise<string> => {
     if (conversationId) return conversationId;
-    const conv = await apiFetch<any>('/conversations', {
+    const conv = await apiFetch<{ id: string }>('/conversations', {
       method: 'POST',
       token: session.access_token,
       orgId: session.user.active_org_id,
@@ -121,7 +197,7 @@ export function TutorWorkspace({ session, courses, resources }: TutorWorkspacePr
           onToken: (chunk) => {
             setMessages((prev) =>
               prev.map((m) =>
-                m.id === tempAssistantId || m.role === 'assistant' && m === prev[prev.length - 1]
+                m.id === tempAssistantId || (m.role === 'assistant' && m === prev[prev.length - 1])
                   ? { ...m, content: m.content + chunk }
                   : m
               )
@@ -138,8 +214,8 @@ export function TutorWorkspace({ session, courses, resources }: TutorWorkspacePr
           },
         }
       );
-    } catch (err: any) {
-      setError(err.message || "Erreur lors de l'appel au tuteur IA.");
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : "Erreur lors de l'appel au tuteur IA.");
       setMessages((prev) => prev.filter((m) => m.id !== tempAssistantId));
     } finally {
       setStreaming(false);
@@ -148,11 +224,13 @@ export function TutorWorkspace({ session, courses, resources }: TutorWorkspacePr
 
   const handleFlagCitation = async (cit: CitationItem) => {
     if (!cit.id) {
-      setFlagFeedback('Citation signalée localement (enregistrez la session pour persister le signalement).');
+      setFlagFeedback(
+        'Citation signalée localement (enregistrez la session pour persister le signalement).'
+      );
       return;
     }
     try {
-      const res = await apiFetch<any>(`/citations/${cit.id}/flag`, {
+      const res = await apiFetch<{ alternatives?: unknown[] }>(`/citations/${cit.id}/flag`, {
         method: 'POST',
         token: session.access_token,
         body: JSON.stringify({ reason: "Extrait jugé imprécis par l'utilisateur" }),
@@ -160,41 +238,49 @@ export function TutorWorkspace({ session, courses, resources }: TutorWorkspacePr
       setFlagFeedback(
         `Citation signalée. ${res.alternatives?.length || 0} passage(s) alternatif(s) identifié(s) sur la même version.`
       );
-    } catch (err: any) {
-      setFlagFeedback(err.message || 'Impossible de signaler cette citation.');
+    } catch (err: unknown) {
+      setFlagFeedback(
+        err instanceof Error ? err.message : 'Impossible de signaler cette citation.'
+      );
     }
   };
 
   return (
     <div className="grid grid-cols-1 lg:grid-cols-3 gap-5">
       {/* Main Conversation Column */}
-      <section className="lg:col-span-2 flex flex-col rounded-2xl border border-slate-200 bg-white overflow-hidden min-h-[560px]">
+      <Card
+        as="section"
+        padding="none"
+        className="lg:col-span-2 flex flex-col overflow-hidden min-h-[560px]"
+      >
         {/* Toolbar */}
-        <div className="border-b border-slate-100 p-4 space-y-3 bg-slate-50/60">
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+        <div className="border-b border-subtle p-4 space-y-3 bg-surface/70">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2" role="group" aria-label="Mode pédagogique">
             {TUTOR_MODES.map((m) => (
               <button
                 key={m.id}
                 type="button"
                 onClick={() => setMode(m.id)}
+                aria-pressed={mode === m.id}
                 className={`text-left rounded-xl border p-2.5 transition ${
                   mode === m.id
-                    ? 'border-brand-600 bg-brand-50/70 text-brand-900'
-                    : 'border-slate-200 bg-white text-slate-700 hover:border-slate-300'
+                    ? 'border-brand-600 bg-brand-50 text-brand-900 dark:border-indigo-400 dark:bg-indigo-950/60 dark:text-indigo-100'
+                    : 'border-subtle bg-elevated text-ink hover:border-slate-400 dark:hover:border-slate-600'
                 }`}
               >
                 <p className="text-xs font-bold">{m.label}</p>
-                <p className="text-[11px] text-slate-500 mt-0.5">{m.desc}</p>
+                <p className="text-[11px] text-muted mt-0.5">{m.desc}</p>
               </button>
             ))}
           </div>
 
           <div className="flex flex-wrap items-center gap-3 text-xs">
-            <select
-              aria-label="Cours actif"
+            <Select
+              label="Cours actif"
+              srOnlyLabel
               value={selectedCourseId}
               onChange={(e) => setSelectedCourseId(e.target.value)}
-              className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5"
+              className="py-1.5 text-xs"
             >
               <option value="">Tous mes supports autorisés</option>
               {courses.map((c) => (
@@ -202,13 +288,14 @@ export function TutorWorkspace({ session, courses, resources }: TutorWorkspacePr
                   Cours : {c.title}
                 </option>
               ))}
-            </select>
+            </Select>
 
-            <select
-              aria-label="Support prioritaire"
+            <Select
+              label="Support prioritaire"
+              srOnlyLabel
               value={selectedResourceId}
               onChange={(e) => setSelectedResourceId(e.target.value)}
-              className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5"
+              className="py-1.5 text-xs"
             >
               <option value="">Tous les supports du cours</option>
               {resources.map((r) => (
@@ -216,10 +303,14 @@ export function TutorWorkspace({ session, courses, resources }: TutorWorkspacePr
                   {r.title} (v{r.version_no || 1})
                 </option>
               ))}
-            </select>
+            </Select>
 
-            <label className="inline-flex items-center gap-1.5 font-medium text-slate-700 cursor-pointer">
+            <label
+              htmlFor={supportOnlyId}
+              className="inline-flex items-center gap-1.5 font-medium text-ink cursor-pointer"
+            >
               <input
+                id={supportOnlyId}
                 type="checkbox"
                 checked={supportOnly}
                 onChange={(e) => setSupportOnly(e.target.checked)}
@@ -228,22 +319,60 @@ export function TutorWorkspace({ session, courses, resources }: TutorWorkspacePr
               Mode support uniquement
             </label>
 
-            <button
-              type="button"
-              onClick={() => setLiveCallOpen(true)}
-              className="ml-auto inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white px-3 py-1.5 text-xs font-semibold shadow-sm"
-            >
-              <PhoneCall className="h-3.5 w-3.5" />
-              Appel vocal live
-            </button>
+            <div className="ml-auto flex flex-wrap items-center gap-2">
+              <input
+                ref={fileInputRef}
+                type="file"
+                aria-label="Sélectionner un fichier de cours à importer"
+                accept=".pdf,.docx,.pptx,.xlsx,.txt,.md,.png,.jpg,.jpeg,.webp,.wav,.mp3,.ogg,.flac,.m4a,.mp4,.webm,.mkv,.mov"
+                onChange={(e) => handleQuickUpload(e.target.files?.[0] || null)}
+                className="hidden"
+              />
+              <Button
+                type="button"
+                size="sm"
+                isLoading={uploadingFile}
+                onClick={() => fileInputRef.current?.click()}
+              >
+                <UploadCloud className="h-3.5 w-3.5" aria-hidden="true" />
+                {uploadingFile ? 'Import en cours…' : 'Importer un cours'}
+              </Button>
+              {selectedResourceId && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={handleDownloadSelected}
+                  title="Télécharger le support sélectionné"
+                >
+                  <Download className="h-3.5 w-3.5" aria-hidden="true" />
+                  Télécharger
+                </Button>
+              )}
+              <Button
+                type="button"
+                variant="success"
+                size="sm"
+                onClick={() => setLiveCallOpen(true)}
+              >
+                <PhoneCall className="h-3.5 w-3.5" aria-hidden="true" />
+                Appel vocal live
+              </Button>
+            </div>
           </div>
+
+          {uploadSuccess && (
+            <Alert variant="success" icon={<CheckCircle2 className="h-4 w-4" />} className="text-xs py-2">
+              {uploadSuccess}
+            </Alert>
+          )}
         </div>
 
         {/* Messages Feed */}
         <div className="flex-1 p-4 space-y-4 overflow-y-auto max-h-[420px]">
           {messages.length === 0 && (
-            <div className="text-center py-12 space-y-2 text-slate-500">
-              <Sparkles className="h-8 w-8 mx-auto text-brand-600/70" />
+            <div className="text-center py-12 space-y-2 text-muted">
+              <Sparkles className="h-8 w-8 mx-auto text-brand-600 dark:text-indigo-400" aria-hidden="true" />
               <p className="font-medium text-ink">Posez une question sur votre support de cours</p>
               <p className="text-xs max-w-md mx-auto">
                 Chaque explication est ancrée sur des <strong>SourceBlocks</strong> versionnés avec numéro de page et
@@ -258,24 +387,24 @@ export function TutorWorkspace({ session, courses, resources }: TutorWorkspacePr
               className={`rounded-xl p-4 text-sm space-y-3 ${
                 msg.role === 'user'
                   ? 'bg-brand-600 text-white ml-8'
-                  : 'bg-slate-50 border border-slate-200 text-ink mr-4'
+                  : 'bg-surface border border-subtle text-ink mr-4'
               }`}
             >
               <div className="whitespace-pre-wrap leading-relaxed">{msg.content || 'Génération en cours…'}</div>
 
               {msg.role === 'assistant' && msg.is_simulated && (
-                <p className="text-[11px] text-amber-700 bg-amber-50 border border-amber-200 rounded px-2 py-1 inline-block">
+                <Badge variant="warning">
                   Fournisseur simulé ({msg.provider}) — ajoutez OPENAI_API_KEY pour un LLM externe.
-                </p>
+                </Badge>
               )}
 
               {msg.role === 'assistant' && msg.citations.length > 0 && (
-                <div className="border-t border-slate-200 pt-3 space-y-2">
-                  <p className="text-xs font-semibold text-slate-600 flex items-center gap-1.5">
-                    <BookMarked className="h-3.5 w-3.5 text-brand-600" />
+                <div className="border-t border-subtle pt-3 space-y-2">
+                  <p className="text-xs font-semibold text-muted flex items-center gap-1.5">
+                    <BookMarked className="h-3.5 w-3.5 text-brand-600 dark:text-indigo-400" aria-hidden="true" />
                     D&apos;après ton support ({msg.citations.length} preuve{msg.citations.length > 1 ? 's' : ''})
                     {typeof msg.evidence_score === 'number' && (
-                      <span className="ml-auto font-normal text-slate-500">
+                      <span className="ml-auto font-normal text-muted">
                         Indice preuve : {Math.round(msg.evidence_score * 100)} %
                       </span>
                     )}
@@ -289,17 +418,17 @@ export function TutorWorkspace({ session, courses, resources }: TutorWorkspacePr
                           setActiveCitation(cit);
                           setFlagFeedback(null);
                         }}
-                        className="text-left rounded-lg border border-slate-200 bg-white hover:border-brand-600 p-2.5 transition"
+                        className="text-left rounded-lg border border-subtle bg-elevated hover:border-brand-600 p-2.5 transition"
                       >
-                        <div className="flex items-center justify-between gap-2 text-xs font-semibold text-brand-700">
+                        <div className="flex items-center justify-between gap-2 text-xs font-semibold text-brand-700 dark:text-indigo-300">
                           <span className="truncate">{cit.resource_title}</span>
-                          <span className="shrink-0 rounded bg-brand-50 px-1.5 py-0.5 text-[10px]">
+                          <Badge variant="brand" className="shrink-0 text-[10px] px-1.5 py-0.5">
                             v{cit.version_no} · p.{cit.page_number || 1}
-                          </span>
+                          </Badge>
                         </div>
-                        <p className="text-xs text-slate-600 line-clamp-2 mt-1">« {cit.quote_text} »</p>
+                        <p className="text-xs text-muted line-clamp-2 mt-1">« {cit.quote_text} »</p>
                         {cit.uncertain_ocr_warning && (
-                          <p className="text-[10px] text-amber-700 mt-1">⚠ OCR à confirmer</p>
+                          <p className="text-[10px] text-amber-700 dark:text-amber-300 mt-1">⚠ OCR à confirmer</p>
                         )}
                       </button>
                     ))}
@@ -309,22 +438,29 @@ export function TutorWorkspace({ session, courses, resources }: TutorWorkspacePr
 
               {msg.role === 'assistant' && (
                 <div className="flex flex-wrap gap-2 pt-1">
-                  <button
+                  <Button
                     type="button"
-                    onClick={() => sendPrompt('Pose-moi une question courte sur ce passage pour vérifier ma compréhension.', 'socratic')}
-                    className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-100"
+                    variant="outline"
+                    size="sm"
+                    onClick={() =>
+                      sendPrompt(
+                        'Pose-moi une question courte sur ce passage pour vérifier ma compréhension.',
+                        'socratic'
+                      )
+                    }
                   >
-                    <HelpCircle className="h-3.5 w-3.5" />
+                    <HelpCircle className="h-3.5 w-3.5" aria-hidden="true" />
                     Pose-moi une question
-                  </button>
+                  </Button>
                   {mode === 'socratic' && (
-                    <button
+                    <Button
                       type="button"
+                      variant="secondary"
+                      size="sm"
                       onClick={() => sendPrompt('Explique-moi directement ce passage.', 'explain')}
-                      className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-brand-700 hover:bg-brand-50"
                     >
                       Passer en explication directe
-                    </button>
+                    </Button>
                   )}
                 </div>
               )}
@@ -333,9 +469,10 @@ export function TutorWorkspace({ session, courses, resources }: TutorWorkspacePr
         </div>
 
         {error && (
-          <div className="mx-4 mb-2 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700 flex items-center gap-2">
-            <AlertCircle className="h-4 w-4 shrink-0" />
-            <span>{error}</span>
+          <div className="mx-4 mb-2">
+            <Alert variant="danger" icon={<AlertCircle className="h-4 w-4" />} className="text-xs py-2">
+              {error}
+            </Alert>
           </div>
         )}
 
@@ -345,64 +482,80 @@ export function TutorWorkspace({ session, courses, resources }: TutorWorkspacePr
             e.preventDefault();
             sendPrompt(input);
           }}
-          className="border-t border-slate-200 p-3 flex gap-2 bg-white"
+          className="border-t border-subtle p-3 flex items-center gap-2 bg-elevated"
         >
-          <input
+          <Button
+            type="button"
+            variant="outline"
+            size="icon"
+            disabled={uploadingFile}
+            onClick={() => fileInputRef.current?.click()}
+            title="Joindre / importer un support de cours (PDF, Word, Excel, PowerPoint, image, audio, vidéo)"
+            aria-label="Importer un support de cours"
+          >
+            <Paperclip className="h-4 w-4" aria-hidden="true" />
+          </Button>
+          <Input
+            id="tutor-prompt-input"
+            label="Votre question sur le cours"
+            srOnlyLabel
             type="text"
             value={input}
             onChange={(e) => setInput(e.target.value)}
             placeholder="Posez votre question sur le cours…"
-            className="flex-1 rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm"
+            wrapperClassName="flex-1"
+            className="rounded-xl"
             disabled={streaming}
           />
-          <button
+          <Button
             type="submit"
             disabled={streaming || !input.trim()}
-            className="inline-flex items-center gap-1.5 rounded-xl bg-brand-600 hover:bg-brand-700 text-white px-4 py-2.5 text-sm font-semibold disabled:opacity-50"
+            aria-label={streaming ? 'Streaming en cours' : 'Envoyer la question'}
           >
-            <Send className="h-4 w-4" />
+            <Send className="h-4 w-4" aria-hidden="true" />
             <span className="hidden sm:inline">{streaming ? 'Streaming…' : 'Envoyer'}</span>
-          </button>
+          </Button>
         </form>
-      </section>
+      </Card>
 
       {/* Proof Reader Side Panel (Lecteur de preuves §9) */}
-      <aside className="rounded-2xl border border-slate-200 bg-white p-4 space-y-4">
-        <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+      <Card as="aside" padding="sm" className="space-y-4">
+        <div className="flex items-center justify-between border-b border-subtle pb-3">
           <h2 className="text-sm font-bold text-ink flex items-center gap-2">
-            <FileSearch className="h-4 w-4 text-brand-600" />
+            <FileSearch className="h-4 w-4 text-brand-600 dark:text-indigo-400" aria-hidden="true" />
             Lecteur de preuves
           </h2>
           {activeCitation && (
-            <button
+            <Button
               type="button"
+              variant="ghost"
+              size="icon"
               onClick={() => setActiveCitation(null)}
               aria-label="Fermer la preuve"
-              className="text-slate-400 hover:text-slate-700"
             >
-              <X className="h-4 w-4" />
-            </button>
+              <X className="h-4 w-4" aria-hidden="true" />
+            </Button>
           )}
         </div>
 
         {!activeCitation ? (
-          <p className="text-xs text-slate-500 leading-relaxed">
+          <p className="text-xs text-muted leading-relaxed">
             Cliquez sur une citation dans le bloc <strong>« D&apos;après ton support »</strong> pour inspecter la version
             immuable exacte, le numéro de page, le score de confiance d&apos;extraction et l&apos;extrait du{' '}
             <code className="font-mono">SourceBlock</code>.
           </p>
         ) : (
           <div className="space-y-3 text-xs">
-            <div className="rounded-xl bg-slate-50 border border-slate-200 p-3 space-y-1">
+            <div className="rounded-xl bg-surface border border-subtle p-3 space-y-1">
               <p className="font-bold text-ink text-sm">{activeCitation.resource_title}</p>
-              <p className="text-slate-600">
+              <p className="text-muted">
                 Version immuable : <strong>v{activeCitation.version_no}</strong> · Page / diapositive :{' '}
                 <strong>{activeCitation.page_number || 1}</strong>
               </p>
-              <p className="text-slate-500 font-mono text-[11px] truncate">
+              <p className="text-muted font-mono text-[11px] truncate">
                 SourceBlock : {activeCitation.source_block_id}
               </p>
-              <p className="text-slate-600">
+              <p className="text-muted">
                 Confiance extraction :{' '}
                 <strong>
                   {activeCitation.extraction_confidence != null
@@ -412,26 +565,27 @@ export function TutorWorkspace({ session, courses, resources }: TutorWorkspacePr
               </p>
             </div>
 
-            <div className="rounded-xl bg-amber-50/70 border border-amber-200 p-3 text-slate-800 leading-relaxed">
-              <p className="font-semibold text-amber-900 mb-1">Extrait surligné</p>
-              <p>« {activeCitation.quote_text} »</p>
-            </div>
+            <Alert variant="warning" title="Extrait surligné" className="text-xs">
+              « {activeCitation.quote_text} »
+            </Alert>
 
-            <button
+            <Button
               type="button"
+              variant="outline"
+              size="sm"
               onClick={() => handleFlagCitation(activeCitation)}
-              className="w-full inline-flex items-center justify-center gap-1.5 rounded-lg border border-red-200 text-red-700 hover:bg-red-50 py-2 font-medium"
+              className="w-full border-red-300 text-red-700 hover:bg-red-50 dark:border-red-800 dark:text-red-300 dark:hover:bg-red-950/50"
             >
-              <Flag className="h-3.5 w-3.5" />
+              <Flag className="h-3.5 w-3.5" aria-hidden="true" />
               Cette citation est incorrecte
-            </button>
+            </Button>
 
             {flagFeedback && (
-              <p className="rounded-lg bg-slate-100 p-2.5 text-slate-700">{flagFeedback}</p>
+              <p className="rounded-lg bg-surface p-2.5 text-ink border border-subtle">{flagFeedback}</p>
             )}
           </div>
         )}
-      </aside>
+      </Card>
 
       {liveCallOpen && (
         <LiveVoiceCallModal

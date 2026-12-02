@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import io
+import os
 import subprocess
 import sys
 import tempfile
@@ -255,15 +256,27 @@ class TestRealFFmpegAudioAndVideoF022F024(unittest.TestCase):
 
 class TestLiveVoiceTutorF025(unittest.TestCase):
     def test_live_voice_capabilities_and_non_blocking_rag_tool(self):
-        info = get_live_voice_provider_info()
-        self.assertTrue(info["enabled"])
-        self.assertEqual(info["input_audio_mime"], "audio/pcm;rate=16000")
-        self.assertEqual(info["output_audio_rate_hz"], 24000)
-        self.assertTrue(info["supports_non_blocking_rag_tools"])
-        self.assertEqual(LIVE_VOICE_RAG_TOOL_DECLARATION["behavior"], "NON_BLOCKING")
-        # Without GEMINI_API_KEY configured in this env, MUST explicitly report simulated mode
-        self.assertTrue(info["is_simulated"])
-        self.assertEqual(info["provider"], "mock-live-voice-v2")
+        from app.core.config import get_settings
+
+        prev_key = os.environ.get("GEMINI_API_KEY")
+        os.environ["GEMINI_API_KEY"] = ""
+        get_settings.cache_clear()
+        try:
+            info = get_live_voice_provider_info()
+            self.assertTrue(info["enabled"])
+            self.assertEqual(info["input_audio_mime"], "audio/pcm;rate=16000")
+            self.assertEqual(info["output_audio_rate_hz"], 24000)
+            self.assertTrue(info["supports_non_blocking_rag_tools"])
+            self.assertEqual(LIVE_VOICE_RAG_TOOL_DECLARATION["behavior"], "NON_BLOCKING")
+            # Without GEMINI_API_KEY configured in this env, MUST explicitly report simulated mode
+            self.assertTrue(info["is_simulated"])
+            self.assertEqual(info["provider"], "mock-live-voice-v2")
+        finally:
+            if prev_key is None:
+                os.environ.pop("GEMINI_API_KEY", None)
+            else:
+                os.environ["GEMINI_API_KEY"] = prev_key
+            get_settings.cache_clear()
 
     def test_grounded_live_voice_turns_citations_socratic_and_fallback(self):
         state = create_live_session_state(

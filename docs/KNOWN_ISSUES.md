@@ -1,37 +1,27 @@
-# Problèmes Connus, Corrections Apportées et Blocages d'Environnement
+# Problèmes Connus, Corrections Apportées et Limites Actuelles
 
-Date : 24 novembre 2026
+Date de mise à jour : 02 décembre 2026
 
-## 1. Fichiers de référence manquants ou déplacés (Phase 0)
+## 1. Éléments résolus et vérifiés en v2.1 (02/12/2026)
 
-| Élément attendu (Mandat §2) | Constat | Action prise |
+- **Unification architecture UI / Backend** : `apps/web/app/page.tsx` reconnecté à l'API officielle FastAPI v2.0+/PostgreSQL ; prototype local WISE isolé sans perte sur `/wise` (`apps/web/app/wise/page.tsx`).
+- **Build & Design System UI** : réinstallation propre de `@next/swc-win32-x64-msvc`, `lucide-react`, `@testing-library/dom`, ESLint 9 + `jsx-a11y` ; correction de `tailwind.config.ts` (suppression de la surcharge cassée `emerald: { 600 }`), primitives UI accessibles (`components/ui/*`), `Modal` clavier/`Escape`/focus-trap, thème clair/sombre (`123` classes `dark:`), chargement `Inter`, icônes PWA + `sw.js`.
+- **Sécurité & Gouvernance** : `validate_production_security()` fail-fast, suppression de `pgbouncer/userlist.txt`, cookies `HttpOnly`, lockout `429`, détection réutilisation refresh token, confirmation élève F-017 obligatoire, `ws_ticket` Live Voice sans JWT URL, traversal `is_relative_to`, upload streamé 1 MiB (`413`), `defusedxml` (0 Bandit B314), ClamAV `INSTREAM` fail-closed en prod, suppression f-strings SQL (0 Bandit B608), purge RGPD 90 j (`workers/purge_gdpr.py`), AIIA ISO 42001 (`docs/AI_IMPACT_ASSESSMENT.md`).
+- **Scalabilité & IA** : `psycopg_pool.ConnectionPool`, découpage 3 phases Tx1 / LLM / Tx2 sans verrou DB pendant l'inférence, plafond budgétaire IA 100 % bloquant (HTTP 429), streaming SSE incrémental, client Redis + quotas UTC, SQS + `FOR UPDATE SKIP LOCKED` dans `workers/runner.py`, métriques Prometheus authentifiées + OTel, embedder Gemini fail-closed en prod, normalisation accents + fallback `OR` FTS.
+- **Base de données & Tests intégrés** : migrations `000` → `004` exécutées avec succès sur PostgreSQL 16 (PGlite WASM) via `scripts/migrate_python.py`, **42/42 tests `pytest` PASS** (incluant RLS, anti-triche et E2E).
+
+## 2. Limites techniques et fonctionnalités partielles restantes
+
+| ID / Composant | Constat honnête actuel | Impact / Condition de levée |
 |---|---|---|
-| `Pack_Agent_Pedagogique_v2.0.zip` | Archive `.zip` absente de `c:\Users\USER\Downloads` ; les 5 fichiers décompressés du pack sont présents directement dans `Downloads`. | Copiés intacts dans `docs/reference/` ; signalé explicitement sans rien inventer. |
-| `architecture_v2.png`, `lineage_v2.png`, `mcd_v2.png` | Absents en tant que fichiers séparés dans `Downloads`, présents dans `Agent_Pedagogique_Cahier_des_charges_v2.0.docx` (`word/media/`). | Extraits dans `docs/reference/diagrams/` sous leurs noms canoniques. |
+| **F-006 (OCR imprimé)** | Le binaire `tesseract` est absent sur ce poste Windows ; la politique de confiance `< 0.70` est testée, mais aucun document scanné réel n'a passé l'OCR ici. | Valider dans l'image Docker backend équipée de `tesseract-ocr-fra` / `eng`. |
+| **F-022 / F-024 (ASR Audio & Vidéo)** | FFmpeg segmente réellement audio et images-clés vidéo ; en l'absence de clé ASR externe exécutée en test, la confiance de transcription reste `None` (`NULL`) et la diarisation inter-locuteurs avancée n'est pas exécutée. | Exécuter avec clé OpenAI Whisper ou Gemini en staging et corpus audio réel. |
+| **F-023 (Import URL HTTPS)** | Validateur anti-SSRF vérifié en test unitaire (`validate_safe_https_url`), fonctionnalité volontairement reportée (`D-06`). | Hors périmètre P0 actuel. |
+| **F-025 (Live Voice temps réel)** | Session, `ws_ticket`, rejet `?token=` (`4401`), timeout (`4408`), comptabilisation `usage_ledger` et UI `LiveVoiceCallModal` vérifiés ; l'audio bidirectionnel `gemini-3.8-live` lui-même n'a pas été joué en flux audio live réel. | Valider en pilote avec `GEMINI_API_KEY` et audio bidirectionnel réel. |
+| **OIDC fédéré (F-001)** | L'authentification e-mail/mot de passe, vérif SMTP TLS, lockout, rotation refresh tokens et cookies `HttpOnly` sont complets et testés ; aucun fournisseur OIDC/SAML externe n'est câblé. | Intégrer selon le fournisseur d'identité établissement cible si requis. |
+| **Outil `.venv` `pip 26.1.2`** | `pip-audit --local` détecte `PYSEC-2026-3721` sur `pip 26.1.2` (fix `26.2.0`), `0` vulnérabilité sur les paquets applicatifs runtime. | Mettre à jour `pip>=26.2.0` dans l'environnement Docker/CI (`pip install --upgrade pip`). |
 
-## 2. Anomalies SQL / RLS / Sécurité découvertes et corrigées
+## 3. Blocages d'environnement / Gates externes non exécutables localement
 
-| ID | Gravité | Composant | Statut & Correction |
-|---|---|---|---|
-| ISS-001 | Critique | SQL / RLS `courses` | **CORRIGÉ** dans `003_v2_0_1_p0_hardening.sql` (`app.is_course_member` + D-21). |
-| ISS-002 | Critique | SQL / Grants `assessments` | **CORRIGÉ** (création/publication/notation via `app_worker` ; `app_runtime` reste aveugle aux clés de correction, D-22). |
-| ISS-003 | Critique | SQL / RLS `course_memberships`, `learner_guardians`, `guardian_consents` | **CORRIGÉ** dans `003_v2_0_1_p0_hardening.sql` (policies `app_admin` + blocage auto-octroi `granted`, D-23). |
-| ISS-004 | Critique | SQL `assessment_items` provenance (F-013) | **CORRIGÉ** dans `003_v2_0_1_p0_hardening.sql` (`objective_id`, `source_block_id`, `resource_version_id`, `difficulty`, `question_fingerprint`, D-24). |
-| ISS-005 | Élevée | Colonnes P0 manquantes (`course_invitations`, `correlation_id`, `age_band`, `next_review_at`, `flagged_incorrect`, `deleted_at`) | **CORRIGÉ** dans `003_v2_0_1_p0_hardening.sql` (D-25). |
-| ISS-006 | Élevée | Double FK contradictoire `source_blocks.parent_block_id`, index HNSW v1.0 non filtré, trigger `DELETE` manquant | **CORRIGÉ** dans `003_v2_0_1_p0_hardening.sql` (D-26, D-29). |
-| ISS-007 | Élevée | `usage_ledger` insert `app_runtime`, `audit_events` lisible par utilisateurs, grants schéma `app` manquants | **CORRIGÉ** dans `003_v2_0_1_p0_hardening.sql` (D-27). |
-| ISS-008 | Moyenne | Incohérences CDC v2.0 (`F-036` vs `F-025`, Figures 1/4 identiques, Annexe A.6, poids `tutor_guided`) | **DOCUMENTÉ** dans `docs/DECISIONS.md` (D-28). |
-| ISS-010 | Critique | Bug découvert par test unitaire : `SSRFBlockedError` héritait de `ValueError` et était avalée par `except ValueError` dans `validate_safe_https_url`. | **CORRIGÉ** dans `backend/app/audio_video/contracts.py` et verrouillé par test de non-régression **PASS**. |
-
-## 3. Blocages d'environnement sur le poste de travail actuel (restants)
-
-| ID | Blocage constaté | Impact | Résolution pour exécution complète |
-|---|---|---|---|
-| ENV-001 | `docker`, `psql`, `tesseract`, `k6`, `terraform` absents de ce poste Windows. | Impossible d'exécuter localement la migration réelle sur PostgreSQL 16+, l'OCR Tesseract ou la campagne k6 5 000 sessions. | Exécuter `docker compose up -d --build`, `scripts/migrate.sh`, `pytest -v backend/tests`, et la CI `.github/workflows/ci.yml` sur un poste/runner muni de Docker. |
-| ENV-002 | Connexions HTTPS sortantes vers `pypi.org` (`ConnectionResetError 10054`) et `registry.npmjs.org` (`TLS handshake timeout`) interrompues depuis ce terminal. | `pip install` et `npm install` n'ont pas pu télécharger les paquets tiers (`fastapi`, `psycopg`, `next`, `vitest`) depuis cette session. | Relancer `pip install -r backend/requirements.txt` et `cd apps/web && npm install && npm test && npm run build` sur un réseau stable ou avec miroir/proxy configuré. |
-
-## 4. Extensions multimodales activées (Décision D-30 — confirmée par l'utilisateur)
-
-- **Excel (`.xlsx`, F-021)** : activé par défaut (`ENABLE_P1_XLSX=true`), lecteur structuré OOXML sans exécution de macros, avec références A1 et avertissements explicites sur formules non recalculées et cellules fusionnées.
-- **Audio & Vidéo horodatés (F-022, F-024)** : activés (`ENABLE_P1_AUDIO=true`, `ENABLE_P2_VIDEO=true`) via FFmpeg/FFprobe (extraction réelle d'images-clés JPEG horodatées + segments `transcript_segments` avec `speaker_label` technique). Sans clé API ASR (`OPENAI_API_KEY`), la confiance de transcription est marquée `NULL` (non évaluée) et jamais inventée.
-- **Appel vocal live temps réel (F-025)** : activé (`ENABLE_P2_LIVE_VOICE=true`) via WebSocket bidirectionnel `/api/v1/live-voice/ws/{session_id}` + `LiveVoiceCallModal.tsx`, prêt pour `gemini-3.8-live` (`GEMINI_API_KEY` + `google-genai >= 2.3.0`, outils RAG `NON_BLOCKING`), avec repli vocal navigateur (`SpeechRecognition`/`speechSynthesis` + RAG ancré) explicitement identifié `mock-live-voice-v2` lorsqu'aucune clé Gemini n'est configurée.
+- **Binaires absents de ce poste Windows** : `docker`, `psql`, `terraform`, `k6`, `tesseract` (les scripts CI `.github/workflows/ci.yml`, `infrastructure/terraform/main.tf`, `tests/load/` et `scripts/verify_restore_pg.sh` sont prêts mais nécessitent un runner Linux/AWS).
+- **Validations humaines & terrain non démarrées** : benchmark quantitatif sur LLM réel avec enseignants annotateurs, test d'intrusion externe, revue d'ergonomie humaine (ISO 9241-210) et pilote pédagogique J+7 (`>= 30` apprenants).

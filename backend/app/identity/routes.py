@@ -2,26 +2,61 @@
 
 from __future__ import annotations
 
+import hmac
 import json
 from datetime import datetime, timedelta, timezone
 from typing import Optional
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from pydantic import BaseModel, EmailStr, Field
 
 from app.core.config import get_settings
 from app.core.db import db_transaction
+from app.core.email import send_transactional_email
 from app.core.security import (
     create_access_token,
+    generate_invite_code,
     generate_opaque_token,
     hash_password,
     requires_guardian_consent,
     sha256_hex,
     verify_password,
 )
-from app.identity.deps import AuthPrincipal, get_current_user, require_roles
+from app.identity.deps import AuthPrincipal, get_current_user, require_active_user, require_roles
 
 router = APIRouter(tags=["Identité & Consentement"])
+
+_MAX_FAILED_LOGINS = 5
+_LOCKOUT_MINUTES = 15
+
+
+def _set_auth_cookies(response: Response, access_token: str, refresh_token: str) -> None:
+    settings = get_settings()
+    is_prod = settings.app_env == "production"
+    response.set_cookie(
+        key="apm_access_token",
+        value=access_token,
+        httponly=True,
+        samesite="lax",
+        secure=is_prod,
+        max_age=settings.jwt_access_token_expire_minutes * 60,
+        path="/",
+    )
+    response.set_cookie(
+        key="apm_refresh_token",
+        value=refresh_token,
+        httponly=True,
+        samesite="lax",
+        secure=is_prod,
+        max_age=settings.jwt_refresh_token_expire_days * 86400,
+        path="/",
+    )
+
+
+def _clear_auth_cookies(response: Response) -> None:
+    is_prod = get_settings().app_env == "production"
+    response.delete_cookie("apm_access_token", path="/", httponly=True, samesite="lax", secure=is_prod)
+    response.delete_cookie("apm_refresh_token", path="/", httponly=True, samesite="lax", secure=is_prod)
 
 
 class RegisterRequest(BaseModel):
@@ -68,6 +103,10 @@ class GuardianLinkRequest(BaseModel):
     relationship_label: str = Field(default="parent", max_length=40)
 
 
+class GuardianLinkConfirmRequest(BaseModel):
+    code: str = Field(min_length=4, max_length=128)
+
+
 class GuardianConsentGrantRequest(BaseModel):
     learner_guardian_id: str
     consent_scope: str = Field(default="all_required", pattern="^(account|learning_content|ai_processing|analytics|all_required)$")
@@ -78,9 +117,8 @@ class GuardianConsentGrantRequest(BaseModel):
 @router.post("/auth/register", status_code=status.HTTP_201_CREATED)
 def register(payload: RegisterRequest):
     """Create account (F-001) with minimal age_band/country collection (no unnecessary full DOB)."""
-    # Self-registration as admin is blocked unless explicitly bootstrapped in dev/test
     role = payload.platform_role
-    if role == "admin" and get_settings().app_env == "production":
+    if role == "admin":
         raise HTTPException(status_code=403, detail="Création directe d'un compte administrateur interdite.")
 
     verif_token = generate_opaque_token(24)
@@ -132,6 +170,16 @@ def register(payload: RegisterRequest):
                 """,
                 (uid, uid, json.dumps({"role": role, "country_code": payload.country_code.upper(), "requires_guardian_consent": needs_consent})),
             )
+
+    send_transactional_email(
+        to_email=str(user["email"]),
+        subject="Confirmez votre adresse e-mail — Agent Pédagogique",
+        body_text=(
+            f"Bonjour {payload.display_name},\n\n"
+            f"Votre jeton de vérification d'adresse e-mail est : {verif_token}\n"
+            "Utilisez-le sur /auth/verify-email pour activer votre compte."
+        ),
+    )
 
     resp = {
         "user_id": uid,
@@ -187,63 +235,130 @@ def verify_email(payload: VerifyEmailRequest):
 
 
 @router.post("/auth/login")
-def login(payload: LoginRequest):
+def login(payload: LoginRequest, response: Response):
     settings = get_settings()
+    now = datetime.now(timezone.utc)
+    auth_error: Optional[HTTPException] = None
+
     with db_transaction(role="app_admin") as conn:
         with conn.cursor() as cur:
             cur.execute(
                 """
                 SELECT u.id, u.email, u.password_hash, u.status, u.email_verified_at,
+                       u.failed_login_attempts, u.locked_until,
                        p.display_name, p.platform_role, p.requires_guardian_consent
                 FROM users u
                 LEFT JOIN user_profiles p ON p.user_id = u.id
                 WHERE u.email = %s
+                FOR UPDATE OF u
                 """,
                 (payload.email,),
             )
             user = cur.fetchone()
-            if not user or not verify_password(payload.password, user["password_hash"]):
-                raise HTTPException(status_code=401, detail="Identifiants invalides.")
-            if user["status"] in ("suspended", "deleted"):
-                raise HTTPException(status_code=403, detail="Compte suspendu ou supprimé.")
 
-            uid = str(user["id"])
-            active_org_id: Optional[str] = None
-            if payload.org_id:
+            # Reset counter cleanly once temporary lockout window has elapsed
+            if user and user["locked_until"] is not None and user["locked_until"] <= now:
+                user["failed_login_attempts"] = 0
+                user["locked_until"] = None
                 cur.execute(
-                    """
-                    SELECT organization_id FROM organization_memberships
-                    WHERE user_id = %s::uuid AND organization_id = %s::uuid AND membership_status = 'active'
-                    """,
-                    (uid, payload.org_id),
+                    "UPDATE users SET failed_login_attempts = 0, locked_until = NULL WHERE id = %s::uuid",
+                    (user["id"],),
                 )
-                row = cur.fetchone()
-                if not row:
-                    raise HTTPException(status_code=403, detail="Appartenance à l'organisation non autorisée.")
-                active_org_id = str(row["organization_id"])
+
+            if user and user["locked_until"] is not None and user["locked_until"] > now:
+                auth_error = HTTPException(
+                    status_code=429,
+                    detail="Compte temporairement verrouillé suite à trop de tentatives. Réessayez plus tard.",
+                    headers={"Retry-After": str(_LOCKOUT_MINUTES * 60)},
+                )
+            elif not user:
+                auth_error = HTTPException(status_code=401, detail="Identifiants invalides.")
+            elif not verify_password(payload.password, user["password_hash"]):
+                attempts = int(user["failed_login_attempts"] or 0) + 1
+                if attempts >= _MAX_FAILED_LOGINS:
+                    lock_until = now + timedelta(minutes=_LOCKOUT_MINUTES)
+                    cur.execute(
+                        """
+                        UPDATE users
+                        SET failed_login_attempts = %s, locked_until = %s, updated_at = now()
+                        WHERE id = %s::uuid
+                        """,
+                        (attempts, lock_until, user["id"]),
+                    )
+                    cur.execute(
+                        """
+                        INSERT INTO audit_events (actor_user_id, action, entity_type, entity_id, metadata)
+                        VALUES (%s::uuid, 'auth.account_locked', 'user', %s::uuid, %s::jsonb)
+                        """,
+                        (user["id"], user["id"], json.dumps({"failed_attempts": attempts})),
+                    )
+                    auth_error = HTTPException(
+                        status_code=429,
+                        detail="Trop de tentatives échouées : compte verrouillé pendant 15 minutes.",
+                        headers={"Retry-After": str(_LOCKOUT_MINUTES * 60)},
+                    )
+                else:
+                    cur.execute(
+                        """
+                        UPDATE users
+                        SET failed_login_attempts = %s, updated_at = now()
+                        WHERE id = %s::uuid
+                        """,
+                        (attempts, user["id"]),
+                    )
+                    auth_error = HTTPException(status_code=401, detail="Identifiants invalides.")
+            elif user["status"] in ("suspended", "deleted"):
+                auth_error = HTTPException(status_code=403, detail="Compte suspendu ou supprimé.")
             else:
-                cur.execute(
-                    """
-                    SELECT organization_id FROM organization_memberships
-                    WHERE user_id = %s::uuid AND membership_status = 'active'
-                    ORDER BY created_at ASC LIMIT 1
-                    """,
-                    (uid,),
-                )
-                row = cur.fetchone()
-                if row:
-                    active_org_id = str(row["organization_id"])
+                uid = str(user["id"])
+                active_org_id: Optional[str] = None
+                if payload.org_id:
+                    cur.execute(
+                        """
+                        SELECT organization_id FROM organization_memberships
+                        WHERE user_id = %s::uuid AND organization_id = %s::uuid AND membership_status = 'active'
+                        """,
+                        (uid, payload.org_id),
+                    )
+                    row = cur.fetchone()
+                    if not row:
+                        auth_error = HTTPException(status_code=403, detail="Appartenance à l'organisation non autorisée.")
+                    else:
+                        active_org_id = str(row["organization_id"])
+                else:
+                    cur.execute(
+                        """
+                        SELECT organization_id FROM organization_memberships
+                        WHERE user_id = %s::uuid AND membership_status = 'active'
+                        ORDER BY created_at ASC LIMIT 1
+                        """,
+                        (uid,),
+                    )
+                    row = cur.fetchone()
+                    if row:
+                        active_org_id = str(row["organization_id"])
 
-            refresh_raw = generate_opaque_token(32)
-            refresh_exp = datetime.now(timezone.utc) + timedelta(days=settings.jwt_refresh_token_expire_days)
-            cur.execute(
-                """
-                INSERT INTO user_refresh_tokens (user_id, token_hash, expires_at)
-                VALUES (%s::uuid, %s, %s)
-                """,
-                (uid, sha256_hex(refresh_raw), refresh_exp),
-            )
-            cur.execute("UPDATE users SET last_login_at = now() WHERE id = %s::uuid", (uid,))
+                if auth_error is None:
+                    refresh_raw = generate_opaque_token(32)
+                    refresh_exp = now + timedelta(days=settings.jwt_refresh_token_expire_days)
+                    cur.execute(
+                        """
+                        INSERT INTO user_refresh_tokens (user_id, token_hash, expires_at)
+                        VALUES (%s::uuid, %s, %s)
+                        """,
+                        (uid, sha256_hex(refresh_raw), refresh_exp),
+                    )
+                    cur.execute(
+                        """
+                        UPDATE users
+                        SET last_login_at = now(), failed_login_attempts = 0, locked_until = NULL, updated_at = now()
+                        WHERE id = %s::uuid
+                        """,
+                        (uid,),
+                    )
+
+    if auth_error is not None:
+        raise auth_error
 
     access_token = create_access_token(
         user_id=uid,
@@ -251,6 +366,7 @@ def login(payload: LoginRequest):
         platform_role=str(user["platform_role"] or "learner"),
         active_org_id=active_org_id,
     )
+    _set_auth_cookies(response, access_token, refresh_raw)
     return {
         "access_token": access_token,
         "refresh_token": refresh_raw,
@@ -269,10 +385,21 @@ def login(payload: LoginRequest):
 
 
 @router.post("/auth/refresh")
-def refresh_tokens(payload: RefreshRequest):
-    """Rotate refresh token securely (CDC §12.1)."""
+def refresh_tokens(
+    request: Request,
+    response: Response,
+    payload: Optional[RefreshRequest] = None,
+):
+    """Rotate refresh token securely with reuse detection (CDC §12.1)."""
     settings = get_settings()
-    token_hash = sha256_hex(payload.refresh_token)
+    raw_refresh = (payload.refresh_token if payload else None) or request.cookies.get("apm_refresh_token")
+    if not raw_refresh:
+        raise HTTPException(status_code=401, detail="Refresh token manquant.")
+
+    token_hash = sha256_hex(raw_refresh)
+    refresh_error: Optional[HTTPException] = None
+    now = datetime.now(timezone.utc)
+
     with db_transaction(role="app_admin") as conn:
         with conn.cursor() as cur:
             cur.execute(
@@ -283,68 +410,100 @@ def refresh_tokens(payload: RefreshRequest):
                 JOIN users u ON u.id = rt.user_id
                 LEFT JOIN user_profiles p ON p.user_id = u.id
                 WHERE rt.token_hash = %s
+                FOR UPDATE OF rt
                 """,
                 (token_hash,),
             )
             rt = cur.fetchone()
-            if not rt or rt["revoked_at"] is not None or rt["expires_at"] < datetime.now(timezone.utc):
-                raise HTTPException(status_code=401, detail="Refresh token invalide ou expiré.")
-            if rt["status"] in ("suspended", "deleted"):
-                raise HTTPException(status_code=403, detail="Compte inactif.")
+            if rt and rt["revoked_at"] is not None:
+                # Reuse detection: revoke ALL active refresh tokens for this user and audit
+                revoked_uid = str(rt["user_id"])
+                cur.execute(
+                    "UPDATE user_refresh_tokens SET revoked_at = now() WHERE user_id = %s::uuid AND revoked_at IS NULL",
+                    (revoked_uid,),
+                )
+                cur.execute(
+                    """
+                    INSERT INTO audit_events (actor_user_id, action, entity_type, entity_id, metadata)
+                    VALUES (%s::uuid, 'auth.refresh_reuse_detected', 'user', %s::uuid, %s::jsonb)
+                    """,
+                    (revoked_uid, revoked_uid, json.dumps({"refresh_token_id": str(rt["id"])})),
+                )
+                refresh_error = HTTPException(status_code=401, detail="Réutilisation de refresh token détectée : session révoquée.")
+            elif not rt or rt["expires_at"] < now:
+                refresh_error = HTTPException(status_code=401, detail="Refresh token invalide ou expiré.")
+            elif rt["status"] in ("suspended", "deleted"):
+                refresh_error = HTTPException(status_code=403, detail="Compte inactif.")
+            else:
+                uid = str(rt["user_id"])
+                new_raw = generate_opaque_token(32)
+                new_exp = now + timedelta(days=settings.jwt_refresh_token_expire_days)
+                cur.execute(
+                    """
+                    INSERT INTO user_refresh_tokens (user_id, token_hash, expires_at)
+                    VALUES (%s::uuid, %s, %s) RETURNING id
+                    """,
+                    (uid, sha256_hex(new_raw), new_exp),
+                )
+                new_id = str(cur.fetchone()["id"])
+                cur.execute(
+                    "UPDATE user_refresh_tokens SET revoked_at = now(), replaced_by_id = %s::uuid WHERE id = %s::uuid",
+                    (new_id, rt["id"]),
+                )
+                cur.execute(
+                    "SELECT organization_id FROM organization_memberships WHERE user_id = %s::uuid AND membership_status = 'active' LIMIT 1",
+                    (uid,),
+                )
+                org_row = cur.fetchone()
+                active_org = str(org_row["organization_id"]) if org_row else None
 
-            uid = str(rt["user_id"])
-            new_raw = generate_opaque_token(32)
-            new_exp = datetime.now(timezone.utc) + timedelta(days=settings.jwt_refresh_token_expire_days)
-            cur.execute(
-                """
-                INSERT INTO user_refresh_tokens (user_id, token_hash, expires_at)
-                VALUES (%s::uuid, %s, %s) RETURNING id
-                """,
-                (uid, sha256_hex(new_raw), new_exp),
-            )
-            new_id = str(cur.fetchone()["id"])
-            cur.execute(
-                "UPDATE user_refresh_tokens SET revoked_at = now(), replaced_by_id = %s::uuid WHERE id = %s::uuid",
-                (new_id, rt["id"]),
-            )
-            cur.execute(
-                "SELECT organization_id FROM organization_memberships WHERE user_id = %s::uuid AND membership_status = 'active' LIMIT 1",
-                (uid,),
-            )
-            org_row = cur.fetchone()
-            active_org = str(org_row["organization_id"]) if org_row else None
+    if refresh_error is not None:
+        if refresh_error.status_code == 401:
+            _clear_auth_cookies(response)
+        raise refresh_error
 
+    access_token = create_access_token(
+        user_id=uid,
+        email=str(rt["email"]),
+        platform_role=str(rt["platform_role"] or "learner"),
+        active_org_id=active_org,
+    )
+    _set_auth_cookies(response, access_token, new_raw)
     return {
-        "access_token": create_access_token(
-            user_id=uid,
-            email=str(rt["email"]),
-            platform_role=str(rt["platform_role"] or "learner"),
-            active_org_id=active_org,
-        ),
+        "access_token": access_token,
         "refresh_token": new_raw,
         "token_type": "bearer",
     }
 
 
 @router.post("/auth/logout")
-def logout(payload: RefreshRequest):
-    with db_transaction(role="app_admin") as conn:
-        with conn.cursor() as cur:
-            cur.execute(
-                "UPDATE user_refresh_tokens SET revoked_at = now() WHERE token_hash = %s",
-                (sha256_hex(payload.refresh_token),),
-            )
+def logout(
+    request: Request,
+    response: Response,
+    payload: Optional[RefreshRequest] = None,
+):
+    raw_refresh = (payload.refresh_token if payload else None) or request.cookies.get("apm_refresh_token")
+    if raw_refresh:
+        with db_transaction(role="app_admin") as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    "UPDATE user_refresh_tokens SET revoked_at = now() WHERE token_hash = %s",
+                    (sha256_hex(raw_refresh),),
+                )
+    _clear_auth_cookies(response)
     return {"logged_out": True}
 
 
 @router.post("/auth/password-reset/request")
 def password_reset_request(email: EmailStr):
     raw_token = generate_opaque_token(24)
+    user_found = False
     with db_transaction(role="app_admin") as conn:
         with conn.cursor() as cur:
             cur.execute("SELECT id FROM users WHERE email = %s", (email,))
             u = cur.fetchone()
             if u:
+                user_found = True
                 cur.execute(
                     """
                     UPDATE users
@@ -354,7 +513,16 @@ def password_reset_request(email: EmailStr):
                     """,
                     (sha256_hex(raw_token), u["id"]),
                 )
-    resp = {"requested": True}
+    if user_found:
+        send_transactional_email(
+            to_email=str(email),
+            subject="Réinitialisation de votre mot de passe — Agent Pédagogique",
+            body_text=(
+                "Une réinitialisation de mot de passe a été demandée pour votre compte.\n\n"
+                f"Votre jeton de réinitialisation (valide 1 heure) : {raw_token}\n"
+            ),
+        )
+    resp: dict = {"requested": True}
     if get_settings().app_env != "production":
         resp["dev_reset_token"] = raw_token
     return resp
@@ -380,10 +548,15 @@ def password_reset_confirm(payload: PasswordResetConfirmRequest):
                 """
                 UPDATE users
                 SET password_hash = %s, password_reset_token_hash = NULL,
-                    password_reset_expires_at = NULL, updated_at = now()
+                    password_reset_expires_at = NULL, failed_login_attempts = 0,
+                    locked_until = NULL, updated_at = now()
                 WHERE id = %s::uuid
                 """,
                 (hash_password(payload.new_password), u["id"]),
+            )
+            cur.execute(
+                "UPDATE user_refresh_tokens SET revoked_at = now() WHERE user_id = %s::uuid AND revoked_at IS NULL",
+                (u["id"],),
             )
     return {"reset": True}
 
@@ -434,21 +607,32 @@ def get_me(principal: AuthPrincipal = Depends(get_current_user)):
 
 @router.patch("/users/me")
 def update_me(payload: ProfilePatchRequest, principal: AuthPrincipal = Depends(get_current_user)):
-    updates = []
-    vals = []
-    for field_name in ("display_name", "education_level", "preferred_language", "timezone"):
-        v = getattr(payload, field_name)
-        if v is not None:
-            updates.append(f"{field_name} = %s")
-            vals.append(v)
-    if not updates:
+    if (
+        payload.display_name is None
+        and payload.education_level is None
+        and payload.preferred_language is None
+        and payload.timezone is None
+    ):
         return {"updated": False}
-    vals.append(principal.user_id)
     with db_transaction(role="app_runtime", user_id=principal.user_id, org_id=principal.active_org_id) as conn:
         with conn.cursor() as cur:
             cur.execute(
-                f"UPDATE user_profiles SET {', '.join(updates)}, updated_at = now() WHERE user_id = %s::uuid",
-                tuple(vals),
+                """
+                UPDATE user_profiles
+                SET display_name = COALESCE(%s, display_name),
+                    education_level = COALESCE(%s, education_level),
+                    preferred_language = COALESCE(%s, preferred_language),
+                    timezone = COALESCE(%s, timezone),
+                    updated_at = now()
+                WHERE user_id = %s::uuid
+                """,
+                (
+                    payload.display_name,
+                    payload.education_level,
+                    payload.preferred_language,
+                    payload.timezone,
+                    principal.user_id,
+                ),
             )
     return {"updated": True}
 
@@ -489,6 +673,9 @@ def create_guardian_link(
     payload: GuardianLinkRequest,
     principal: AuthPrincipal = Depends(require_roles("guardian", "admin")),
 ):
+    confirm_code = generate_invite_code(8)
+    code_hash = sha256_hex(confirm_code)
+
     with db_transaction(role="app_admin") as conn:
         with conn.cursor() as cur:
             cur.execute("SELECT id FROM users WHERE email = %s", (payload.learner_email,))
@@ -500,27 +687,117 @@ def create_guardian_link(
 
             cur.execute(
                 """
-                INSERT INTO learner_guardians (guardian_user_id, learner_user_id, relationship_label, authorization_status)
-                VALUES (%s::uuid, %s::uuid, %s, 'active')
+                INSERT INTO learner_guardians (
+                    guardian_user_id, learner_user_id, relationship_label,
+                    authorization_status, verification_code_hash, verification_expires_at
+                )
+                VALUES (%s::uuid, %s::uuid, %s, 'pending', %s, now() + interval '48 hours')
                 ON CONFLICT (guardian_user_id, learner_user_id)
-                DO UPDATE SET authorization_status = 'active', relationship_label = EXCLUDED.relationship_label
-                RETURNING id, guardian_user_id, learner_user_id, relationship_label, authorization_status, created_at
+                DO UPDATE SET
+                    authorization_status = 'pending',
+                    relationship_label = EXCLUDED.relationship_label,
+                    verification_code_hash = EXCLUDED.verification_code_hash,
+                    verification_expires_at = EXCLUDED.verification_expires_at
+                RETURNING id, guardian_user_id, learner_user_id, relationship_label,
+                          authorization_status, verification_expires_at, created_at
                 """,
-                (principal.user_id, learner["id"], payload.relationship_label),
+                (principal.user_id, learner["id"], payload.relationship_label, code_hash),
             )
             link = cur.fetchone()
             cur.execute(
                 """
                 INSERT INTO audit_events (actor_user_id, action, entity_type, entity_id, metadata)
-                VALUES (%s::uuid, 'guardian.link_activated', 'learner_guardian', %s::uuid, %s::jsonb)
+                VALUES (%s::uuid, 'guardian.link_requested', 'learner_guardian', %s::uuid, %s::jsonb)
                 """,
                 (principal.user_id, link["id"], json.dumps({"learner_user_id": str(learner["id"])})),
             )
-    return {k: (str(v) if k.endswith("id") else v) for k, v in dict(link).items()}
+
+    send_transactional_email(
+        to_email=str(payload.learner_email),
+        subject="Confirmation de lien responsable-apprenant — Agent Pédagogique",
+        body_text=(
+            f"Un compte responsable ({principal.email}) souhaite être lié à votre compte apprenant.\n\n"
+            f"Code de confirmation (valide 48h) : {confirm_code}\n"
+            f"Identifiant du lien : {link['id']}\n"
+        ),
+    )
+
+    resp = {k: (str(v) if k.endswith("id") else v) for k, v in dict(link).items()}
+    if get_settings().app_env != "production":
+        resp["dev_confirm_code"] = confirm_code
+    return resp
+
+
+@router.post("/guardians/links/{link_id}/confirm")
+def confirm_guardian_link(
+    link_id: str,
+    payload: GuardianLinkConfirmRequest,
+    principal: AuthPrincipal = Depends(require_active_user),
+):
+    """Verify learner confirmation code (or admin override) before activating guardian link (F-017)."""
+    now = datetime.now(timezone.utc)
+    code_hash = sha256_hex(payload.code.strip())
+
+    with db_transaction(role="app_admin") as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                SELECT id, guardian_user_id, learner_user_id, authorization_status,
+                       verification_code_hash, verification_expires_at
+                FROM learner_guardians
+                WHERE id = %s::uuid
+                """,
+                (link_id,),
+            )
+            lg = cur.fetchone()
+            if not lg:
+                raise HTTPException(status_code=404, detail="Lien responsable-apprenant introuvable.")
+            if str(lg["learner_user_id"]) != principal.user_id and principal.platform_role != "admin":
+                raise HTTPException(status_code=403, detail="Seul l'apprenant concerné ou un administrateur peut confirmer ce lien.")
+
+            if lg["authorization_status"] == "active":
+                return {"id": str(lg["id"]), "authorization_status": "active", "confirmed": True}
+
+            stored_hash = lg["verification_code_hash"]
+            expires_at = lg["verification_expires_at"]
+            if not stored_hash or not expires_at or expires_at < now or not hmac.compare_digest(code_hash, stored_hash):
+                raise HTTPException(status_code=400, detail="Code de confirmation invalide ou expiré.")
+
+            cur.execute(
+                """
+                UPDATE learner_guardians
+                SET authorization_status = 'active',
+                    verification_code_hash = NULL,
+                    verification_expires_at = NULL
+                WHERE id = %s::uuid
+                RETURNING id, guardian_user_id, learner_user_id, relationship_label, authorization_status
+                """,
+                (link_id,),
+            )
+            updated = cur.fetchone()
+            cur.execute(
+                """
+                INSERT INTO audit_events (actor_user_id, action, entity_type, entity_id, metadata)
+                VALUES (%s::uuid, 'guardian.link_confirmed', 'learner_guardian', %s::uuid, %s::jsonb)
+                """,
+                (
+                    principal.user_id,
+                    link_id,
+                    json.dumps({"guardian_user_id": str(updated["guardian_user_id"]), "learner_user_id": str(updated["learner_user_id"])}),
+                ),
+            )
+    return {
+        "id": str(updated["id"]),
+        "guardian_user_id": str(updated["guardian_user_id"]),
+        "learner_user_id": str(updated["learner_user_id"]),
+        "relationship_label": updated["relationship_label"],
+        "authorization_status": updated["authorization_status"],
+        "confirmed": True,
+    }
 
 
 @router.get("/guardians/links")
-def list_guardian_links(principal: AuthPrincipal = Depends(get_current_user)):
+def list_guardian_links(principal: AuthPrincipal = Depends(require_active_user)):
     """Return guardian links & consent records (parent never receives private learner chat logs at MVP)."""
     with db_transaction(role="app_runtime", user_id=principal.user_id, org_id=principal.active_org_id) as conn:
         with conn.cursor() as cur:

@@ -31,8 +31,13 @@ CONSENT_AGE_BAND_REQUIRES_GUARDIAN: Dict[str, set[str]] = {
 }
 
 
+_KNOWN_AGE_BANDS = {"under_13", "13_15", "16_17", "adult", "unspecified"}
+
+
 def requires_guardian_consent(country_code: Optional[str], age_band: Optional[str]) -> bool:
-    if not age_band or age_band == "adult":
+    if not age_band or age_band == "unspecified" or age_band not in _KNOWN_AGE_BANDS:
+        return True
+    if age_band == "adult":
         return False
     code = (country_code or "DEFAULT").upper()
     bands = CONSENT_AGE_BAND_REQUIRES_GUARDIAN.get(code, CONSENT_AGE_BAND_REQUIRES_GUARDIAN["DEFAULT"])

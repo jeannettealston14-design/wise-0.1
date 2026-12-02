@@ -72,13 +72,85 @@ def format_pgvector(vec: List[float]) -> str:
     return "[" + ",".join(f"{v:.6f}" for v in vec) + "]"
 
 
+def _embed_with_gemini(texts: List[str], *, api_key: str, use_vertexai: str, dims: int) -> List[List[float]]:
+    from google import genai
+    from google.genai import types
+
+    use_vertex = (
+        use_vertexai == "true"
+        or (use_vertexai == "auto" and api_key.startswith("AQ."))
+    )
+    client = genai.Client(vertexai=True, api_key=api_key) if use_vertex else genai.Client(api_key=api_key)
+    vectors: List[List[float]] = []
+    # Batch in chunks of 100 to respect Gemini embed_content payload limits
+    for start in range(0, len(texts), 100):
+        batch = texts[start : start + 100]
+        resp = client.models.embed_content(
+            model="gemini-embedding-001",
+            contents=batch,
+            config=types.EmbedContentConfig(output_dimensionality=dims),
+        )
+        embeddings = resp.embeddings or []
+        if len(embeddings) != len(batch):
+            raise RuntimeError(
+                f"Gemini embedding count mismatch: expected {len(batch)}, got {len(embeddings)}"
+            )
+        vectors.extend(list(item.values or []) for item in embeddings)
+    return vectors
+
+
 def embed_texts(texts: List[str]) -> EmbeddingResult:
     settings = get_settings()
     dims = settings.embedding_dimensions
     space_id = settings.embedding_space_id
     est_tokens = sum(max(1, len((t or "").split())) for t in texts)
+    is_prod = settings.app_env == "production"
 
-    if settings.effective_llm_provider == "openai" and settings.openai_api_key and not settings.simulate_llm_outage:
+    if not texts:
+        return EmbeddingResult(
+            vectors=[],
+            model_name=settings.effective_llm_provider,
+            space_id=space_id,
+            dimensions=dims,
+            is_simulated=(settings.effective_llm_provider == "mock-pedagogical-v2"),
+            input_tokens=0,
+        )
+
+    if settings.simulate_llm_outage:
+        if is_prod:
+            raise RuntimeError("Service d'embeddings indisponible en production (simulate_llm_outage=True).")
+        return EmbeddingResult(
+            vectors=[_deterministic_vector_1536(t, dims=dims) for t in texts],
+            model_name="mock-embedding-1536",
+            space_id=space_id,
+            dimensions=dims,
+            is_simulated=True,
+            input_tokens=est_tokens,
+        )
+
+    provider = settings.effective_llm_provider
+
+    if provider == "gemini" and settings.gemini_api_key:
+        try:
+            vecs = _embed_with_gemini(
+                texts,
+                api_key=settings.gemini_api_key,
+                use_vertexai=settings.gemini_use_vertexai,
+                dims=dims,
+            )
+            return EmbeddingResult(
+                vectors=vecs,
+                model_name="gemini-embedding-001",
+                space_id=space_id,
+                dimensions=dims,
+                is_simulated=False,
+                input_tokens=est_tokens,
+            )
+        except Exception as exc:
+            if is_prod:
+                raise RuntimeError(f"Échec du fournisseur d'embeddings Gemini en production : {exc}") from exc
+
+    if provider == "openai" and settings.openai_api_key:
         try:
             import httpx
 
@@ -100,10 +172,15 @@ def embed_texts(texts: List[str]) -> EmbeddingResult:
                     is_simulated=False,
                     input_tokens=int(usage),
                 )
-        except Exception:
+        except Exception as exc:
             # Fall back transparently to deterministic local embeddings only in non-production dev/tests
-            if settings.app_env == "production":
-                raise
+            if is_prod:
+                raise RuntimeError(f"Échec du fournisseur d'embeddings OpenAI en production : {exc}") from exc
+
+    if is_prod:
+        raise RuntimeError(
+            "Aucun fournisseur d'embeddings réel configuré en production (OPENAI_API_KEY ou GEMINI_API_KEY requis)."
+        )
 
     return EmbeddingResult(
         vectors=[_deterministic_vector_1536(t, dims=dims) for t in texts],

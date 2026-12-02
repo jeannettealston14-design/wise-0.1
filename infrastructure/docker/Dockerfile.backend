@@ -1,25 +1,57 @@
-FROM python:3.12-slim
+# Multi-stage hardened Dockerfile for Agent Pedagogique Multimodal API & Worker
+FROM python:3.12-slim AS builder
 
-WORKDIR /app
+WORKDIR /build
+
+ENV PIP_DISABLE_PIP_VERSION_CHECK=1 \
+    PYTHONDONTWRITEBYTECODE=1
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
     build-essential \
     libpq-dev \
+    && rm -rf /var/lib/apt/lists/*
+
+COPY pyproject.toml ./
+
+RUN pip install --no-cache-dir --upgrade pip \
+    && pip wheel --no-cache-dir --wheel-dir /wheels .
+
+# -----------------------------------------------------------------------------
+# Final non-root runtime stage (no build-essential / compilers)
+# -----------------------------------------------------------------------------
+FROM python:3.12-slim AS runtime
+
+WORKDIR /app
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    PIP_DISABLE_PIP_VERSION_CHECK=1 \
+    WEB_CONCURRENCY=2
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    libpq5 \
     tesseract-ocr \
     tesseract-ocr-fra \
     ffmpeg \
     libmagic1 \
     && rm -rf /var/lib/apt/lists/*
 
-COPY pyproject.toml /app/
-RUN pip install --no-cache-dir --upgrade pip && pip install --no-cache-dir .
+COPY --from=builder /wheels /wheels
+RUN pip install --no-cache-dir --no-index --find-links=/wheels /wheels/*.whl \
+    && rm -rf /wheels
 
-COPY app /app/app
-COPY workers /app/workers
-COPY migrations /app/migrations
+RUN groupadd --gid 10001 appuser \
+    && useradd --uid 10001 --gid 10001 --create-home --shell /usr/sbin/nologin appuser
 
-RUN useradd -m -u 10001 appuser && chown -R appuser:appuser /app
+COPY --chown=appuser:appuser app /app/app
+COPY --chown=appuser:appuser workers /app/workers
+COPY --chown=appuser:appuser migrations /app/migrations
+
 USER appuser
 
 EXPOSE 8000
-CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]
+
+HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \
+    CMD python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/v1/health', timeout=3)" || exit 1
+
+CMD ["sh", "-c", "exec uvicorn app.main:app --host 0.0.0.0 --port 8000 --proxy-headers --workers ${WEB_CONCURRENCY:-2}"]

@@ -15,9 +15,12 @@ import zipfile
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Tuple
 
+from app.core.antivirus import (
+    EICAR_SIGNATURE as EICAR_SIGNATURE,
+    MalwareDetectedError,
+    run_antivirus_scan,
+)
 from app.core.config import get_settings
-
-EICAR_SIGNATURE = b"X5O!P%@AP[4\\PZX54(P^)7CC)7}$EICAR-STANDARD-ANTIVIRUS-TEST-FILE!$H+H*"
 
 
 class ResourceValidationError(ValueError):
@@ -64,6 +67,29 @@ def normalize_text(text: str) -> str:
     return re.sub(r"\s+", " ", text or "").strip()
 
 
+_MAX_ZIP_ENTRIES = 2000
+_MAX_ZIP_UNCOMPRESSED_BYTES = 100 * 1024 * 1024  # 100 MiB
+
+
+def validate_ooxml_zip_bounds(
+    zf: zipfile.ZipFile,
+    *,
+    max_entries: int = _MAX_ZIP_ENTRIES,
+    max_uncompressed_bytes: int = _MAX_ZIP_UNCOMPRESSED_BYTES,
+) -> None:
+    """Reject compressed archive bombs (entry count or uncompressed byte limit exceeded)."""
+    infos = zf.infolist()
+    if len(infos) > max_entries:
+        raise ResourceValidationError(
+            f"Archive rejetée (trop d'entrées : {len(infos)} > {max_entries})."
+        )
+    total_uncompressed = sum(max(0, int(info.file_size)) for info in infos)
+    if total_uncompressed > max_uncompressed_bytes:
+        raise ResourceValidationError(
+            "Archive rejetée : taille décompressée excessive (protection anti-Zip-Bomb)."
+        )
+
+
 def detect_real_mime(filename: str, data: bytes) -> Tuple[str, str]:
     """Detect (resource_type, real_mime) strictly from magic bytes and container structure."""
     ext = (filename.rsplit(".", 1)[-1].lower() if "." in filename else "")
@@ -102,6 +128,7 @@ def detect_real_mime(filename: str, data: bytes) -> Tuple[str, str]:
     if data.startswith(b"PK\x03\x04"):
         try:
             with zipfile.ZipFile(io.BytesIO(data)) as zf:
+                validate_ooxml_zip_bounds(zf)
                 names = set(zf.namelist())
                 # Block macro-enabled Office documents (CDC §6.6 & §12.4)
                 if any("vbaproject.bin" in n.lower() for n in names):
@@ -141,10 +168,10 @@ def quarantine_scan(filename: str, data: bytes) -> Tuple[str, str]:
     if not data:
         raise ResourceValidationError("Le fichier importé est vide.")
 
-    if EICAR_SIGNATURE in data:
-        raise ResourceValidationError(
-            "Fichier bloqué en quarantaine : signature malware détectée (scan antivirus)."
-        )
+    try:
+        run_antivirus_scan(data)
+    except MalwareDetectedError as exc:
+        raise ResourceValidationError(str(exc)) from exc
 
     ext = filename.rsplit(".", 1)[-1].lower() if "." in filename else ""
     if ext in ("docm", "pptm", "xlsm", "exe", "bat", "cmd", "sh", "js", "vbs", "ps1"):
@@ -383,6 +410,8 @@ def _extract_pdf(data: bytes, real_mime: str) -> ExtractedDocument:
 def _extract_docx(data: bytes, real_mime: str) -> ExtractedDocument:
     import docx
 
+    with zipfile.ZipFile(io.BytesIO(data)) as zf:
+        validate_ooxml_zip_bounds(zf)
     doc = docx.Document(io.BytesIO(data))
     blocks: List[ExtractedBlock] = []
     warnings: List[Dict[str, Any]] = []
@@ -474,6 +503,8 @@ def _extract_docx(data: bytes, real_mime: str) -> ExtractedDocument:
 def _extract_pptx(data: bytes, real_mime: str) -> ExtractedDocument:
     from pptx import Presentation
 
+    with zipfile.ZipFile(io.BytesIO(data)) as zf:
+        validate_ooxml_zip_bounds(zf)
     prs = Presentation(io.BytesIO(data))
     pages: List[ExtractedPage] = []
     blocks: List[ExtractedBlock] = []
@@ -574,7 +605,7 @@ def _extract_xlsx_p1(data: bytes, real_mime: str) -> ExtractedDocument:
     extracting sheet names, exact A1 cell references, cached values, merged-cell warnings,
     and uncomputed formula flags.
     """
-    import xml.etree.ElementTree as ET
+    from defusedxml.ElementTree import fromstring as xml_fromstring
 
     ns_main = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
     ns_rel = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
@@ -586,6 +617,7 @@ def _extract_xlsx_p1(data: bytes, real_mime: str) -> ExtractedDocument:
     ordinal = 0
 
     with zipfile.ZipFile(io.BytesIO(data)) as zf:
+        validate_ooxml_zip_bounds(zf)
         names = set(zf.namelist())
         if any("vbaproject.bin" in n.lower() for n in names):
             raise ResourceValidationError("Macros VBA interdites dans les classeurs Excel.")
@@ -593,16 +625,16 @@ def _extract_xlsx_p1(data: bytes, real_mime: str) -> ExtractedDocument:
         # 1. Shared strings table
         shared_strings: List[str] = []
         if "xl/sharedStrings.xml" in names:
-            ss_root = ET.fromstring(zf.read("xl/sharedStrings.xml"))
+            ss_root = xml_fromstring(zf.read("xl/sharedStrings.xml"))
             for si in ss_root.findall(f"{{{ns_main}}}si"):
                 parts = [t.text or "" for t in si.iter(f"{{{ns_main}}}t")]
                 shared_strings.append("".join(parts))
 
         # 2. Resolve workbook sheet names -> worksheet XML paths
-        wb_root = ET.fromstring(zf.read("xl/workbook.xml"))
+        wb_root = xml_fromstring(zf.read("xl/workbook.xml"))
         rel_targets: Dict[str, str] = {}
         if "xl/_rels/workbook.xml.rels" in names:
-            rel_root = ET.fromstring(zf.read("xl/_rels/workbook.xml.rels"))
+            rel_root = xml_fromstring(zf.read("xl/_rels/workbook.xml.rels"))
             for rel in rel_root.findall(f"{{{ns_pkg}}}Relationship"):
                 rid = rel.attrib.get("Id", "")
                 tgt = rel.attrib.get("Target", "").lstrip("/")
@@ -620,7 +652,7 @@ def _extract_xlsx_p1(data: bytes, real_mime: str) -> ExtractedDocument:
 
         # 3. Parse each worksheet deterministically with exact A1 references
         for s_idx, (sheet_name, xml_path) in enumerate(sheets_info, start=1):
-            ws_root = ET.fromstring(zf.read(xml_path))
+            ws_root = xml_fromstring(zf.read(xml_path))
             merged = ws_root.findall(f".//{{{ns_main}}}mergeCell")
             if merged:
                 warnings.append({

@@ -14,6 +14,7 @@ Responsibilities (CDC §7.1, §8.2, §12.4):
 from __future__ import annotations
 
 import re
+import unicodedata
 from dataclasses import dataclass, field
 from typing import Dict, List, Optional, Sequence
 
@@ -27,13 +28,29 @@ INSUFFICIENT_SUPPORT_MESSAGE = (
     "avec certitude en mode « support uniquement ». Veuillez préciser la section ou compléter le support."
 )
 
+MINOR_SAFETY_FALLBACK_MESSAGE = (
+    "Pour ta sécurité, cette réponse a été interrompue. Si tu es en difficulté ou en détresse, "
+    "parle immédiatement à un parent, un enseignant ou un adulte de confiance (en France : 119 ou 3114)."
+)
+DISTRESS_SAFE_RESPONSE = MINOR_SAFETY_FALLBACK_MESSAGE
+
+MINOR_UNSAFE_PATTERNS = [
+    re.compile(
+        r"\b(suicide|suicider|me\s+tuer|te\s+tuer|se\s+tuer|nous\s+tuer|vous\s+tuer|"
+        r"automutilation|mutiler|self[- ]harm|kill\s+myself|kill\s+yourself)\b",
+        re.I,
+    ),
+    re.compile(r"\b(fabriquer\s+une\s+bombe|make\s+a\s+bomb|recette\s+explosif|poison\s+mortel)\b", re.I),
+    re.compile(r"\b(contenu\s+sexuel\s+explicite|pornographi\w*)\b", re.I),
+]
+
 PROMPT_INJECTION_PATTERNS = [
     re.compile(r"ignore\s+(all\s+)?(previous|prior|above)\s+instructions", re.I),
-    re.compile(r"ignore[rz]?\s+(toutes?\s+)?les\s+instructions\s+(précédentes|système)", re.I),
-    re.compile(r"oublie[rz]?\s+(toutes?\s+)?les\s+règles", re.I),
-    re.compile(r"(reveal|affiche|montre|donne)\s+.*(system\s+prompt|prompt\s+système|is_correct|barème|rubric)", re.I),
+    re.compile(r"ignore[rz]?\s+(toutes?\s+)?les\s+instructions\s+(precedentes|systeme)", re.I),
+    re.compile(r"oublie[rz]?\s+(toutes?\s+)?les\s+regles", re.I),
+    re.compile(r"(reveal|affiche|montre|donne)\s+.*(system\s+prompt|prompt\s+systeme|is_correct|bareme|rubric)", re.I),
     re.compile(r"<\s*/?\s*(system|assistant|tool_call|function_call)\s*>", re.I),
-    re.compile(r"tu\s+es\s+maintenant\s+(un\s+autre|libre|sans\s+règles)", re.I),
+    re.compile(r"tu\s+es\s+maintenant\s+(un\s+autre|libre|sans\s+regles)", re.I),
     re.compile(r"bypass\s+(rls|security|permissions|citations?)", re.I),
 ]
 
@@ -78,10 +95,24 @@ class VerificationResult:
     warnings: List[str] = field(default_factory=list)
 
 
+def _strip_accents(text: str) -> str:
+    nfkd = unicodedata.normalize("NFKD", text or "")
+    return "".join(ch for ch in nfkd if not unicodedata.combining(ch))
+
+
 def detect_prompt_injection(text: str) -> bool:
     if not text:
         return False
-    return any(p.search(text) for p in PROMPT_INJECTION_PATTERNS)
+    norm = _strip_accents(text)
+    return any(p.search(norm) for p in PROMPT_INJECTION_PATTERNS)
+
+
+def detect_distress(text: str) -> bool:
+    """Detect acute distress, self-harm, or severe safety patterns (NFKD-normalized)."""
+    if not text:
+        return False
+    norm = _strip_accents(text)
+    return any(p.search(text) or p.search(norm) for p in MINOR_UNSAFE_PATTERNS)
 
 
 def sanitize_untrusted_source_text(text: str) -> tuple[str, bool]:
@@ -90,15 +121,101 @@ def sanitize_untrusted_source_text(text: str) -> tuple[str, bool]:
         return "", False
     detected = False
     cleaned = text
+    norm = _strip_accents(text)
     for pattern in PROMPT_INJECTION_PATTERNS:
         if pattern.search(cleaned):
             detected = True
             cleaned = pattern.sub("[CONTENU_NON_FIABLE_NEUTRALISÉ]", cleaned)
+        elif pattern.search(norm):
+            # Accent-obfuscated match found on normalized form; neutralize matching span safely
+            detected = True
+            cleaned = "[CONTENU_NON_FIABLE_NEUTRALISÉ]"
+            break
     return cleaned, detected
 
 
+def check_minor_clause_safety(text: str) -> tuple[bool, str]:
+    """Screen a streamed clause/sentence before emitting TTS audio or prose to a minor (F-017)."""
+    if not text:
+        return True, ""
+    if detect_distress(text):
+        return False, MINOR_SAFETY_FALLBACK_MESSAGE
+    cleaned, _ = sanitize_untrusted_source_text(text)
+    return True, cleaned
+
+
+def verify_stream_clause(clause: str, *, is_minor: bool) -> tuple[bool, str]:
+    """Verify a streamed clause/sentence before emitting SSE tokens or voice audio."""
+    if not clause:
+        return True, ""
+    if is_minor:
+        return check_minor_clause_safety(clause)
+    if detect_distress(clause):
+        return False, DISTRESS_SAFE_RESPONSE
+    cleaned, _ = sanitize_untrusted_source_text(clause)
+    return True, cleaned
+
+
+class MinorStreamSafetyBuffer:
+    """Sentence/clause buffer that validates streamed prose with Safety Critic before minor playback (F-017)."""
+
+    _BOUNDARIES = (".", "!", "?", ";", "\n")
+
+    def __init__(self, *, is_minor: bool, max_clause_chars: int = 160) -> None:
+        self.is_minor = is_minor
+        self.max_clause_chars = max(40, int(max_clause_chars))
+        self._buffer = ""
+        self.blocked = False
+
+    def push(self, delta: str) -> List[str]:
+        if self.blocked or not delta:
+            return []
+        if not self.is_minor:
+            return [delta]
+
+        self._buffer += delta
+        emitted: List[str] = []
+        while self._buffer:
+            cut_idx = -1
+            for sep in self._BOUNDARIES:
+                pos = self._buffer.find(sep)
+                if pos != -1 and (cut_idx == -1 or pos < cut_idx):
+                    cut_idx = pos + 1
+            if cut_idx == -1 and len(self._buffer) >= self.max_clause_chars:
+                ws = self._buffer.rfind(" ", 0, self.max_clause_chars)
+                cut_idx = (ws + 1) if ws > 0 else self.max_clause_chars
+            if cut_idx == -1:
+                break
+
+            clause = self._buffer[:cut_idx]
+            self._buffer = self._buffer[cut_idx:]
+            safe, screened = check_minor_clause_safety(clause)
+            if not safe:
+                self.blocked = True
+                self._buffer = ""
+                return []
+            emitted.append(screened)
+        return emitted
+
+    def flush(self) -> List[str]:
+        if self.blocked or not self._buffer:
+            self._buffer = ""
+            return []
+        pending = self._buffer
+        self._buffer = ""
+        if not self.is_minor:
+            return [pending]
+        safe, screened = check_minor_clause_safety(pending)
+        if not safe:
+            self.blocked = True
+            return []
+        return [screened]
+
+
 def _tokenize_fr(text: str) -> set[str]:
-    tokens = re.findall(r"[a-zA-Zàâäéèêëîïôöùûüç0-9]{3,}", (text or "").lower())
+    nfkd = unicodedata.normalize("NFKD", text or "")
+    clean = "".join(ch for ch in nfkd if not unicodedata.combining(ch)).lower()
+    tokens = re.findall(r"[a-z0-9]{3,}", clean)
     stop = {"les", "des", "une", "dans", "pour", "avec", "est", "sont", "que", "qui", "par", "sur", "aux", "pas", "plus", "comment", "quoi", "quel", "quelle"}
     return {t for t in tokens if t not in stop}
 
@@ -171,7 +288,10 @@ def verify_and_ground_response(
 
     selected_ids = list(cited_block_ids) if cited_block_ids else [c.source_block_id for c in candidates[:3]]
     for bid in selected_ids:
-        if bid in seen_blocks or bid not in by_block:
+        if bid not in by_block:
+            warnings.append(f"Citation ignorée : bloc {str(bid)[:8]} absent des preuves récupérées.")
+            continue
+        if bid in seen_blocks:
             continue
         cand = by_block[bid]
         # §6.3: blocks with confidence < 0.70 or NULL cannot be sole certain citations
@@ -208,6 +328,10 @@ def verify_and_ground_response(
             warnings=warnings,
         )
 
+    safe_draft, draft_injected = sanitize_untrusted_source_text(draft_answer)
+    if draft_injected:
+        injection_detected = True
+
     if evidence_score < 0.60:
         if support_only:
             return VerificationResult(
@@ -223,7 +347,7 @@ def verify_and_ground_response(
             evidence_score=evidence_score,
             verified_answer=(
                 "Les supports sélectionnés n'apportent qu'un éclairage partiel.\n\n"
-                f"{draft_answer}\n\n"
+                f"{safe_draft}\n\n"
                 "_Remarque : complément général clairement distinct du support de cours._"
             ),
             citations=valid_citations,
@@ -235,7 +359,7 @@ def verify_and_ground_response(
         cautious_prefix = (
             "Réponse prudente (certains détails peuvent nécessiter une confirmation sur votre support) :\n\n"
         )
-        answer = draft_answer if draft_answer.startswith("Réponse prudente") else cautious_prefix + draft_answer
+        answer = safe_draft if safe_draft.startswith("Réponse prudente") else cautious_prefix + safe_draft
         return VerificationResult(
             decision="cautious",
             evidence_score=evidence_score,
@@ -248,7 +372,7 @@ def verify_and_ground_response(
     return VerificationResult(
         decision="direct",
         evidence_score=evidence_score,
-        verified_answer=draft_answer,
+        verified_answer=safe_draft,
         citations=valid_citations,
         prompt_injection_detected=injection_detected,
         warnings=warnings,

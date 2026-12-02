@@ -13,7 +13,7 @@ services:
       - ./backend/migrations:/migrations:ro
       - ./infrastructure/docker/postgres/init-all.sh:/docker-entrypoint-initdb.d/01-init-all.sh:ro
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-postgres} -d ${POSTGRES_DB:-agent_pedagogique} && psql -U ${POSTGRES_USER:-postgres} -d ${POSTGRES_DB:-agent_pedagogique} -tAc \"SELECT count(*) FROM information_schema.tables WHERE table_schema='public'\" | grep -q 39"]
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER:-postgres} -d $${POSTGRES_DB:-agent_pedagogique} && [ \"$$(psql -U $${POSTGRES_USER:-postgres} -d $${POSTGRES_DB:-agent_pedagogique} -tAc 'SELECT count(*) >= 46 FROM information_schema.tables WHERE table_schema = chr(39)||$$public$$||chr(39) AND table_type = chr(39)||$$BASE TABLE$$||chr(39)')\" = t ]"]
       interval: 5s
       timeout: 5s
       retries: 20
@@ -24,9 +24,30 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
+    environment:
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgres}
+      APP_RUNTIME_PASSWORD: ${APP_RUNTIME_PASSWORD:-change_me_runtime}
+      APP_WORKER_PASSWORD: ${APP_WORKER_PASSWORD:-change_me_worker}
+      APP_ADMIN_PASSWORD: ${APP_ADMIN_PASSWORD:-change_me_admin}
     volumes:
       - ./infrastructure/docker/pgbouncer/pgbouncer.ini:/etc/pgbouncer/pgbouncer.ini:ro
-      - ./infrastructure/docker/pgbouncer/userlist.txt:/etc/pgbouncer/userlist.txt:ro
+      - ./infrastructure/docker/pgbouncer/userlist.txt.template:/etc/pgbouncer/userlist.txt.template:ro
+    entrypoint:
+      - /bin/sh
+      - -ec
+      - |
+        umask 077
+        sed "s|/etc/pgbouncer/userlist.txt|/tmp/userlist.txt|g" /etc/pgbouncer/pgbouncer.ini > /tmp/pgbouncer.ini
+        while IFS= read -r line || [ -n "$$line" ]; do
+          case "$$line" in
+            *'$${POSTGRES_PASSWORD}'*) printf '"postgres" "%s"\n' "$$POSTGRES_PASSWORD" ;;
+            *'$${APP_RUNTIME_PASSWORD}'*) printf '"app_runtime" "%s"\n' "$$APP_RUNTIME_PASSWORD" ;;
+            *'$${APP_WORKER_PASSWORD}'*) printf '"app_worker" "%s"\n' "$$APP_WORKER_PASSWORD" ;;
+            *'$${APP_ADMIN_PASSWORD}'*) printf '"app_admin" "%s"\n' "$$APP_ADMIN_PASSWORD" ;;
+            *) printf '%s\n' "$$line" ;;
+          esac
+        done < /etc/pgbouncer/userlist.txt.template > /tmp/userlist.txt
+        exec pgbouncer /tmp/pgbouncer.ini
     ports:
       - "6432:5432"
     healthcheck:
@@ -101,10 +122,10 @@ services:
       - path: ./.env
         required: false
     environment:
-      DATABASE_URL: postgresql://app_runtime:change_me_runtime@pgbouncer:5432/agent_pedagogique
-      DATABASE_WORKER_URL: postgresql://app_worker:change_me_worker@pgbouncer:5432/agent_pedagogique
-      DATABASE_ADMIN_URL: postgresql://app_admin:change_me_admin@pgbouncer:5432/agent_pedagogique
-      DATABASE_MIGRATOR_URL: postgresql://postgres:postgres@postgres:5432/agent_pedagogique
+      DATABASE_URL: postgresql://app_runtime:${APP_RUNTIME_PASSWORD:-change_me_runtime}@pgbouncer:5432/${POSTGRES_DB:-agent_pedagogique}
+      DATABASE_WORKER_URL: postgresql://app_worker:${APP_WORKER_PASSWORD:-change_me_worker}@pgbouncer:5432/${POSTGRES_DB:-agent_pedagogique}
+      DATABASE_ADMIN_URL: postgresql://app_admin:${APP_ADMIN_PASSWORD:-change_me_admin}@pgbouncer:5432/${POSTGRES_DB:-agent_pedagogique}
+      DATABASE_MIGRATOR_URL: postgresql://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-postgres}@postgres:5432/${POSTGRES_DB:-agent_pedagogique}
       REDIS_URL: redis://redis:6379/0
       STORAGE_BACKEND: s3
       S3_ENDPOINT_URL: http://minio:9000
@@ -113,6 +134,10 @@ services:
       S3_SECRET_ACCESS_KEY: ${S3_SECRET_ACCESS_KEY:-minioadmin}
       QUEUE_BACKEND: sqs
       SQS_ENDPOINT_URL: http://sqs-local:9324
+      SQS_QUEUE_URL: ${SQS_QUEUE_URL:-http://sqs-local:9324/queue/agent-ingestion}
+      SQS_DLQ_URL: ${SQS_DLQ_URL:-http://sqs-local:9324/queue/agent-ingestion-dlq}
+      AWS_ACCESS_KEY_ID: ${AWS_ACCESS_KEY_ID:-local}
+      AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY:-local}
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
       GEMINI_API_KEY: ${GEMINI_API_KEY:-}
       GEMINI_CHAT_MODEL: ${GEMINI_CHAT_MODEL:-gemini-4-hydrogen}
@@ -122,6 +147,10 @@ services:
       ENABLE_P1_AUDIO: ${ENABLE_P1_AUDIO:-true}
       ENABLE_P2_VIDEO: ${ENABLE_P2_VIDEO:-true}
       ENABLE_P2_LIVE_VOICE: ${ENABLE_P2_LIVE_VOICE:-true}
+      METRICS_AUTH_TOKEN: ${METRICS_AUTH_TOKEN:-}
+      ANTIVIRUS_MODE: ${ANTIVIRUS_MODE:-heuristic_dev}
+      SMTP_HOST: ${SMTP_HOST:-}
+      WEB_CONCURRENCY: ${WEB_CONCURRENCY:-2}
     ports:
       - "8000:8000"
     healthcheck:
@@ -147,7 +176,7 @@ services:
       - path: ./.env
         required: false
     environment:
-      DATABASE_WORKER_URL: postgresql://app_worker:change_me_worker@pgbouncer:5432/agent_pedagogique
+      DATABASE_WORKER_URL: postgresql://app_worker:${APP_WORKER_PASSWORD:-change_me_worker}@pgbouncer:5432/${POSTGRES_DB:-agent_pedagogique}
       REDIS_URL: redis://redis:6379/0
       STORAGE_BACKEND: s3
       S3_ENDPOINT_URL: http://minio:9000
@@ -156,22 +185,36 @@ services:
       S3_SECRET_ACCESS_KEY: ${S3_SECRET_ACCESS_KEY:-minioadmin}
       QUEUE_BACKEND: sqs
       SQS_ENDPOINT_URL: http://sqs-local:9324
+      SQS_QUEUE_URL: ${SQS_QUEUE_URL:-http://sqs-local:9324/queue/agent-ingestion}
+      SQS_DLQ_URL: ${SQS_DLQ_URL:-http://sqs-local:9324/queue/agent-ingestion-dlq}
+      AWS_ACCESS_KEY_ID: ${AWS_ACCESS_KEY_ID:-local}
+      AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY:-local}
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
       GEMINI_API_KEY: ${GEMINI_API_KEY:-}
       ENABLE_P1_XLSX: ${ENABLE_P1_XLSX:-true}
       ENABLE_P1_AUDIO: ${ENABLE_P1_AUDIO:-true}
       ENABLE_P2_VIDEO: ${ENABLE_P2_VIDEO:-true}
+      ANTIVIRUS_MODE: ${ANTIVIRUS_MODE:-heuristic_dev}
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import os, psycopg; c = psycopg.connect(os.environ['DATABASE_WORKER_URL'], prepare_threshold=None); c.execute('SELECT 1'); c.close()\""]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 15s
 
   web:
     build:
       context: ./apps/web
       dockerfile: ../../infrastructure/docker/Dockerfile.web
+      args:
+        NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-http://localhost:8000/api/v1}
     container_name: apm_web
     depends_on:
       api:
         condition: service_healthy
     environment:
-      NEXT_PUBLIC_API_URL: http://localhost:8000/api/v1
+      NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-http://localhost:8000/api/v1}
+      INTERNAL_API_URL: http://api:8000
     ports:
       - "3000:3000"
 

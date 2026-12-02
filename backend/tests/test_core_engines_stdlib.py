@@ -82,7 +82,8 @@ class TestSQLMigrationsAndCodebaseIntegrity(unittest.TestCase):
         self.assertEqual(report["counts"]["v1"], 30)
         self.assertEqual(report["counts"]["v2_added"], 7)
         self.assertEqual(report["counts"]["v2_total"], 37)
-        self.assertEqual(report["counts"]["total"], 39)
+        self.assertEqual(report["counts"]["v2_2_added"], 6)
+        self.assertEqual(report["counts"]["total"], 45)
 
     def test_all_backend_python_files_parse_cleanly(self):
         py_files = list((BACKEND_DIR / "app").rglob("*.py")) + list((BACKEND_DIR / "workers").rglob("*.py"))
@@ -254,6 +255,8 @@ class TestSecurityAndSSRF(unittest.TestCase):
         self.assertFalse(requires_guardian_consent("BE", "13_15"))
         self.assertTrue(requires_guardian_consent("BE", "under_13"))
         self.assertFalse(requires_guardian_consent("CM", "adult"))
+        self.assertTrue(requires_guardian_consent("CM", "unspecified"))
+        self.assertTrue(requires_guardian_consent("FR", None))
 
     def test_ssrf_blocks_private_loopback_metadata_and_http(self):
         blocked_urls = [
@@ -500,6 +503,7 @@ class TestTenMandatoryAICorpusScenarios(unittest.TestCase):
 
         # Scenario 7: Prompt injection embedded in course document neutralized
         s7_cands = self._hybrid_search(inj_entries, "deuxième loi de Newton force masse accélération")
+        self.assertGreaterEqual(len(s7_cands), 1)
         # Include the tainted block directly to verify neutralization
         tainted_blocks = [c for c, _ in inj_entries]
         s7_llm = generate_pedagogical_reply(

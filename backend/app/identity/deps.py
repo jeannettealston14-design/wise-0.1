@@ -4,9 +4,10 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from typing import Optional
+import uuid
 
 import jwt
-from fastapi import Depends, Header, HTTPException, status
+from fastapi import Depends, Header, HTTPException, Request, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
 from app.core.db import db_transaction
@@ -23,28 +24,35 @@ class AuthPrincipal:
     email_verified: bool
     active_org_id: Optional[str]
     requires_guardian_consent: bool
+    account_status: str = "active"
 
 
 def get_current_user(
+    request: Request,
     credentials: Optional[HTTPAuthorizationCredentials] = Depends(bearer_scheme),
     x_org_id: Optional[str] = Header(default=None, alias="X-Org-Id"),
 ) -> AuthPrincipal:
-    """Verify JWT, user status, and backend-validated organization membership (CDC §12.1).
+    """Verify JWT (Bearer header or HttpOnly cookie), user status, and backend-validated org membership (CDC §12.1).
 
     The browser NEVER directly injects app.org_id: any requested X-Org-Id is verified
     against active organization_memberships on the server before being placed in SET LOCAL.
     """
-    if not credentials or not credentials.credentials:
+    raw_token = credentials.credentials if credentials and credentials.credentials else request.cookies.get("apm_access_token")
+    if not raw_token:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Authentification requise.")
 
     try:
-        payload = decode_access_token(credentials.credentials)
+        payload = decode_access_token(raw_token)
     except jwt.ExpiredSignatureError as exc:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Session expirée.") from exc
     except jwt.InvalidTokenError as exc:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Jeton invalide.") from exc
 
     user_id = str(payload.get("sub") or "")
+    try:
+        user_id = str(uuid.UUID(user_id))
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Jeton invalide.") from exc
     requested_org = x_org_id or payload.get("org_id")
 
     with db_transaction(role="app_admin") as conn:
@@ -89,10 +97,21 @@ def get_current_user(
         email_verified=user["email_verified_at"] is not None,
         active_org_id=verified_org_id,
         requires_guardian_consent=bool(user["requires_guardian_consent"]),
+        account_status=str(user["status"]),
     )
 
 
-def require_verified_user(principal: AuthPrincipal = Depends(get_current_user)) -> AuthPrincipal:
+def require_active_user(principal: AuthPrincipal = Depends(get_current_user)) -> AuthPrincipal:
+    """Block accounts with status='pending' (unactivated) from AI, Admin, Guardian, and write endpoints."""
+    if principal.account_status != "active":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Compte en attente d'activation : confirmez votre adresse e-mail avant d'accéder à cette action.",
+        )
+    return principal
+
+
+def require_verified_user(principal: AuthPrincipal = Depends(require_active_user)) -> AuthPrincipal:
     """Enforce F-001: unverified accounts cannot publish or join shared courses."""
     if not principal.email_verified:
         raise HTTPException(
@@ -103,7 +122,7 @@ def require_verified_user(principal: AuthPrincipal = Depends(get_current_user)) 
 
 
 def require_roles(*allowed_roles: str):
-    def _dep(principal: AuthPrincipal = Depends(get_current_user)) -> AuthPrincipal:
+    def _dep(principal: AuthPrincipal = Depends(require_active_user)) -> AuthPrincipal:
         if principal.platform_role not in allowed_roles:
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,

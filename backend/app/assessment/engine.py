@@ -13,6 +13,7 @@ from __future__ import annotations
 import hashlib
 import math
 import re
+import unicodedata
 from dataclasses import dataclass
 from typing import Any, Dict, List, Optional
 
@@ -59,6 +60,13 @@ def _extract_key_sentence(text: str) -> str:
     return sentences[0] if sentences else (text or "").strip()[:180]
 
 
+def _normalize_for_match(text: str) -> str:
+    nfkd = unicodedata.normalize("NFKD", text or "")
+    no_accents = "".join(ch for ch in nfkd if not unicodedata.combining(ch)).lower()
+    no_punct = re.sub(r"[^\w\s]", " ", no_accents)
+    return re.sub(r"\s+", " ", no_punct).strip()
+
+
 def _extract_keywords(text: str, limit: int = 5) -> List[str]:
     stop = {"dans", "avec", "pour", "sont", "cette", "comme", "plus", "tout", "tous", "ainsi", "entre", "être", "avoir"}
     words = re.findall(r"[a-zA-Zàâäéèêëîïôöùûüç]{5,}", (text or "").lower())
@@ -69,6 +77,39 @@ def _extract_keywords(text: str, limit: int = 5) -> List[str]:
         if len(seen) >= limit:
             break
     return seen
+
+
+_FRENCH_NEGATION_RULES = [
+    (re.compile(r"\best\b", re.I), "n'est pas"),
+    (re.compile(r"\bsont\b", re.I), "ne sont pas"),
+    (re.compile(r"\bse déroule\b", re.I), "ne se déroule pas"),
+    (re.compile(r"\bse deroule\b", re.I), "ne se deroule pas"),
+    (re.compile(r"\bconvertit\b", re.I), "ne convertit pas"),
+    (re.compile(r"\bproduit\b", re.I), "ne produit pas"),
+    (re.compile(r"\bpermet\b", re.I), "ne permet pas"),
+    (re.compile(r"\bassure\b", re.I), "n'assure pas"),
+    (re.compile(r"\brelie\b", re.I), "ne relie pas"),
+    (re.compile(r"\bcontient\b", re.I), "ne contient pas"),
+    (re.compile(r"\bprovoque\b", re.I), "ne provoque pas"),
+    (re.compile(r"\ba\b"), "n'a pas"),
+    (re.compile(r"\bont\b"), "n'ont pas"),
+]
+
+
+def _invert_sentence_for_false_tf(sentence: str, focus_term: str) -> str:
+    """Create a verifiable negated statement from a French source sentence for Faux T/F items."""
+    clean = (sentence or "").strip()
+    # If already negated, remove negation to invert polarity
+    if re.search(r"\b(?:ne|n')\s+\w+\s+pas\b", clean, re.I):
+        unnegated = re.sub(r"\b(?:ne\s+|n')(\w+)\s+pas\b", r"\1", clean, count=1, flags=re.I)
+        if unnegated != clean:
+            return unnegated
+
+    for pattern, repl in _FRENCH_NEGATION_RULES:
+        if pattern.search(clean):
+            return pattern.sub(repl, clean, count=1)
+
+    return f"La notion « {focus_term} » n'intervient pas dans le passage : « {clean[:115]} »"
 
 
 def generate_grounded_items_from_blocks(
@@ -91,47 +132,75 @@ def generate_grounded_items_from_blocks(
         raise ValueError("Impossible de générer un quiz sans SourceBlock fiable (confiance ≥ 0,70).")
 
     items: List[GeneratedItem] = []
+    tf_counter = 0
     for idx in range(min(count, max(1, len(usable)))):
         blk = usable[idx % len(usable)]
         sentence = _extract_key_sentence(blk["text_content"])
         keywords = _extract_keywords(sentence)
         focus_term = keywords[0] if keywords else "la notion centrale"
+        norm_focus = _normalize_for_match(focus_term)
 
         if idx % 3 == 0:
-            # Single choice grounded item
+            # Single choice grounded item with distractors sourced from OTHER blocks when available
             prompt = (
                 f"[{'Diagnostic' if assessment_kind == 'diagnostic' else 'Question'} #{idx + 1}] "
                 f"D'après le support (page {blk.get('page_number') or 1}), quelle affirmation correspond "
                 f"exactement à la notion liée à « {focus_term} » ?"
             )
             correct_text = sentence[:180]
+            distractors: List[str] = []
+            for offset in range(1, len(usable)):
+                other_blk = usable[(idx + offset) % len(usable)]
+                other_sent = _extract_key_sentence(other_blk["text_content"])[:180]
+                if not other_sent or other_sent == correct_text:
+                    continue
+                if norm_focus and norm_focus in _normalize_for_match(other_sent):
+                    cand = _invert_sentence_for_false_tf(other_sent, focus_term)[:180]
+                else:
+                    cand = other_sent
+                if cand != correct_text and cand not in distractors:
+                    distractors.append(cand)
+                if len(distractors) >= 2:
+                    break
+
+            fallback_distractors = [
+                f"Le support indique que « {focus_term} » n'a aucun lien avec ce chapitre.",
+                f"Le support exclut totalement l'application de « {focus_term} ».",
+            ]
+            for fb in fallback_distractors:
+                if len(distractors) >= 2:
+                    break
+                if fb not in distractors:
+                    distractors.append(fb)
+
+            raw_options = [
+                (correct_text, True),
+                (distractors[0], False),
+                (distractors[1], False),
+            ]
+            rot = idx % len(raw_options)
+            rotated = raw_options[rot:] + raw_options[:rot]
             choices = [
-                GeneratedChoice(choice_text=correct_text, is_correct=True, sort_order=0),
-                GeneratedChoice(
-                    choice_text=f"Le support indique que « {focus_term} » n'a aucun lien avec ce chapitre.",
-                    is_correct=False,
-                    sort_order=1,
-                ),
-                GeneratedChoice(
-                    choice_text=f"Le support exclut totalement l'application de « {focus_term} ».",
-                    is_correct=False,
-                    sort_order=2,
-                ),
+                GeneratedChoice(choice_text=txt, is_correct=ok, sort_order=s_idx)
+                for s_idx, (txt, ok) in enumerate(rotated)
             ]
             q_type = "single_choice"
             rubric = {"criteria": ["Correspondance exacte avec l'extrait source"], "keywords": keywords}
         elif idx % 3 == 1:
-            # True/False grounded item
+            # Balanced True/False (~50% Vrai, ~50% Faux via syntactic negation/inversion)
+            expect_true = (tf_counter % 2 == 0)
+            tf_counter += 1
+            stmt = sentence[:160] if expect_true else _invert_sentence_for_false_tf(sentence, focus_term)[:160]
             prompt = (
                 f"[{'Diagnostic' if assessment_kind == 'diagnostic' else 'Question'} #{idx + 1}] "
-                f"Vrai ou Faux : Le support affirme que « {sentence[:160]} » ?"
+                f"Vrai ou Faux : D'après le support, « {stmt} » ?"
             )
             choices = [
-                GeneratedChoice(choice_text="Vrai", is_correct=True, sort_order=0),
-                GeneratedChoice(choice_text="Faux", is_correct=False, sort_order=1),
+                GeneratedChoice(choice_text="Vrai", is_correct=expect_true, sort_order=0),
+                GeneratedChoice(choice_text="Faux", is_correct=(not expect_true), sort_order=1),
             ]
             q_type = "true_false"
-            rubric = {"criteria": ["Vérification factuelle sur le support"], "expected_bool": True}
+            rubric = {"criteria": ["Vérification factuelle sur le support"], "expected_bool": expect_true}
         else:
             # Short answer with explicit formative criteria
             prompt = (
@@ -244,8 +313,15 @@ def grade_answer(
             needs_human_review=True,
         )
 
-    low = text.lower()
-    matched = [kw for kw in expected_kw if kw in low]
+    norm_text = _normalize_for_match(text)
+    norm_tokens = set(norm_text.split())
+    matched = []
+    for kw in expected_kw:
+        norm_kw = _normalize_for_match(kw)
+        if not norm_kw:
+            continue
+        if (" " not in norm_kw and norm_kw in norm_tokens) or norm_kw in norm_text:
+            matched.append(kw)
     ratio = len(matched) / len(expected_kw)
 
     if ratio >= 0.6:

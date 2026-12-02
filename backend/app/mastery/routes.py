@@ -2,13 +2,16 @@
 
 from __future__ import annotations
 
+import re
+import unicodedata
 from typing import Dict, List, Optional, Tuple
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel
 
+from app.assessment.engine import generate_grounded_items_from_blocks
 from app.core.db import db_transaction
-from app.identity.deps import AuthPrincipal, get_current_user
+from app.identity.deps import AuthPrincipal, get_current_user, require_active_user
 from app.mastery.engine import select_remediation_target
 
 router = APIRouter(tags=["Mastery & Remédiation"])
@@ -26,14 +29,8 @@ def get_learner_mastery(
     """Return learner mastery per objective (distinguishing `not_assessed` from 0%, CDC §8.4)."""
     with db_transaction(role="app_runtime", user_id=principal.user_id, org_id=principal.active_org_id) as conn:
         with conn.cursor() as cur:
-            params: list = [principal.user_id]
-            where_course = ""
-            if course_id:
-                where_course = "AND lo.course_id = %s::uuid"
-                params.append(course_id)
-
             cur.execute(
-                f"""
+                """
                 SELECT lo.id AS objective_id, lo.course_id, lo.title AS objective_title,
                        c.title AS course_title,
                        COALESCE(lm.mastery_state, 'not_assessed') AS mastery_state,
@@ -46,10 +43,10 @@ def get_learner_mastery(
                 JOIN courses c ON c.id = lo.course_id
                 LEFT JOIN learner_mastery lm
                   ON lm.objective_id = lo.id AND lm.user_id = %s::uuid
-                WHERE 1=1 {where_course}
+                WHERE (%s::uuid IS NULL OR lo.course_id = %s::uuid)
                 ORDER BY c.created_at DESC, lo.sort_order ASC
                 """,
-                tuple(params),
+                (principal.user_id, course_id, course_id),
             )
             rows = cur.fetchall()
 
@@ -114,10 +111,16 @@ def get_spaced_review_schedule(principal: AuthPrincipal = Depends(get_current_us
     }
 
 
+def _norm_tokens(text: str) -> set[str]:
+    nfkd = unicodedata.normalize("NFKD", text or "")
+    clean = "".join(ch for ch in nfkd if not unicodedata.combining(ch)).lower()
+    return {t for t in re.findall(r"[a-z0-9]{3,}", clean)}
+
+
 @router.post("/remediation/plan")
 def generate_remediation_plan(
     payload: RemediationPlanRequest,
-    principal: AuthPrincipal = Depends(get_current_user),
+    principal: AuthPrincipal = Depends(require_active_user),
 ):
     """Build 3-step remediation plan (recall -> worked example -> new question) anchored in reliable SourceBlocks (F-016)."""
     with db_transaction(role="app_runtime", user_id=principal.user_id, org_id=principal.active_org_id) as conn:
@@ -165,12 +168,17 @@ def generate_remediation_plan(
 
             target_id, escalated_from = selection
             target_obj = obj_by_id[target_id]
+            target_query = f"{target_obj['title']} {target_obj.get('description') or ''}".strip()
 
-            # Retrieve 1–2 reliable SourceBlocks (confidence >= 0.85 preferred, >= 0.70 fallback)
+            # Retrieve candidate reliable SourceBlocks and score relevance to target objective
             cur.execute(
                 """
                 SELECT sb.id, sb.resource_version_id, lr.title AS resource_title,
-                       rv.version_no, rp.page_number, sb.text_content, sb.extraction_confidence
+                       rv.version_no, rp.page_number, sb.text_content, sb.extraction_confidence,
+                       ts_rank_cd(
+                           to_tsvector('french', COALESCE(sb.text_content, '')),
+                           plainto_tsquery('french', %s)
+                       ) AS fts_rank
                 FROM learning_resources lr
                 JOIN resource_versions rv ON rv.id = lr.current_version_id
                 JOIN source_blocks sb ON sb.resource_version_id = rv.id
@@ -178,14 +186,54 @@ def generate_remediation_plan(
                 WHERE lr.course_id = %s::uuid
                   AND rv.published_at IS NOT NULL
                   AND sb.extraction_confidence >= 0.70
-                ORDER BY sb.extraction_confidence DESC, sb.ordinal ASC
-                LIMIT 2
+                ORDER BY fts_rank DESC, sb.extraction_confidence DESC, sb.ordinal ASC
+                LIMIT 30
                 """,
-                (payload.course_id,),
+                (target_query, payload.course_id),
             )
-            proof_blocks = cur.fetchall()
+            candidate_blocks = cur.fetchall()
+
+    target_tokens = _norm_tokens(target_query)
+    scored_blocks = []
+    for blk in candidate_blocks:
+        blk_tokens = _norm_tokens(blk.get("text_content") or "")
+        overlap = (len(target_tokens & blk_tokens) / len(target_tokens)) if target_tokens else 0.0
+        fts_score = min(1.0, float(blk.get("fts_rank") or 0.0))
+        conf_score = float(blk.get("extraction_confidence") or 0.0)
+        rel_score = 0.65 * overlap + 0.20 * fts_score + 0.15 * conf_score
+        scored_blocks.append((rel_score, conf_score, blk))
+
+    scored_blocks.sort(key=lambda x: (x[0], x[1]), reverse=True)
+    proof_blocks = [item[2] for item in scored_blocks[:2]]
 
     primary_excerpt = (proof_blocks[0]["text_content"] if proof_blocks else target_obj["description"] or target_obj["title"])[:260]
+    step3: dict = {
+        "step": 3,
+        "name": "Exercice inédit (évaluation indépendante)",
+        "content": f"Explique avec tes propres mots et sans consulter l'indice l'application concrète de « {target_obj['title']} ».",
+    }
+    if proof_blocks:
+        try:
+            gen_items = generate_grounded_items_from_blocks(
+                proof_blocks,
+                objective_id=target_id,
+                difficulty="standard",
+                count=1,
+                assessment_kind="quiz",
+            )
+            if gen_items:
+                item = gen_items[0]
+                step3 = {
+                    "step": 3,
+                    "name": "Exercice inédit (évaluation indépendante)",
+                    "content": item.prompt,
+                    "question_type": item.question_type,
+                    "source_block_id": item.source_block_id,
+                    "choices": [ch.choice_text for ch in item.choices],
+                }
+        except ValueError:
+            pass
+
     return {
         "needs_remediation": True,
         "target_objective": {
@@ -220,11 +268,7 @@ def generate_remediation_plan(
                 "name": "Exemple résolu",
                 "content": f"Analyse comment le support applique « {target_obj['title']} » étape par étape avant de répondre sans aide.",
             },
-            {
-                "step": 3,
-                "name": "Exercice inédit (évaluation indépendante)",
-                "content": f"Explique avec tes propres mots et sans consulter l'indice l'application concrète de « {target_obj['title']} ».",
-            },
+            step3,
         ],
         "spaced_reminders_days": [1, 3, 7],
     }
