@@ -1,8 +1,9 @@
 'use client';
 
 import React, { useEffect, useState } from 'react';
-import { BookOpenCheck, CheckCircle2, Lock, Mail, Sparkles, UserPlus } from 'lucide-react';
+import { CheckCircle2, Lock, Mail, Sparkles, UserPlus } from 'lucide-react';
 import { Alert, Button, Card, Input, Select } from '@/components/ui';
+import { WiseOwlMascot } from '@/components/wise/WiseOwlMascot';
 import { apiFetch, saveSession, type UserSession } from '@/lib/api';
 
 interface AuthViewProps {
@@ -133,23 +134,28 @@ export function AuthView({ onAuthenticated }: AuthViewProps) {
     }
   };
 
+  const owlState = loading ? 'thinking' : error ? 'hint' : 'idle';
+
   return (
     <main
       id="main-content"
-      className="min-h-screen flex items-center justify-center bg-gradient-to-br from-slate-50 via-indigo-50/40 to-slate-100 dark:from-slate-950 dark:via-indigo-950/30 dark:to-slate-900 p-4"
+      className="min-h-screen flex items-center justify-center bg-[var(--wise-s0)] wise-aura-top p-4"
     >
-      <Card padding="lg" className="w-full max-w-md space-y-6">
+      <Card padding="lg" className={`w-full max-w-md space-y-6 ${error ? 'wise-shake' : ''}`}>
         <div className="space-y-2 text-center">
-          <div className="mx-auto h-12 w-12 rounded-xl bg-brand-600 text-white flex items-center justify-center">
-            <BookOpenCheck className="h-6 w-6" aria-hidden="true" />
+          <div className="flex justify-center">
+            <WiseOwlMascot state={owlState} size={64} />
           </div>
-          <h1 className="text-xl font-bold text-ink">Agent Pédagogique Multimodal</h1>
-          <p className="text-sm text-muted">
+          <h1 className="text-2xl font-bold tracking-tight text-[var(--wise-t1)]">WISE</h1>
+          <p className="text-xs font-semibold tracking-wide text-[var(--wise-accent-text)]">
+            Agent Pédagogique Multimodal
+          </p>
+          <p className="text-sm text-[var(--wise-t2)] max-w-[38ch] mx-auto">
             Tuteur ancré dans vos cours versionnés, citations vérifiables et maîtrise mesurée.
           </p>
         </div>
 
-        <div className="grid grid-cols-2 rounded-xl bg-slate-100 dark:bg-slate-800 p-1 text-sm font-medium">
+        <div className="grid grid-cols-2 rounded-[var(--wise-r-inner)] bg-[var(--wise-s2)] border border-[var(--wise-b1)] p-1 text-sm font-medium">
           <button
             type="button"
             onClick={() => {
@@ -157,8 +163,10 @@ export function AuthView({ onAuthenticated }: AuthViewProps) {
               setError(null);
             }}
             aria-pressed={mode === 'login'}
-            className={`rounded-lg py-2 transition ${
-              mode === 'login' ? 'bg-elevated text-ink shadow-sm' : 'text-muted hover:text-ink'
+            className={`min-h-[40px] rounded-[calc(var(--wise-r-inner)-4px)] py-2 transition-colors ${
+              mode === 'login'
+                ? 'bg-[var(--wise-s1)] text-[var(--wise-t1)] shadow-[var(--wise-shadow-1)]'
+                : 'text-[var(--wise-t3)] hover:text-[var(--wise-t1)]'
             }`}
           >
             Connexion
@@ -170,10 +178,10 @@ export function AuthView({ onAuthenticated }: AuthViewProps) {
               setError(null);
             }}
             aria-pressed={mode === 'register' || mode === 'verify'}
-            className={`rounded-lg py-2 transition ${
+            className={`min-h-[40px] rounded-[calc(var(--wise-r-inner)-4px)] py-2 transition-colors ${
               mode === 'register' || mode === 'verify'
-                ? 'bg-elevated text-ink shadow-sm'
-                : 'text-muted hover:text-ink'
+                ? 'bg-[var(--wise-s1)] text-[var(--wise-t1)] shadow-[var(--wise-shadow-1)]'
+                : 'text-[var(--wise-t3)] hover:text-[var(--wise-t1)]'
             }`}
           >
             Créer un compte
@@ -215,7 +223,7 @@ export function AuthView({ onAuthenticated }: AuthViewProps) {
               {loading ? 'Connexion en cours…' : 'Se connecter'}
             </Button>
             {localPrototypeReady && (
-              <div className="pt-2 border-t border-subtle space-y-2">
+              <div className="pt-2 border-t border-[var(--wise-b1)] space-y-2">
                 <Button
                   type="button"
                   variant="success"
@@ -226,8 +234,8 @@ export function AuthView({ onAuthenticated }: AuthViewProps) {
                   <Sparkles className="h-4 w-4" aria-hidden="true" />
                   Entrer en mode Démo Locale Wise (1 clic)
                 </Button>
-                <p className="text-[11px] text-center text-muted">
-                  Prototype local SQLite avec 2 cours pré-indexés, tuteur IA, quiz, maîtrise et appel vocal live.
+                <p className="text-[11px] text-center text-[var(--wise-t3)]">
+                  Prototype local avec cours pré-indexés, tuteur IA, quiz, maîtrise et appel vocal live.
                 </p>
               </div>
             )}

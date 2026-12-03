@@ -1,0 +1,74 @@
+{
+    "version":  "3.0.0",
+    "policy":  "R-025",
+    "allowedLicenses":  [
+                            "MIT",
+                            "Apache-2.0",
+                            "ISC",
+                            "MPL-2.0"
+                        ],
+    "rejectedLicenses":  [
+                             "Commons Clause",
+                             "GPL",
+                             "AGPL",
+                             "NOASSERTION"
+                         ],
+    "skills":  [
+                   {
+                       "id":  "design-contract",
+                       "path":  "DESIGN.md",
+                       "license":  "Apache-2.0",
+                       "source":  "wise-design-engineering-master-v3",
+                       "pinnedCommit":  "43c3018ece6302ec05e36c7a7d1a84f6fdb8e8f9",
+                       "sha256":  "d0254614e9c72fcde8c5232afe12912d2e8e96a3b1327cf450844fff69b16afc"
+                   },
+                   {
+                       "id":  "wise-qa-audit-gate",
+                       "path":  ".agents/skills/wise-qa-audit-gate/SKILL.md",
+                       "license":  "MIT",
+                       "source":  "local-wise-monorepo",
+                       "pinnedCommit":  "43c3018ece6302ec05e36c7a7d1a84f6fdb8e8f9",
+                       "sha256":  "ce82b3715815ae9837a302907b7aba1ce842524f220cbc8b843c483ae41e442b"
+                   },
+                   {
+                       "id":  "wise-tokens-geometry",
+                       "path":  ".agents/skills/wise-tokens-geometry/SKILL.md",
+                       "license":  "MIT",
+                       "source":  "local-wise-monorepo",
+                       "pinnedCommit":  "43c3018ece6302ec05e36c7a7d1a84f6fdb8e8f9",
+                       "sha256":  "88f1536c6bc82aa534b38ce2ad9ecd9848db159e68d69c87403cf09407f3e9af"
+                   },
+                   {
+                       "id":  "wise-motion-physics",
+                       "path":  ".agents/skills/wise-motion-physics/SKILL.md",
+                       "license":  "MIT",
+                       "source":  "local-wise-monorepo",
+                       "pinnedCommit":  "43c3018ece6302ec05e36c7a7d1a84f6fdb8e8f9",
+                       "sha256":  "542d838c085b9f457ec18fd7519d4a66816c07bc7b3f3bf5f8562d83ab91c1ab"
+                   },
+                   {
+                       "id":  "wise-owl-mascot",
+                       "path":  ".agents/skills/wise-owl-mascot/SKILL.md",
+                       "license":  "MIT",
+                       "source":  "local-wise-monorepo",
+                       "pinnedCommit":  "43c3018ece6302ec05e36c7a7d1a84f6fdb8e8f9",
+                       "sha256":  "c23190a0083113d45ce4a79e9d950ebdc0203b1d46d7d3818344f78254ffdd90"
+                   },
+                   {
+                       "id":  "wise-mobile-ionic-angular",
+                       "path":  ".agents/skills/wise-mobile-ionic-angular/SKILL.md",
+                       "license":  "MIT",
+                       "source":  "local-wise-monorepo",
+                       "pinnedCommit":  "43c3018ece6302ec05e36c7a7d1a84f6fdb8e8f9",
+                       "sha256":  "3baaef1b93f6ec2dd4e7da4374ad96bbafc3ca9509870c631b0c86819d136e2f"
+                   },
+                   {
+                       "id":  "wise-desktop-study-workspace",
+                       "path":  ".agents/skills/wise-desktop-study-workspace/SKILL.md",
+                       "license":  "MIT",
+                       "source":  "local-wise-monorepo",
+                       "pinnedCommit":  "43c3018ece6302ec05e36c7a7d1a84f6fdb8e8f9",
+                       "sha256":  "ca085782639c1ad836457d278ef42d1ec42154725c2b64f1726bce595a5a6c69"
+                   }
+               ]
+}

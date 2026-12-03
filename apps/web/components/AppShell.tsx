@@ -10,6 +10,7 @@ import {
   Menu,
   MessageSquareText,
   Moon,
+  Palette,
   ShieldCheck,
   Sun,
   TrendingUp,
@@ -17,7 +18,15 @@ import {
   X,
 } from 'lucide-react';
 import { Alert, Button } from '@/components/ui';
+import { WiseOwlMascot } from '@/components/wise/WiseOwlMascot';
 import type { UserSession } from '@/lib/api';
+import {
+  applyAppearanceDom,
+  loadAppearance,
+  saveAppearance,
+  toggleThemeCircularReveal,
+  type WiseAppearanceState,
+} from '@/lib/wiseAppearance';
 
 export type ActiveTab =
   | 'dashboard'
@@ -25,6 +34,7 @@ export type ActiveTab =
   | 'tutor'
   | 'assessments'
   | 'mastery'
+  | 'appearance'
   | 'teacher'
   | 'parent'
   | 'admin';
@@ -45,8 +55,6 @@ const ROLE_LABELS: Record<string, string> = {
   admin: 'Administrateur',
 };
 
-const THEME_STORAGE_KEY = 'apm_theme';
-
 export function AppShell({
   session,
   activeTab,
@@ -56,35 +64,37 @@ export function AppShell({
   children,
 }: AppShellProps) {
   const [mobileOpen, setMobileOpen] = useState(false);
-  const [isDark, setIsDark] = useState(false);
+  const [appearance, setAppearance] = useState<WiseAppearanceState>({
+    theme: 'light',
+    accent: 'ocean',
+    textScale: 'md',
+    uiStyle: 'rounded',
+  });
   const role = session.user.platform_role;
 
   useEffect(() => {
-    if (typeof window === 'undefined') return;
-    try {
-      const saved = window.localStorage.getItem(THEME_STORAGE_KEY);
-      const prefersDark =
-        typeof window.matchMedia === 'function' &&
-        window.matchMedia('(prefers-color-scheme: dark)').matches;
-      const dark = saved === 'dark' || (!saved && prefersDark);
-      setIsDark(dark);
-      document.documentElement.classList.toggle('dark', dark);
-    } catch {
-      // Ignore storage access restrictions
-    }
+    const sync = () => {
+      const loaded = loadAppearance();
+      setAppearance(loaded);
+      applyAppearanceDom(loaded);
+    };
+    sync();
+    window.addEventListener('wise-appearance-change', sync);
+    return () => window.removeEventListener('wise-appearance-change', sync);
   }, []);
 
-  const toggleTheme = () => {
-    const next = !isDark;
-    setIsDark(next);
-    if (typeof document !== 'undefined') {
-      document.documentElement.classList.toggle('dark', next);
-    }
-    try {
-      window.localStorage.setItem(THEME_STORAGE_KEY, next ? 'dark' : 'light');
-    } catch {
-      // Ignore storage access restrictions
-    }
+  const isDark = appearance.theme === 'dark';
+
+  const toggleTheme = (e: React.MouseEvent<HTMLButtonElement>) => {
+    const nextTheme = isDark ? 'light' : 'dark';
+    const current = loadAppearance();
+    const nextState: WiseAppearanceState = { ...current, theme: nextTheme };
+    setAppearance(nextState);
+    void toggleThemeCircularReveal(
+      nextTheme,
+      () => saveAppearance(nextState),
+      { x: e.clientX || undefined, y: e.clientY || undefined }
+    );
   };
 
   const navItems: { id: ActiveTab; label: string; icon: React.ReactNode; visible: boolean }[] = [
@@ -93,6 +103,7 @@ export function AppShell({
     { id: 'tutor', label: 'Tuteur IA', icon: <MessageSquareText className="h-4 w-4" aria-hidden="true" />, visible: role !== 'guardian' },
     { id: 'assessments', label: 'Quiz & Diagnostic', icon: <GraduationCap className="h-4 w-4" aria-hidden="true" />, visible: role !== 'guardian' },
     { id: 'mastery', label: 'Progression & Révisions', icon: <TrendingUp className="h-4 w-4" aria-hidden="true" />, visible: role !== 'guardian' },
+    { id: 'appearance', label: 'Apparence & Profil', icon: <Palette className="h-4 w-4" aria-hidden="true" />, visible: true },
     { id: 'teacher', label: 'Espace Enseignant', icon: <Users className="h-4 w-4" aria-hidden="true" />, visible: role === 'teacher' || role === 'admin' },
     { id: 'parent', label: 'Consentement Parent', icon: <ShieldCheck className="h-4 w-4" aria-hidden="true" />, visible: role === 'guardian' || role === 'admin' || session.user.requires_guardian_consent },
     { id: 'admin', label: 'Administration', icon: <ShieldCheck className="h-4 w-4" aria-hidden="true" />, visible: role === 'admin' },
@@ -104,16 +115,14 @@ export function AppShell({
   };
 
   return (
-    <div className="min-h-screen flex flex-col lg:flex-row bg-surface text-ink">
+    <div className="min-h-screen flex flex-col lg:flex-row bg-[var(--wise-s0)] text-[var(--wise-t1)]">
       {/* Mobile Header */}
-      <header className="lg:hidden sticky top-0 z-30 flex items-center justify-between border-b border-subtle bg-elevated px-4 py-3">
-        <div className="flex items-center gap-2">
-          <div className="h-8 w-8 rounded-lg bg-brand-600 text-white flex items-center justify-center font-bold text-sm">
-            AP
-          </div>
+      <header className="lg:hidden sticky top-0 z-30 flex items-center justify-between border-b border-[var(--wise-b1)] bg-[var(--wise-s1)] px-4 py-2.5">
+        <div className="flex items-center gap-2.5">
+          <WiseOwlMascot state="idle" size={32} interactive={false} />
           <div>
-            <p className="text-sm font-semibold text-ink leading-tight">Agent Pédagogique</p>
-            <p className="text-xs text-muted">v2.0 · {ROLE_LABELS[role] || role}</p>
+            <p className="text-sm font-bold text-[var(--wise-t1)] leading-tight">WISE</p>
+            <p className="text-xs text-[var(--wise-t3)]">v2.2 · {ROLE_LABELS[role] || role}</p>
           </div>
         </div>
         <div className="flex items-center gap-1.5">
@@ -142,16 +151,14 @@ export function AppShell({
       <aside
         className={`${
           mobileOpen ? 'block' : 'hidden'
-        } lg:flex lg:w-64 lg:flex-col lg:fixed lg:inset-y-0 border-r border-subtle bg-elevated z-20`}
+        } lg:flex lg:w-64 lg:flex-col lg:fixed lg:inset-y-0 border-r border-[var(--wise-b1)] bg-[var(--wise-s1)] z-20`}
       >
-        <div className="hidden lg:flex items-center justify-between gap-2 px-5 py-5 border-b border-subtle">
-          <div className="flex items-center gap-3 min-w-0">
-            <div className="h-9 w-9 shrink-0 rounded-xl bg-brand-600 text-white flex items-center justify-center font-bold">
-              AP
-            </div>
+        <div className="hidden lg:flex items-center justify-between gap-2 px-4 py-4 border-b border-[var(--wise-b1)]">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <WiseOwlMascot state="idle" size={34} interactive={false} />
             <div className="min-w-0">
-              <h1 className="text-sm font-bold text-ink truncate">Agent Pédagogique</h1>
-              <p className="text-xs text-muted truncate">MVP v2.0 · Preuves &amp; Maîtrise</p>
+              <p className="text-sm font-bold text-[var(--wise-t1)] truncate">WISE</p>
+              <p className="text-xs text-[var(--wise-t3)] truncate">Preuves &amp; Maîtrise</p>
             </div>
           </div>
           <Button
@@ -177,10 +184,10 @@ export function AppShell({
                   type="button"
                   onClick={() => handleSelect(item.id)}
                   aria-current={active ? 'page' : undefined}
-                  className={`w-full flex items-center gap-3 rounded-lg px-3 py-2.5 text-sm font-medium transition-colors ${
+                  className={`w-full min-h-[42px] flex items-center gap-3 rounded-[var(--wise-r-control)] px-3 py-2 text-sm font-medium transition-colors ${
                     active
-                      ? 'bg-brand-50 text-brand-700 dark:bg-indigo-950/70 dark:text-indigo-200'
-                      : 'text-muted hover:bg-slate-100 hover:text-ink dark:hover:bg-slate-800'
+                      ? 'bg-[var(--wise-accent-subtle)] text-[var(--wise-accent-text)] border border-[var(--wise-b2)]'
+                      : 'text-[var(--wise-t2)] hover:bg-[var(--wise-s2)] hover:text-[var(--wise-t1)]'
                   }`}
                 >
                   {item.icon}
@@ -190,7 +197,7 @@ export function AppShell({
             })}
         </nav>
 
-        <div className="border-t border-subtle p-4 space-y-3">
+        <div className="border-t border-[var(--wise-b1)] p-4 space-y-3">
           {llmSimulated && (
             <Alert variant="warning" className="p-2.5 text-xs">
               Mode fournisseur IA simulé actif (<code className="font-mono">mock-pedagogical-v2</code>).
@@ -198,8 +205,8 @@ export function AppShell({
           )}
           <div className="flex items-center justify-between gap-2">
             <div className="min-w-0">
-              <p className="text-sm font-medium text-ink truncate">{session.user.display_name}</p>
-              <p className="text-xs text-muted truncate">{ROLE_LABELS[role] || role}</p>
+              <p className="text-sm font-medium text-[var(--wise-t1)] truncate">{session.user.display_name}</p>
+              <p className="text-xs text-[var(--wise-t3)] truncate">{ROLE_LABELS[role] || role}</p>
             </div>
             <Button
               variant="ghost"
@@ -207,7 +214,7 @@ export function AppShell({
               onClick={onLogout}
               title="Se déconnecter"
               aria-label="Se déconnecter"
-              className="hover:text-red-700 dark:hover:text-red-400"
+              className="hover:text-[var(--wise-danger)]"
             >
               <LogOut className="h-4 w-4" aria-hidden="true" />
             </Button>
@@ -221,7 +228,7 @@ export function AppShell({
           {!session.user.email_verified && (
             <Alert
               variant="warning"
-              icon={<AlertTriangle className="h-5 w-5 text-amber-700 dark:text-amber-300" />}
+              icon={<AlertTriangle className="h-5 w-5" />}
             >
               <strong>Adresse e-mail non vérifiée :</strong> certaines actions (publication, adhésion à un cours partagé) restent bloquées jusqu&apos;à confirmation (F-001).
             </Alert>
@@ -229,7 +236,7 @@ export function AppShell({
           {session.user.requires_guardian_consent && (
             <Alert
               variant="info"
-              icon={<ShieldCheck className="h-5 w-5 text-indigo-700 dark:text-indigo-300" />}
+              icon={<ShieldCheck className="h-5 w-5" />}
             >
               <strong>Protection mineur (F-017) :</strong> l&apos;accès au tuteur IA requiert un consentement parental actif et vérifié dans l&apos;onglet <em>Consentement Parent</em>.
             </Alert>

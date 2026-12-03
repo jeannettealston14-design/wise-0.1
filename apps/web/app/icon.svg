@@ -1,13 +1,10 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="192" height="192" viewBox="0 0 192 192" role="img" aria-label="Icône Agent Pédagogique Multimodal">
-  <defs>
-    <linearGradient id="apm-bg-192" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0%" stop-color="#4338ca" />
-      <stop offset="100%" stop-color="#1e1b4b" />
-    </linearGradient>
-  </defs>
-  <rect width="192" height="192" rx="40" fill="url(#apm-bg-192)" />
-  <path d="M44 58c0-6.6 5.4-12 12-12h34c5.5 0 10 4.5 10 10v82c-5.5-4.5-12.5-7-20-7H56c-6.6 0-12-5.4-12-12V58z" fill="#ffffff" opacity="0.95" />
-  <path d="M148 58c0-6.6 5.4-12 12-12h-34c-5.5 0-10 4.5-10 10v82c5.5-4.5 12.5-7 20-7h24c6.6 0 12-5.4 12-12V58z" fill="#e0e7ff" opacity="0.95" />
-  <circle cx="140" cy="48" r="14" fill="#10b981" />
-  <path d="M134 48l4 4 8-8" fill="none" stroke="#ffffff" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" />
+<svg xmlns="http://www.w3.org/2000/svg" width="192" height="192" viewBox="0 0 192 192" role="img" aria-label="Icône Le Petit Hibou Bleu WISE">
+  <rect width="192" height="192" rx="44" fill="#081028" />
+  <circle cx="96" cy="96" r="64" fill="#0F1A38" stroke="#1D2F5E" stroke-width="2" />
+  <path d="M58 64l-8-14 20 8c8-4 17-6 26-6s18 2 26 6l20-8-8 14c8 10 12 22 12 36 0 26-22 46-50 46s-50-20-50-46c0-14 4-26 12-36z" fill="#1E7CF2" />
+  <circle cx="76" cy="94" r="16" fill="#081028" stroke="#F5A623" stroke-width="4" />
+  <circle cx="116" cy="94" r="16" fill="#081028" stroke="#F5A623" stroke-width="4" />
+  <circle cx="76" cy="94" r="6" fill="#F4F7FC" />
+  <circle cx="116" cy="94" r="6" fill="#F4F7FC" />
+  <polygon points="96,104 89,115 103,115" fill="#F5A623" />
 </svg>

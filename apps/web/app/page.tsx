@@ -1,18 +1,41 @@
 'use client';
 
 import React, { useCallback, useEffect, useState } from 'react';
-import { ArrowRight, BookOpen, GraduationCap, KeyRound, RotateCcw, Search, ShieldCheck, TrendingUp } from 'lucide-react';
+import {
+  ArrowRight,
+  BookOpen,
+  CalendarClock,
+  FileSearch,
+  GraduationCap,
+  KeyRound,
+  MessageSquareText,
+  Palette,
+  RotateCcw,
+  Search,
+  ShieldCheck,
+  TrendingUp,
+} from 'lucide-react';
 import { AppShell, type ActiveTab } from '@/components/AppShell';
 import { AuthView } from '@/components/AuthView';
 import { Alert, Button, Card, Input } from '@/components/ui';
+import { WiseOwlMascot } from '@/components/wise/WiseOwlMascot';
 import { AssessmentsAndMastery, type ReviewItem } from '@/features/AssessmentsAndMastery';
 import { CompositionApcView, ConcoursStudio, type ConcoursQuestion } from '@/features/concours';
 import { LibraryAndViewer, type CourseItem, type ResourceItem } from '@/features/LibraryAndViewer';
 import { CommandPalette, type CommandItem } from '@/features/navigation/CommandPalette';
+import { AppearanceStudio } from '@/features/profile/AppearanceStudio';
 import { ErrorNotebookView } from '@/features/study/ErrorNotebookView';
 import { WeeklyScheduleView } from '@/features/study/WeeklyScheduleView';
 import { AdminSpace, ParentConsentSpace, TeacherSpace } from '@/features/TeacherParentAdmin';
 import { TutorWorkspace } from '@/features/TutorWorkspace';
+import {
+  apiFetch,
+  getStoredSession,
+  onSessionExpired,
+  saveSession,
+  type MasteryObjective,
+  type UserSession,
+} from '@/lib/api';
 
 const DEFAULT_CONCOURS_QUESTIONS: ConcoursQuestion[] = [
   {
@@ -26,14 +49,6 @@ const DEFAULT_CONCOURS_QUESTIONS: ConcoursQuestion[] = [
     choices: ['CA·VA = CB·VB,E', 'CA + VA = CB + VB,E', 'CA / VA = CB / VB,E'],
   },
 ];
-import {
-  apiFetch,
-  getStoredSession,
-  onSessionExpired,
-  saveSession,
-  type MasteryObjective,
-  type UserSession,
-} from '@/lib/api';
 
 interface HealthPayload {
   is_llm_simulated?: boolean;
@@ -189,6 +204,44 @@ export default function HomePage() {
   }
 
   const isGuardian = session.user.platform_role === 'guardian';
+  const masteredCount = mastery.filter((m) => m.mastery_state === 'mastered').length;
+
+  const quickShortcuts: {
+    id: string;
+    title: string;
+    desc: string;
+    tab: ActiveTab;
+    icon: React.ReactNode;
+  }[] = [
+    {
+      id: 'sc-tutor',
+      title: 'Expliquer un cours',
+      desc: 'Tuteur sourcé, Tableau Live et appel vocal.',
+      tab: 'tutor',
+      icon: <MessageSquareText className="h-4 w-4 text-[var(--wise-accent-text)]" aria-hidden="true" />,
+    },
+    {
+      id: 'sc-concours',
+      title: 'Générer un quiz / Concours',
+      desc: 'Barème +1 / -0,25 / 0 et grille APC.',
+      tab: 'assessments',
+      icon: <GraduationCap className="h-4 w-4 text-[var(--wise-accent-text)]" aria-hidden="true" />,
+    },
+    {
+      id: 'sc-pdf',
+      title: 'Résumer un PDF',
+      desc: 'Supports OCR versionnés avec preuves.',
+      tab: 'library',
+      icon: <FileSearch className="h-4 w-4 text-[var(--wise-accent-text)]" aria-hidden="true" />,
+    },
+    {
+      id: 'sc-plan',
+      title: 'Planifier mes révisions',
+      desc: 'Carnet d’erreurs FSRS et agenda 7 jours.',
+      tab: 'mastery',
+      icon: <CalendarClock className="h-4 w-4 text-[var(--wise-accent-text)]" aria-hidden="true" />,
+    },
+  ];
 
   return (
     <AppShell
@@ -200,11 +253,11 @@ export default function HomePage() {
     >
       {activeTab === 'dashboard' && isGuardian && (
         <Card className="space-y-4">
-          <h2 className="text-lg font-bold text-ink flex items-center gap-2">
-            <ShieldCheck className="h-5 w-5 text-brand-600 dark:text-indigo-400" aria-hidden="true" />
+          <h2 className="text-lg font-bold text-[var(--wise-t1)] flex items-center gap-2">
+            <ShieldCheck className="h-5 w-5 text-[var(--wise-accent-text)]" aria-hidden="true" />
             Espace Responsable Légal
           </h2>
-          <p className="text-sm text-muted">
+          <p className="text-sm text-[var(--wise-t2)]">
             Votre compte responsable est dédié à la gestion et au suivi du consentement parental (F-017).
           </p>
           <Button type="button" onClick={() => setActiveTab('parent')}>
@@ -214,34 +267,39 @@ export default function HomePage() {
       )}
 
       {activeTab === 'dashboard' && !isGuardian && (
-        <div className="space-y-6">
-          <div className="rounded-2xl bg-gradient-to-r from-brand-700 to-indigo-600 text-white p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-            <div className="space-y-1">
-              <h1 className="text-xl font-bold">Bonjour {session.user.display_name}</h1>
-              <p className="text-sm text-indigo-100">
-                Reprenez vos supports versionnés, vérifiez votre compréhension et suivez votre maîtrise réelle.
-              </p>
+        <div className="space-y-6 wise-fade-slide">
+          <Card className="wise-aura-top flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+            <div className="flex items-center gap-4">
+              <WiseOwlMascot state={loadingData ? 'thinking' : 'idle'} size={54} />
+              <div className="space-y-1">
+                <h1 className="text-xl font-bold tracking-tight text-[var(--wise-t1)]">
+                  Bonjour {session.user.display_name}
+                </h1>
+                <p className="text-sm text-[var(--wise-t2)] max-w-[54ch]">
+                  Reprenez vos supports versionnés, vérifiez votre compréhension et suivez votre maîtrise réelle.
+                </p>
+              </div>
             </div>
             <div className="flex flex-wrap items-center gap-2">
               <Button
                 type="button"
                 variant="outline"
                 onClick={() => setCmdOpen(true)}
-                className="min-h-[44px] bg-white/10 text-white hover:bg-white/20 border-white/30"
+                className="min-h-[44px]"
               >
                 <Search className="h-4 w-4" aria-hidden="true" />
                 Commandes (Ctrl+K)
               </Button>
               <Button
                 type="button"
-                variant="outline"
+                variant="primary"
                 onClick={() => setActiveTab('tutor')}
-                className="min-h-[44px] bg-white text-brand-700 hover:bg-indigo-50 border-transparent dark:bg-white dark:text-brand-700 dark:hover:bg-indigo-50"
+                className="min-h-[44px]"
               >
                 Ouvrir le tuteur IA <ArrowRight className="h-4 w-4" aria-hidden="true" />
               </Button>
             </div>
-          </div>
+          </Card>
 
           {loadError && (
             <Alert variant="danger" className="flex flex-wrap items-center justify-between gap-3 text-xs">
@@ -253,50 +311,80 @@ export default function HomePage() {
             </Alert>
           )}
 
+          {/* 4 cartes de raccourcis éducatifs */}
+          <section aria-label="Raccourcis d'étude" className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
+            {quickShortcuts.map((item) => (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => setActiveTab(item.tab)}
+                className="text-left wise-squircle border border-[var(--wise-b2)] bg-[var(--wise-s1)] p-4 space-y-2 transition-transform transition-colors duration-200 hover:-translate-y-1 hover:border-[var(--wise-accent)]"
+              >
+                <div className="inline-flex p-2 rounded-[var(--wise-r-control)] bg-[var(--wise-accent-subtle)]">
+                  {item.icon}
+                </div>
+                <p className="text-sm font-semibold text-[var(--wise-t1)]">{item.title}</p>
+                <p className="text-xs text-[var(--wise-t3)]">{item.desc}</p>
+              </button>
+            ))}
+          </section>
+
+          {/* KPI sobres tabular-nums */}
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
             <button
               type="button"
               onClick={() => setActiveTab('library')}
-              className="text-left rounded-2xl border border-subtle bg-elevated p-5 hover:border-brand-600 transition"
+              className="text-left wise-squircle border border-[var(--wise-b2)] bg-[var(--wise-s1)] p-5 hover:border-[var(--wise-accent)] transition-colors"
             >
-              <BookOpen className="h-5 w-5 text-brand-600 dark:text-indigo-400" aria-hidden="true" />
-              <p className="mt-3 text-2xl font-bold text-ink">
+              <BookOpen className="h-5 w-5 text-[var(--wise-accent-text)]" aria-hidden="true" />
+              <p className="mt-3 text-2xl font-bold text-[var(--wise-t1)] tabular-nums">
                 {loadingData ? '…' : loadError ? '—' : resources.length}
               </p>
-              <p className="text-xs text-muted">Supports versionnés indexés</p>
+              <p className="text-xs text-[var(--wise-t3)]">Supports versionnés indexés</p>
             </button>
             <button
               type="button"
               onClick={() => setActiveTab('assessments')}
-              className="text-left rounded-2xl border border-subtle bg-elevated p-5 hover:border-brand-600 transition"
+              className="text-left wise-squircle border border-[var(--wise-b2)] bg-[var(--wise-s1)] p-5 hover:border-[var(--wise-accent)] transition-colors"
             >
-              <GraduationCap className="h-5 w-5 text-brand-600 dark:text-indigo-400" aria-hidden="true" />
-              <p className="mt-3 text-2xl font-bold text-ink">
+              <GraduationCap className="h-5 w-5 text-[var(--wise-accent-text)]" aria-hidden="true" />
+              <p className="mt-3 text-2xl font-bold text-[var(--wise-t1)] tabular-nums">
                 {loadingData ? '…' : loadError ? '—' : courses.length}
               </p>
-              <p className="text-xs text-muted">Cours accessibles</p>
+              <p className="text-xs text-[var(--wise-t3)]">Cours accessibles</p>
             </button>
             <button
               type="button"
               onClick={() => setActiveTab('mastery')}
-              className="text-left rounded-2xl border border-subtle bg-elevated p-5 hover:border-brand-600 transition"
+              className="text-left wise-squircle border border-[var(--wise-b2)] bg-[var(--wise-s1)] p-5 hover:border-[var(--wise-accent)] transition-colors"
             >
-              <TrendingUp className="h-5 w-5 text-emerald-700 dark:text-emerald-400" aria-hidden="true" />
-              <p className="mt-3 text-2xl font-bold text-ink">
+              <TrendingUp className="h-5 w-5 text-[var(--wise-success)]" aria-hidden="true" />
+              <p className="mt-3 text-2xl font-bold text-[var(--wise-t1)] tabular-nums">
                 {loadingData
                   ? '…'
                   : loadError
                   ? '—'
-                  : `${mastery.filter((m) => m.mastery_state === 'mastered').length} / ${mastery.length}`}
+                  : `${masteredCount} / ${mastery.length}`}
               </p>
-              <p className="text-xs text-muted">Objectifs maîtrisés</p>
+              <p className="text-xs text-[var(--wise-t3)]">Objectifs maîtrisés</p>
             </button>
           </div>
 
           {/* Join a course by invite code (F-003) */}
-          <Card>
+          <Card className="flex flex-col gap-3">
+            <div className="flex items-center justify-between gap-2">
+              <p className="text-xs font-semibold text-[var(--wise-t2)]">Rejoindre un cours avec un code</p>
+              <button
+                type="button"
+                onClick={() => setActiveTab('appearance')}
+                className="inline-flex items-center gap-1.5 text-xs font-medium text-[var(--wise-accent-text)] hover:underline"
+              >
+                <Palette className="h-3.5 w-3.5" aria-hidden="true" />
+                Personnaliser l&apos;apparence
+              </button>
+            </div>
             <form onSubmit={handleJoinCourse} className="flex flex-wrap items-center gap-3">
-              <KeyRound className="h-5 w-5 text-brand-600 dark:text-indigo-400 shrink-0" aria-hidden="true" />
+              <KeyRound className="h-5 w-5 text-[var(--wise-accent-text)] shrink-0" aria-hidden="true" />
               <Input
                 id="join-course-code"
                 label="Code d'invitation de cours"
@@ -380,6 +468,19 @@ export default function HomePage() {
         </div>
       )}
 
+      {activeTab === 'appearance' && (
+        <div>
+          <h1 className="sr-only">Apparence &amp; Profil WISE</h1>
+          <AppearanceStudio
+            session={session}
+            courseCount={courses.length}
+            resourceCount={resources.length}
+            masteredCount={masteredCount}
+            objectiveCount={mastery.length}
+          />
+        </div>
+      )}
+
       {!isGuardian ? (
         <CommandPalette
           open={cmdOpen}
@@ -391,6 +492,7 @@ export default function HomePage() {
               { id: 'nav-tutor', label: 'Tuteur IA & Tableau Live', section: 'Étude', onSelect: () => setActiveTab('tutor') },
               { id: 'nav-assessments', label: 'Évaluations, Concours & APC', section: 'Évaluation', onSelect: () => setActiveTab('assessments') },
               { id: 'nav-mastery', label: 'Maîtrise, Erreurs & Planning 7j', section: 'Révision', onSelect: () => setActiveTab('mastery') },
+              { id: 'nav-appearance', label: 'Apparence & Profil WISE', section: 'Préférences', onSelect: () => setActiveTab('appearance') },
             ] satisfies CommandItem[]
           )}
         />

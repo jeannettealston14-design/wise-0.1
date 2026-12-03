@@ -13,24 +13,24 @@ export interface ButtonProps extends React.ButtonHTMLAttributes<HTMLButtonElemen
 
 const VARIANT_CLASSES: Record<ButtonVariant, string> = {
   primary:
-    'bg-brand-600 hover:bg-brand-700 text-white shadow-sm dark:bg-indigo-600 dark:hover:bg-indigo-700',
+    'bg-[var(--wise-accent)] hover:bg-[var(--wise-accent-hover)] text-[var(--wise-on-accent)] shadow-[var(--wise-shadow-1)]',
   secondary:
-    'bg-brand-50 text-brand-700 hover:bg-brand-100 dark:bg-indigo-950/80 dark:text-indigo-200 dark:hover:bg-indigo-900',
+    'bg-[var(--wise-accent-subtle)] text-[var(--wise-accent-text)] border border-[var(--wise-b2)] hover:bg-[var(--wise-s2)]',
   outline:
-    'border border-slate-300 bg-elevated text-ink hover:bg-slate-50 dark:border-slate-500 dark:hover:bg-slate-800',
+    'border border-[var(--wise-b2)] bg-[var(--wise-s1)] text-[var(--wise-t1)] hover:bg-[var(--wise-s2)]',
   ghost:
-    'text-slate-700 hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-800',
+    'text-[var(--wise-t2)] hover:bg-[var(--wise-s2)] hover:text-[var(--wise-t1)]',
   danger:
-    'bg-red-700 hover:bg-red-800 text-white shadow-sm dark:bg-red-700 dark:hover:bg-red-800',
+    'bg-red-700 hover:bg-red-800 text-white shadow-[var(--wise-shadow-1)]',
   success:
-    'bg-emerald-700 hover:bg-emerald-800 text-white shadow-sm dark:bg-emerald-700 dark:hover:bg-emerald-800',
+    'bg-emerald-700 hover:bg-emerald-800 text-white shadow-[var(--wise-shadow-1)]',
 };
 
 const SIZE_CLASSES: Record<ButtonSize, string> = {
-  sm: 'min-h-[34px] px-3 py-1.5 text-xs rounded-lg',
-  md: 'min-h-[40px] px-4 py-2 text-sm rounded-xl',
-  lg: 'min-h-[44px] px-5 py-2.5 text-sm rounded-xl',
-  icon: 'h-9 w-9 p-0 rounded-lg',
+  sm: 'min-h-[36px] px-3 py-1.5 text-xs rounded-[var(--wise-r-control)]',
+  md: 'min-h-[44px] px-4 py-2 text-sm rounded-[var(--wise-r-control)]',
+  lg: 'min-h-[48px] px-5 py-2.5 text-sm rounded-[var(--wise-r-control)]',
+  icon: 'h-10 w-10 p-0 rounded-[var(--wise-r-control)]',
 };
 
 export const Button = React.forwardRef<HTMLButtonElement, ButtonProps>(
@@ -53,9 +53,15 @@ export const Button = React.forwardRef<HTMLButtonElement, ButtonProps>(
         type={type}
         disabled={disabled || isLoading}
         aria-busy={isLoading || undefined}
-        className={`inline-flex items-center justify-center gap-2 font-semibold transition-colors disabled:opacity-50 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-600 focus-visible:ring-offset-2 dark:focus-visible:ring-indigo-400 dark:focus-visible:ring-offset-slate-900 ${VARIANT_CLASSES[variant]} ${SIZE_CLASSES[size]} ${className}`}
+        className={`inline-flex items-center justify-center gap-2 font-semibold transition-colors transition-transform duration-150 active:scale-[0.97] disabled:opacity-50 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--wise-accent-text)] focus-visible:ring-offset-2 focus-visible:ring-offset-[var(--wise-s0)] ${VARIANT_CLASSES[variant]} ${SIZE_CLASSES[size]} ${className}`}
         {...rest}
       >
+        {isLoading ? (
+          <span
+            aria-hidden="true"
+            className="h-4 w-4 rounded-full border-2 border-current border-t-transparent animate-spin"
+          />
+        ) : null}
         {children}
       </button>
     );

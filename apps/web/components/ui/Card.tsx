@@ -23,7 +23,7 @@ export function Card({
 }: CardProps) {
   return (
     <Component
-      className={`rounded-2xl border border-subtle bg-elevated text-ink shadow-sm ${PADDING_MAP[padding]} ${className}`}
+      className={`wise-squircle border border-[var(--wise-b2)] bg-[var(--wise-s1)] text-[var(--wise-t1)] shadow-[var(--wise-shadow-1)] ${PADDING_MAP[padding]} ${className}`}
       {...rest}
     >
       {children}
