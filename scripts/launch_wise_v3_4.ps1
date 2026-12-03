@@ -61,6 +61,7 @@ if (-not (Test-Path $PythonExe) -or -not (Test-Path $UvicornExe)) {
 
 # 1. PostgreSQL 16 (PGlite isolé sur port 5459) + migrations 000..008
 $env:PGSSLMODE = 'disable'
+$env:DB_USE_SET_LOCAL_ROLE = 'true'
 if (-not (Test-TcpPort -TargetHost '127.0.0.1' -Port 5459)) {
     $env:PG_HOST = '127.0.0.1'
     $env:PG_PORT = '5459'
@@ -89,13 +90,12 @@ if (-not (Test-HttpOk -Url 'http://127.0.0.1:8000/api/v1/health')) {
     $env:DATABASE_WORKER_URL = 'postgresql://postgres:postgres@127.0.0.1:5459/postgres'
     $env:DATABASE_ADMIN_URL = 'postgresql://postgres:postgres@127.0.0.1:5459/postgres'
     $env:DATABASE_MIGRATOR_URL = 'postgresql://postgres:postgres@127.0.0.1:5459/postgres'
-    $env:DB_USE_SET_LOCAL_ROLE = 'true'
     $env:LLM_PROVIDER = 'mock'
     $env:CORS_ORIGINS = 'http://localhost:3001,http://127.0.0.1:3001,http://localhost:3000,http://127.0.0.1:3000'
     $env:RATE_LIMIT_REQUESTS_PER_MINUTE = '5000'
 
     Start-Process -FilePath $UvicornExe `
-        -ArgumentList @('app.main:app', '--host', '127.0.0.1', '--port', '8000') `
+        -ArgumentList @('app.main:app', '--host', '0.0.0.0', '--port', '8000') `
         -WorkingDirectory $BackendDir `
         -WindowStyle Hidden `
         -RedirectStandardOutput (Join-Path $LogsDir 'backend.out.log') `
@@ -140,7 +140,7 @@ if ($NeedsAssetSync) {
 
 if (-not (Test-HttpOk -Url 'http://127.0.0.1:3001')) {
     $env:PORT = '3001'
-    $env:HOSTNAME = '127.0.0.1'
+    $env:HOSTNAME = '0.0.0.0'
     $env:NODE_ENV = 'production'
     $env:INTERNAL_API_URL = 'http://127.0.0.1:8000'
 
@@ -158,7 +158,7 @@ if (-not (Test-HttpOk -Url 'http://127.0.0.1:3001')) {
 
 # 4. Ouverture en fenêtre d'application sur http://localhost:3001
 if (-not $NoBrowser) {
-    $LaunchUrl = 'http://127.0.0.1:3001'
+    $LaunchUrl = 'http://localhost:3001'
     $EdgeExe = 'C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe'
     $ChromeExe = 'C:\Program Files\Google\Chrome\Application\chrome.exe'
     if (Test-Path $EdgeExe) {
