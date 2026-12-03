@@ -25,6 +25,7 @@ import { LibraryAndViewer, type CourseItem, type ResourceItem } from '@/features
 import { CommandPalette, type CommandItem } from '@/features/navigation/CommandPalette';
 import { AppearanceStudio } from '@/features/profile/AppearanceStudio';
 import { ErrorNotebookView } from '@/features/study/ErrorNotebookView';
+import { FlashcardsFsrsView, type FlashcardItem } from '@/features/study/FlashcardsFsrsView';
 import { WeeklyScheduleView } from '@/features/study/WeeklyScheduleView';
 import { AdminSpace, ParentConsentSpace, TeacherSpace } from '@/features/TeacherParentAdmin';
 import { TutorWorkspace } from '@/features/TutorWorkspace';
@@ -36,6 +37,40 @@ import {
   type MasteryObjective,
   type UserSession,
 } from '@/lib/api';
+import { loadAppearance, saveAppearance, toggleThemeCircularReveal } from '@/lib/wiseAppearance';
+
+const STARTER_FLASHCARDS: FlashcardItem[] = [
+  {
+    id: 'demo-fc-1',
+    front_md: 'Quelle relation relie concentration et volume à l’équivalence d’un titrage acido-basique ?',
+    back_md: 'À l’équivalence : $C_A \\cdot V_A = C_B \\cdot V_{B,E}$.',
+    stability: 1.5,
+    difficulty: 5.0,
+    reps: 1,
+    lapses: 0,
+    due_at: new Date().toISOString(),
+  },
+  {
+    id: 'demo-fc-2',
+    front_md: 'Lors de quelle phase de la méiose se produit le crossing-over (chiasma) ?',
+    back_md: 'En **Prophase I** (appariement des chromosomes homologues en bivalents).',
+    stability: 2.0,
+    difficulty: 4.5,
+    reps: 2,
+    lapses: 0,
+    due_at: new Date().toISOString(),
+  },
+  {
+    id: 'demo-fc-3',
+    front_md: 'Dans la méthode APC sur /20, combien de critères structurent la grille officielle ?',
+    back_md: '**4 critères** : Pertinence, Correction des outils, Cohérence du raisonnement et Perfectionnement.',
+    stability: 2.5,
+    difficulty: 4.0,
+    reps: 2,
+    lapses: 0,
+    due_at: new Date().toISOString(),
+  },
+];
 
 const DEFAULT_CONCOURS_QUESTIONS: ConcoursQuestion[] = [
   {
@@ -249,6 +284,7 @@ export default function HomePage() {
       activeTab={activeTab}
       onSelectTab={setActiveTab}
       onLogout={handleLogout}
+      onOpenCommandPalette={!isGuardian ? () => setCmdOpen(true) : undefined}
       llmSimulated={llmSimulated}
     >
       {activeTab === 'dashboard' && isGuardian && (
@@ -459,6 +495,7 @@ export default function HomePage() {
             </div>
           ) : (
             <div className="space-y-5">
+              <FlashcardsFsrsView session={session} cards={STARTER_FLASHCARDS} />
               {courses[0]?.id ? (
                 <ErrorNotebookView session={session} courseId={courses[0].id} />
               ) : null}
@@ -493,6 +530,16 @@ export default function HomePage() {
               { id: 'nav-assessments', label: 'Évaluations, Concours & APC', section: 'Évaluation', onSelect: () => setActiveTab('assessments') },
               { id: 'nav-mastery', label: 'Maîtrise, Erreurs & Planning 7j', section: 'Révision', onSelect: () => setActiveTab('mastery') },
               { id: 'nav-appearance', label: 'Apparence & Profil WISE', section: 'Préférences', onSelect: () => setActiveTab('appearance') },
+              {
+                id: 'nav-theme',
+                label: 'Basculer le thème Clair / Sombre',
+                section: 'Préférences',
+                onSelect: () => {
+                  const cur = loadAppearance();
+                  const nextTheme = cur.theme === 'dark' ? 'light' : 'dark';
+                  void toggleThemeCircularReveal(nextTheme, () => saveAppearance({ ...cur, theme: nextTheme }));
+                },
+              },
             ] satisfies CommandItem[]
           )}
         />

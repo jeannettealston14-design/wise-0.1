@@ -124,6 +124,27 @@ test.describe('WISE QA Audit Gate (Score >= 90/100, 0 [P0])', () => {
       .analyze();
     expect(darkAppAxe.violations).toEqual([]);
 
+    // Verify Tutor live log + quick chips accessibility
+    await page.keyboard.press('Control+k');
+    await page.getByRole('button', { name: /Tuteur IA & Tableau Live/i }).click();
+    await expect(page.locator('[role="log"][aria-live="polite"][aria-atomic="false"]')).toBeVisible();
+    await expect(page.getByRole('button', { name: /Résumer les points clés/i })).toBeVisible();
+    const tutorMicroAxe = await new AxeBuilder({ page })
+      .withTags(['wcag2a', 'wcag2aa', 'wcag21aa', 'wcag22aa'])
+      .analyze();
+    expect(tutorMicroAxe.violations).toEqual([]);
+
+    // Verify Mastery FSRS-6 cards + keyboard flip/review + zero 404
+    await page.keyboard.press('Control+k');
+    await page.getByRole('button', { name: /Maîtrise, Erreurs & Planning 7j/i }).click();
+    await expect(page.getByText(/Cartes FSRS-6/i)).toBeVisible();
+    await page.getByRole('button', { name: /3\. Bien/i }).click();
+    await expect(page.getByText(/Cartes FSRS-6 \(2 \/ 3\)/i)).toBeVisible();
+    const masteryAxe = await new AxeBuilder({ page })
+      .withTags(['wcag2a', 'wcag2aa', 'wcag21aa', 'wcag22aa'])
+      .analyze();
+    expect(masteryAxe.violations).toEqual([]);
+
     expect(consoleErrors).toEqual([]);
     expect(failedResponses).toEqual([]);
   });

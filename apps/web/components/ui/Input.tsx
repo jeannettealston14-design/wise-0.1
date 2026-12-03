@@ -8,6 +8,7 @@ export interface InputProps extends React.InputHTMLAttributes<HTMLInputElement> 
   error?: string;
   hint?: string;
   leftIcon?: React.ReactNode;
+  rightSlot?: React.ReactNode;
   wrapperClassName?: string;
 }
 
@@ -20,6 +21,7 @@ export const Input = React.forwardRef<HTMLInputElement, InputProps>(
       error,
       hint,
       leftIcon,
+      rightSlot,
       className = '',
       wrapperClassName = '',
       ...rest
@@ -43,7 +45,7 @@ export const Input = React.forwardRef<HTMLInputElement, InputProps>(
             className={
               srOnlyLabel
                 ? 'sr-only'
-                : 'block text-xs font-semibold uppercase tracking-wide text-muted mb-1'
+                : 'block text-xs font-semibold tracking-wide text-[var(--wise-t2)] mb-1'
             }
           >
             {label}
@@ -53,7 +55,7 @@ export const Input = React.forwardRef<HTMLInputElement, InputProps>(
           {leftIcon && (
             <span
               aria-hidden="true"
-              className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-slate-500 dark:text-slate-400"
+              className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-[var(--wise-t3)]"
             >
               {leftIcon}
             </span>
@@ -63,23 +65,28 @@ export const Input = React.forwardRef<HTMLInputElement, InputProps>(
             id={inputId}
             aria-invalid={error ? true : undefined}
             aria-describedby={describedBy}
-            className={`w-full rounded-lg border bg-elevated text-ink placeholder:text-slate-500 dark:placeholder:text-slate-400 py-2 text-sm transition-colors disabled:opacity-50 ${
-              leftIcon ? 'pl-9 pr-3' : 'px-3'
-            } ${
+            className={`w-full rounded-[var(--wise-r-control)] border bg-[var(--wise-s1)] text-[var(--wise-t1)] placeholder:text-[var(--wise-t3)] py-2 text-sm transition-colors disabled:opacity-50 ${
+              leftIcon ? 'pl-9' : 'pl-3'
+            } ${rightSlot ? 'pr-11' : 'pr-3'} ${
               error
-                ? 'border-red-600 dark:border-red-500 focus:border-red-600'
-                : 'border-slate-300 dark:border-slate-500 focus:border-brand-600 dark:focus:border-indigo-400'
+                ? 'border-[var(--wise-danger)] focus:border-[var(--wise-danger)]'
+                : 'border-[var(--wise-b2)] focus:border-[var(--wise-accent)]'
             } ${className}`}
             {...rest}
           />
+          {rightSlot ? (
+            <span className="absolute right-1.5 top-1/2 -translate-y-1/2 flex items-center">
+              {rightSlot}
+            </span>
+          ) : null}
         </div>
         {hint && !error && (
-          <p id={hintId} className="mt-1 text-xs text-muted">
+          <p id={hintId} className="mt-1 text-xs text-[var(--wise-t3)]">
             {hint}
           </p>
         )}
         {error && (
-          <p id={errorId} role="alert" className="mt-1 text-xs font-medium text-red-700 dark:text-red-400">
+          <p id={errorId} role="alert" className="mt-1 text-xs font-medium text-[var(--wise-danger)]">
             {error}
           </p>
         )}
@@ -140,10 +147,10 @@ export const Textarea = React.forwardRef<HTMLTextAreaElement, TextareaProps>(
           id={textareaId}
           aria-invalid={error ? true : undefined}
           aria-describedby={describedBy}
-          className={`w-full rounded-lg border bg-elevated text-ink placeholder:text-slate-500 dark:placeholder:text-slate-400 p-2.5 text-sm transition-colors disabled:opacity-50 ${
+          className={`w-full rounded-[var(--wise-r-control)] border bg-[var(--wise-s1)] text-[var(--wise-t1)] placeholder:text-[var(--wise-t3)] p-2.5 text-sm transition-colors disabled:opacity-50 ${
             error
-              ? 'border-red-600 dark:border-red-500'
-              : 'border-slate-300 dark:border-slate-500 focus:border-brand-600 dark:focus:border-indigo-400'
+              ? 'border-[var(--wise-danger)]'
+              : 'border-[var(--wise-b2)] focus:border-[var(--wise-accent)]'
           } ${className}`}
           {...rest}
         />

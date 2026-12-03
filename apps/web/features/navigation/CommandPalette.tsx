@@ -22,6 +22,13 @@ export function CommandPalette({ open, items, onOpenChange }: CommandPaletteProp
   const [activeIndex, setActiveIndex] = useState(0);
 
   useEffect(() => {
+    if (!open) {
+      setQuery('');
+      setActiveIndex(0);
+    }
+  }, [open]);
+
+  useEffect(() => {
     const handleShortcut = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault();
@@ -96,10 +103,10 @@ export function CommandPalette({ open, items, onOpenChange }: CommandPaletteProp
                     onOpenChange(false);
                   }}
                   aria-current={idx === activeIndex ? 'true' : undefined}
-                  className={`w-full min-h-[44px] flex items-center justify-between rounded-xl px-3 py-2 text-left text-sm transition-colors ${
+                  className={`w-full min-h-[44px] flex items-center justify-between rounded-[var(--wise-r-control)] px-3 py-2 text-left text-sm transition-colors ${
                     idx === activeIndex
-                      ? 'bg-brand-600 text-white'
-                      : 'bg-surface text-ink hover:bg-slate-100 dark:hover:bg-slate-800'
+                      ? 'bg-[var(--wise-accent)] text-[var(--wise-on-accent)]'
+                      : 'bg-[var(--wise-s2)] text-[var(--wise-t1)] hover:bg-[var(--wise-s3)]'
                   }`}
                 >
                   <span>{item.label}</span>

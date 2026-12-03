@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useEffect, useState } from 'react';
-import { CheckCircle2, Lock, Mail, Sparkles, UserPlus } from 'lucide-react';
+import { CheckCircle2, Eye, EyeOff, Lock, Mail, Sparkles, UserPlus } from 'lucide-react';
 import { Alert, Button, Card, Input, Select } from '@/components/ui';
 import { WiseOwlMascot } from '@/components/wise/WiseOwlMascot';
 import { apiFetch, saveSession, type UserSession } from '@/lib/api';
@@ -33,6 +33,7 @@ export function AuthView({ onAuthenticated }: AuthViewProps) {
   const [ageBand, setAgeBand] = useState<'under_13' | '13_15' | '16_17' | 'adult'>('adult');
   const [educationLevel, setEducationLevel] = useState('Terminale / Licence 1');
   const [verifToken, setVerifToken] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -136,6 +137,29 @@ export function AuthView({ onAuthenticated }: AuthViewProps) {
 
   const owlState = loading ? 'thinking' : error ? 'hint' : 'idle';
 
+  const hasMinLen = password.length >= 8;
+  const hasDigit = /\d/.test(password);
+  const hasUpperOrSymbol = /[A-Z!@#$%^&*(),.?":{}|<>_\-+=]/.test(password);
+  const strengthScore = (hasMinLen ? 1 : 0) + (hasDigit ? 1 : 0) + (hasUpperOrSymbol ? 1 : 0);
+  const strengthMeta =
+    strengthScore <= 1
+      ? { label: 'Faible', barClass: 'bg-[var(--wise-danger)]', widthClass: 'w-1/3' }
+      : strengthScore === 2
+      ? { label: 'Moyen', barClass: 'bg-[var(--wise-warning)]', widthClass: 'w-2/3' }
+      : { label: 'Robuste', barClass: 'bg-[var(--wise-success)]', widthClass: 'w-full' };
+
+  const passwordToggleButton = (
+    <button
+      type="button"
+      onClick={() => setShowPassword((v) => !v)}
+      aria-label={showPassword ? 'Masquer la saisie secrète' : 'Afficher la saisie secrète'}
+      aria-pressed={showPassword}
+      className="h-8 w-8 inline-flex items-center justify-center rounded-[var(--wise-r-control)] text-[var(--wise-t3)] hover:text-[var(--wise-t1)] hover:bg-[var(--wise-s2)] transition-colors"
+    >
+      {showPassword ? <EyeOff className="h-4 w-4" aria-hidden="true" /> : <Eye className="h-4 w-4" aria-hidden="true" />}
+    </button>
+  );
+
   return (
     <main
       id="main-content"
@@ -211,13 +235,14 @@ export function AuthView({ onAuthenticated }: AuthViewProps) {
             <Input
               id="login-password"
               label="Mot de passe"
-              type="password"
+              type={showPassword ? 'text' : 'password'}
               autoComplete="current-password"
               required
               minLength={8}
               value={password}
               onChange={(e) => setPassword(e.target.value)}
               leftIcon={<Lock className="h-4 w-4" />}
+              rightSlot={passwordToggleButton}
             />
             <Button type="submit" isLoading={loading} className="w-full">
               {loading ? 'Connexion en cours…' : 'Se connecter'}
@@ -265,16 +290,30 @@ export function AuthView({ onAuthenticated }: AuthViewProps) {
               onChange={(e) => setEmail(e.target.value)}
               placeholder="amina@lycee.cm"
             />
-            <Input
-              id="reg-password"
-              label="Mot de passe (8 caractères min.)"
-              type="password"
-              autoComplete="new-password"
-              required
-              minLength={8}
-              value={password}
-              onChange={(e) => setPassword(e.target.value)}
-            />
+            <div className="space-y-1.5">
+              <Input
+                id="reg-password"
+                label="Mot de passe (8 caractères min.)"
+                type={showPassword ? 'text' : 'password'}
+                autoComplete="new-password"
+                required
+                minLength={8}
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                rightSlot={passwordToggleButton}
+              />
+              {password.length > 0 && (
+                <div className="space-y-1" aria-live="polite">
+                  <div className="h-1.5 w-full rounded-full bg-[var(--wise-s2)] overflow-hidden">
+                    <div className={`h-full transition-all duration-200 ${strengthMeta.barClass} ${strengthMeta.widthClass}`} />
+                  </div>
+                  <p className="text-[11px] text-[var(--wise-t3)]">
+                    Robustesse&nbsp;: <strong className="text-[var(--wise-t1)]">{strengthMeta.label}</strong>{' '}
+                    (8+ car., chiffre, majuscule ou symbole)
+                  </p>
+                </div>
+              )}
+            </div>
             <div className="grid grid-cols-2 gap-3">
               <Select
                 id="reg-role"

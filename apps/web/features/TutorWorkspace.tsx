@@ -4,7 +4,9 @@ import React, { useId, useRef, useState } from 'react';
 import {
   AlertCircle,
   BookMarked,
+  Check,
   CheckCircle2,
+  Copy,
   Download,
   FileSearch,
   Flag,
@@ -13,12 +15,13 @@ import {
   Paperclip,
   PhoneCall,
   Send,
-  Sparkles,
+  Trash2,
   UploadCloud,
   X,
 } from 'lucide-react';
 import { Alert, Badge, Button, Card, Input, Select } from '@/components/ui';
 import { RichPedagogicalText } from '@/components/ui/RichPedagogicalText';
+import { WiseOwlMascot, type OwlState } from '@/components/wise/WiseOwlMascot';
 import {
   apiDownloadBlob,
   apiFetch,
@@ -57,6 +60,13 @@ const TUTOR_MODES = [
   { id: 'socratic', label: 'Interroge-moi', desc: 'Une question socratique par tour' },
 ];
 
+const QUICK_PROMPTS = [
+  'Résumer les points clés',
+  'Expliquer la formule étape par étape',
+  'Créer 3 questions de révision',
+  'Vérifier ma compréhension',
+];
+
 export function TutorWorkspace({ session, courses, resources, onRefresh }: TutorWorkspaceProps) {
   const [selectedCourseId, setSelectedCourseId] = useState<string>(courses[0]?.id || '');
   const [selectedResourceId, setSelectedResourceId] = useState<string>(resources[0]?.id || '');
@@ -74,8 +84,35 @@ export function TutorWorkspace({ session, courses, resources, onRefresh }: Tutor
   const [liveCallOpen, setLiveCallOpen] = useState<boolean>(false);
   const [whiteboardOpen, setWhiteboardOpen] = useState<boolean>(false);
   const [activePdfPage, setActivePdfPage] = useState<number>(1);
+  const [copiedMessageId, setCopiedMessageId] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const supportOnlyId = useId();
+
+  const owlState: OwlState = liveCallOpen
+    ? 'listening'
+    : streaming
+    ? 'thinking'
+    : activeCitation
+    ? 'reading_pdf'
+    : mode === 'guided_practice'
+    ? 'guiding'
+    : messages.length > 0
+    ? 'explaining'
+    : 'idle';
+
+  const handleCopyMessage = async (msgId: string, content: string) => {
+    try {
+      if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(content);
+      }
+      setCopiedMessageId(msgId);
+      window.setTimeout(() => {
+        setCopiedMessageId((cur) => (cur === msgId ? null : cur));
+      }, 1500);
+    } catch {
+      // Ignore clipboard permission denial
+    }
+  };
 
   const activeCourse = courses.find((c) => c.id === selectedCourseId) || courses[0];
   const activeResource = resources.find((r) => r.id === selectedResourceId) || resources[0];
@@ -273,7 +310,7 @@ export function TutorWorkspace({ session, courses, resources, onRefresh }: Tutor
         className="lg:col-span-2 flex flex-col overflow-hidden min-h-[560px]"
       >
         {/* Toolbar */}
-        <div className="border-b border-subtle p-4 space-y-3 bg-surface/70">
+        <div className="border-b border-[var(--wise-b1)] p-4 space-y-3 bg-[var(--wise-s2)]">
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-2" role="group" aria-label="Mode pédagogique">
             {TUTOR_MODES.map((m) => (
               <button
@@ -281,14 +318,14 @@ export function TutorWorkspace({ session, courses, resources, onRefresh }: Tutor
                 type="button"
                 onClick={() => setMode(m.id)}
                 aria-pressed={mode === m.id}
-                className={`text-left rounded-xl border p-2.5 transition ${
+                className={`text-left rounded-[var(--wise-r-control)] border p-2.5 transition-colors ${
                   mode === m.id
-                    ? 'border-brand-600 bg-brand-50 text-brand-900 dark:border-indigo-400 dark:bg-indigo-950/60 dark:text-indigo-100'
-                    : 'border-subtle bg-elevated text-ink hover:border-slate-400 dark:hover:border-slate-600'
+                    ? 'border-[var(--wise-accent)] bg-[var(--wise-accent-subtle)] text-[var(--wise-t1)]'
+                    : 'border-[var(--wise-b2)] bg-[var(--wise-s1)] text-[var(--wise-t1)] hover:border-[var(--wise-accent)]'
                 }`}
               >
                 <p className="text-xs font-bold">{m.label}</p>
-                <p className="text-[11px] text-muted mt-0.5">{m.desc}</p>
+                <p className="text-[11px] text-[var(--wise-t3)] mt-0.5">{m.desc}</p>
               </button>
             ))}
           </div>
@@ -388,6 +425,24 @@ export function TutorWorkspace({ session, courses, resources, onRefresh }: Tutor
                 <PhoneCall className="h-3.5 w-3.5" aria-hidden="true" />
                 Appel vocal live
               </Button>
+              {messages.length > 0 && (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon"
+                  disabled={streaming}
+                  onClick={() => {
+                    setMessages([]);
+                    setConversationId(null);
+                    setActiveCitation(null);
+                    setError(null);
+                  }}
+                  title="Nouvelle conversation"
+                  aria-label="Nouvelle conversation"
+                >
+                  <Trash2 className="h-4 w-4" aria-hidden="true" />
+                </Button>
+              )}
             </div>
           </div>
 
@@ -399,25 +454,53 @@ export function TutorWorkspace({ session, courses, resources, onRefresh }: Tutor
         </div>
 
         {/* Messages Feed */}
-        <div className="flex-1 p-4 space-y-4 overflow-y-auto max-h-[420px]">
+        <div
+          role="log"
+          aria-live="polite"
+          aria-atomic="false"
+          aria-label="Fil de conversation du tuteur"
+          className="flex-1 p-4 space-y-4 overflow-y-auto max-h-[420px]"
+        >
           {messages.length === 0 && (
-            <div className="text-center py-12 space-y-2 text-muted">
-              <Sparkles className="h-8 w-8 mx-auto text-brand-600 dark:text-indigo-400" aria-hidden="true" />
-              <p className="font-medium text-ink">Posez une question sur votre support de cours</p>
-              <p className="text-xs max-w-md mx-auto">
-                Chaque explication est ancrée sur des <strong>SourceBlocks</strong> versionnés avec numéro de page et
-                niveau de confiance vérifiable.
-              </p>
+            <div className="text-center py-8 space-y-4 text-[var(--wise-t3)]">
+              <div className="flex justify-center">
+                <WiseOwlMascot state={owlState} size={56} />
+              </div>
+              <div className="space-y-1">
+                <p className="font-semibold text-[var(--wise-t1)]">
+                  Posez une question sur votre support de cours
+                </p>
+                <p className="text-xs max-w-[56ch] mx-auto">
+                  Chaque explication est ancrée sur des <strong>SourceBlocks</strong> versionnés avec numéro de page et
+                  niveau de confiance vérifiable.
+                </p>
+              </div>
+              <div className="flex flex-wrap justify-center gap-2 pt-1">
+                {QUICK_PROMPTS.map((prompt) => (
+                  <button
+                    key={prompt}
+                    type="button"
+                    disabled={streaming}
+                    onClick={() => {
+                      setInput(prompt);
+                      void sendPrompt(prompt);
+                    }}
+                    className="min-h-[36px] rounded-[var(--wise-r-control)] border border-[var(--wise-b2)] bg-[var(--wise-s2)] px-3 py-1.5 text-xs font-medium text-[var(--wise-t1)] hover:border-[var(--wise-accent)] hover:bg-[var(--wise-accent-subtle)] transition-colors"
+                  >
+                    {prompt}
+                  </button>
+                ))}
+              </div>
             </div>
           )}
 
           {messages.map((msg) => (
             <div
               key={msg.id}
-              className={`rounded-xl p-4 text-sm space-y-3 ${
+              className={`rounded-[var(--wise-r-inner)] p-4 text-sm space-y-3 ${
                 msg.role === 'user'
-                  ? 'bg-brand-600 text-white ml-8'
-                  : 'bg-surface border border-subtle text-ink mr-4'
+                  ? 'bg-[var(--wise-accent)] text-[var(--wise-on-accent)] ml-8'
+                  : 'bg-[var(--wise-s2)] border border-[var(--wise-b2)] text-[var(--wise-t1)] mr-4 max-w-[65ch]'
               }`}
             >
               {msg.role === 'assistant' ? (
@@ -434,11 +517,11 @@ export function TutorWorkspace({ session, courses, resources, onRefresh }: Tutor
 
               {msg.role === 'assistant' && msg.citations.length > 0 && (
                 <div className="border-t border-subtle pt-3 space-y-2">
-                  <p className="text-xs font-semibold text-muted flex items-center gap-1.5">
-                    <BookMarked className="h-3.5 w-3.5 text-brand-600 dark:text-indigo-400" aria-hidden="true" />
+                  <p className="text-xs font-semibold text-[var(--wise-t2)] flex items-center gap-1.5">
+                    <BookMarked className="h-3.5 w-3.5 text-[var(--wise-accent-text)]" aria-hidden="true" />
                     D&apos;après ton support ({msg.citations.length} preuve{msg.citations.length > 1 ? 's' : ''})
                     {typeof msg.evidence_score === 'number' && (
-                      <span className="ml-auto font-normal text-muted">
+                      <span className="ml-auto font-normal text-[var(--wise-t3)] tabular-nums">
                         Indice preuve : {Math.round(msg.evidence_score * 100)} %
                       </span>
                     )}
@@ -453,11 +536,11 @@ export function TutorWorkspace({ session, courses, resources, onRefresh }: Tutor
                           setActivePdfPage(cit.page_number || 1);
                           setFlagFeedback(null);
                         }}
-                        className="text-left rounded-lg border border-subtle bg-elevated hover:border-brand-600 p-2.5 transition"
+                        className="text-left rounded-[var(--wise-r-control)] border border-[var(--wise-b2)] bg-[var(--wise-s1)] hover:border-[var(--wise-accent)] p-2.5 transition-colors"
                       >
-                        <div className="flex items-center justify-between gap-2 text-xs font-semibold text-brand-700 dark:text-indigo-300">
+                        <div className="flex items-center justify-between gap-2 text-xs font-semibold text-[var(--wise-accent-text)]">
                           <span className="truncate">{cit.resource_title}</span>
-                          <Badge variant="brand" className="shrink-0 text-[10px] px-1.5 py-0.5">
+                          <Badge variant="brand" className="shrink-0 text-[10px] px-1.5 py-0.5 tabular-nums">
                             v{cit.version_no} · p.{cit.page_number || 1}
                           </Badge>
                         </div>
@@ -472,7 +555,26 @@ export function TutorWorkspace({ session, courses, resources, onRefresh }: Tutor
               )}
 
               {msg.role === 'assistant' && (
-                <div className="flex flex-wrap gap-2 pt-1">
+                <div className="flex flex-wrap items-center gap-2 pt-1">
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={() => void handleCopyMessage(msg.id, msg.content)}
+                    aria-label="Copier la réponse"
+                  >
+                    {copiedMessageId === msg.id ? (
+                      <>
+                        <Check className="h-3.5 w-3.5 text-[var(--wise-success)]" aria-hidden="true" />
+                        Copié
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="h-3.5 w-3.5" aria-hidden="true" />
+                        Copier
+                      </>
+                    )}
+                  </Button>
                   <Button
                     type="button"
                     variant="outline"
@@ -517,7 +619,7 @@ export function TutorWorkspace({ session, courses, resources, onRefresh }: Tutor
             e.preventDefault();
             sendPrompt(input);
           }}
-          className="border-t border-subtle p-3 flex items-center gap-2 bg-elevated"
+          className="wise-liquid-glass border-t border-[var(--wise-b2)] p-3 flex items-center gap-2"
         >
           <Button
             type="button"
@@ -555,9 +657,13 @@ export function TutorWorkspace({ session, courses, resources, onRefresh }: Tutor
 
       {/* Proof Reader Side Panel (Lecteur de preuves §9) */}
       <Card as="aside" aria-label="Lecteur de preuves" padding="sm" className="space-y-4">
-        <div className="flex items-center justify-between border-b border-subtle pb-3">
-          <h2 className="text-sm font-bold text-ink flex items-center gap-2">
-            <FileSearch className="h-4 w-4 text-brand-600 dark:text-indigo-400" aria-hidden="true" />
+        <div className="flex items-center justify-between border-b border-[var(--wise-b1)] pb-3">
+          <h2 className="text-sm font-bold text-[var(--wise-t1)] flex items-center gap-2">
+            {activeCitation ? (
+              <WiseOwlMascot state="reading_pdf" size={24} interactive={false} />
+            ) : (
+              <FileSearch className="h-4 w-4 text-[var(--wise-accent-text)]" aria-hidden="true" />
+            )}
             Lecteur de preuves
           </h2>
           {activeCitation && (

@@ -11,6 +11,7 @@ import {
   MessageSquareText,
   Moon,
   Palette,
+  Search,
   ShieldCheck,
   Sun,
   TrendingUp,
@@ -18,6 +19,7 @@ import {
   X,
 } from 'lucide-react';
 import { Alert, Button } from '@/components/ui';
+import { StudyTimerChip } from '@/components/wise/StudyTimerChip';
 import { WiseOwlMascot } from '@/components/wise/WiseOwlMascot';
 import type { UserSession } from '@/lib/api';
 import {
@@ -44,6 +46,7 @@ interface AppShellProps {
   activeTab: ActiveTab;
   onSelectTab: (tab: ActiveTab) => void;
   onLogout: () => void;
+  onOpenCommandPalette?: () => void;
   llmSimulated?: boolean;
   children: React.ReactNode;
 }
@@ -60,6 +63,7 @@ export function AppShell({
   activeTab,
   onSelectTab,
   onLogout,
+  onOpenCommandPalette,
   llmSimulated,
   children,
 }: AppShellProps) {
@@ -126,6 +130,16 @@ export function AppShell({
           </div>
         </div>
         <div className="flex items-center gap-1.5">
+          {onOpenCommandPalette ? (
+            <Button
+              variant="ghost"
+              size="icon"
+              onClick={onOpenCommandPalette}
+              aria-label="Ouvrir la palette de commandes (Ctrl+K)"
+            >
+              <Search className="h-4 w-4" aria-hidden="true" />
+            </Button>
+          ) : null}
           <Button
             variant="ghost"
             size="icon"
@@ -174,6 +188,21 @@ export function AppShell({
         </div>
 
         <nav className="flex-1 px-3 py-4 space-y-1" aria-label="Navigation principale">
+          {onOpenCommandPalette ? (
+            <button
+              type="button"
+              onClick={onOpenCommandPalette}
+              className="w-full min-h-[40px] mb-2 flex items-center justify-between gap-2 rounded-[var(--wise-r-control)] border border-[var(--wise-b2)] bg-[var(--wise-s2)] px-3 py-1.5 text-xs font-medium text-[var(--wise-t2)] hover:border-[var(--wise-accent)] hover:text-[var(--wise-t1)] transition-colors"
+            >
+              <span className="inline-flex items-center gap-2">
+                <Search className="h-3.5 w-3.5 text-[var(--wise-accent-text)]" aria-hidden="true" />
+                Rechercher…
+              </span>
+              <kbd className="rounded bg-[var(--wise-s1)] border border-[var(--wise-b1)] px-1.5 py-0.5 text-[10px] font-mono text-[var(--wise-t3)]">
+                Ctrl+K
+              </kbd>
+            </button>
+          ) : null}
           {navItems
             .filter((item) => item.visible)
             .map((item) => {
@@ -198,6 +227,7 @@ export function AppShell({
         </nav>
 
         <div className="border-t border-[var(--wise-b1)] p-4 space-y-3">
+          {role !== 'guardian' ? <StudyTimerChip /> : null}
           {llmSimulated && (
             <Alert variant="warning" className="p-2.5 text-xs">
               Mode fournisseur IA simulé actif (<code className="font-mono">mock-pedagogical-v2</code>).
