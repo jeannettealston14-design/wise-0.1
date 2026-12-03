@@ -177,7 +177,7 @@ def run_migrations(dsn: str, migrations_dir: Path) -> None:
         ("008_v2_5_1_iso_hardening.sql", 49, True, "Apply v2.5.1 ISO hardening (49 tables)"),
     ]
 
-    with psycopg.connect(dsn, autocommit=True) as conn:
+    with psycopg.connect(dsn, autocommit=True, prepare_threshold=None) as conn:
         _ensure_schema_migrations_table(conn)
         skip_pgcrypto = use_set_local_role and not _pgcrypto_available(conn)
         for idx, (filename, expected_exact_tables, required, label) in enumerate(steps, start=1):
