@@ -9,12 +9,17 @@ export interface BadgeProps extends React.HTMLAttributes<HTMLSpanElement> {
 }
 
 const VARIANT_CLASSES: Record<BadgeVariant, string> = {
-  neutral: 'bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-200',
-  brand: 'bg-brand-50 text-brand-700 dark:bg-indigo-950/70 dark:text-indigo-200',
-  success: 'bg-emerald-50 text-emerald-800 dark:bg-emerald-950/70 dark:text-emerald-200',
-  warning: 'bg-amber-50 text-amber-900 dark:bg-amber-950/70 dark:text-amber-200',
-  danger: 'bg-red-50 text-red-800 dark:bg-red-950/70 dark:text-red-200',
-  purple: 'bg-purple-50 text-purple-800 dark:bg-purple-950/70 dark:text-purple-200',
+  neutral: 'border border-[var(--wise-b2)] bg-[var(--wise-s2)] text-[var(--wise-t2)]',
+  brand:
+    'border border-[var(--wise-info-border)] bg-[var(--wise-accent-subtle)] text-[var(--wise-accent-text)]',
+  success:
+    'border border-[var(--wise-success-border)] bg-[var(--wise-success-bg)] text-[var(--wise-success-text)]',
+  warning:
+    'border border-[var(--wise-warning-border)] bg-[var(--wise-warning-bg)] text-[var(--wise-warning-text)]',
+  danger:
+    'border border-[var(--wise-danger-border)] bg-[var(--wise-danger-bg)] text-[var(--wise-danger-text)]',
+  purple:
+    'border border-[var(--wise-purple-border)] bg-[var(--wise-purple-bg)] text-[var(--wise-purple-text)]',
 };
 
 export function Badge({
@@ -25,7 +30,7 @@ export function Badge({
 }: BadgeProps) {
   return (
     <span
-      className={`inline-flex items-center rounded-full px-2.5 py-0.5 text-xs font-semibold ${VARIANT_CLASSES[variant]} ${className}`}
+      className={`inline-flex items-center rounded-[var(--wise-r-pill)] px-2.5 py-0.5 text-xs font-semibold ${VARIANT_CLASSES[variant]} ${className}`}
       {...rest}
     >
       {children}

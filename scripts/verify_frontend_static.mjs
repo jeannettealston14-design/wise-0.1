@@ -11,6 +11,8 @@ const requiredFiles = [
   'app/layout.tsx',
   'app/page.tsx',
   'lib/api.ts',
+  'lib/upload.ts',
+  'hooks/useWorkspaceData.ts',
   'components/AppShell.tsx',
   'components/AuthView.tsx',
   'features/TutorWorkspace.tsx',
@@ -18,6 +20,13 @@ const requiredFiles = [
   'features/LibraryAndViewer.tsx',
   'features/AssessmentsAndMastery.tsx',
   'features/TeacherParentAdmin.tsx',
+  'features/study/StudyWorkspace.tsx',
+  'features/study/ActiveRecallStudio.tsx',
+  'features/study/StudySheetsView.tsx',
+  'features/study/CasVerifierPanel.tsx',
+  'features/tutor/LiveWhiteboardPanel.tsx',
+  'features/tutor/InteractiveStemLab.tsx',
+  'features/concours/ExamBankPanel.tsx',
   'tests/app.test.tsx',
 ];
 

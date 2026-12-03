@@ -3,12 +3,12 @@ set -euo pipefail
 
 # PostgreSQL Backup Restore Verification Script
 # Verifies checksum, optional decryption (.enc / .gpg), restores into a
-# temporary database, asserts table count (>= 39) & 100% ENABLE/FORCE RLS,
+# temporary database, asserts table count (>= 49) & 100% ENABLE/FORCE RLS,
 # and drops the temporary database on exit.
 
 BACKUP_DIR="${BACKUP_DIR:-./backups}"
 BASE_DSN="${DATABASE_MIGRATOR_URL:-postgresql://postgres:postgres@localhost:5432/agent_pedagogique}"
-MIN_TABLES="${MIN_EXPECTED_TABLES:-45}"
+MIN_TABLES="${MIN_EXPECTED_TABLES:-49}"
 
 BACKUP_FILE="${1:-}"
 if [ -z "$BACKUP_FILE" ]; then

@@ -4,20 +4,26 @@ from pathlib import Path
 from typing import List
 
 try:
+    from pydantic import Field
     from pydantic_settings import BaseSettings, SettingsConfigDict
     _HAS_PYDANTIC_SETTINGS = True
 except ImportError:
     BaseSettings = object  # type: ignore[assignment,misc]
     SettingsConfigDict = None  # type: ignore[assignment]
+
+    def Field(default=None, **_kwargs):  # type: ignore[no-redef]
+        return default
+
     _HAS_PYDANTIC_SETTINGS = False
 
 
 class Settings(BaseSettings):  # type: ignore[misc]
     if _HAS_PYDANTIC_SETTINGS:
         model_config = SettingsConfigDict(
-            env_file=".env",
+            env_file=(str(Path(__file__).resolve().parents[3] / ".env"), ".env"),
             env_file_encoding="utf-8",
             extra="ignore",
+            populate_by_name=True,
         )
 
     def __init__(self, **kwargs):
@@ -44,7 +50,7 @@ class Settings(BaseSettings):  # type: ignore[misc]
     # Application
     app_env: str = "development"
     app_name: str = "Agent Pedagogique Multimodal v2.0"
-    app_version: str = "2.0.0"
+    app_version: str = "2.5.1"
     log_level: str = "INFO"
     cors_origins: str = "http://localhost:3000,http://127.0.0.1:3000"
 
@@ -105,11 +111,11 @@ class Settings(BaseSettings):  # type: ignore[misc]
     live_voice_max_session_minutes: int = 15
 
     # Configurable ingestion limits (P0 + activated multimodal extensions D-30)
-    max_pdf_pages: int = 100
-    max_pdf_bytes: int = 25 * 1024 * 1024
-    max_office_bytes: int = 30 * 1024 * 1024
-    max_image_bytes: int = 10 * 1024 * 1024
-    max_audio_bytes: int = 50 * 1024 * 1024
+    max_pdf_pages: int = 1000
+    max_pdf_bytes: int = 200 * 1024 * 1024
+    max_office_bytes: int = 200 * 1024 * 1024
+    max_image_bytes: int = 50 * 1024 * 1024
+    max_audio_bytes: int = 200 * 1024 * 1024
     max_video_bytes: int = 200 * 1024 * 1024
     max_video_duration_seconds: int = 1800
     video_keyframe_interval_seconds: int = 10
@@ -128,6 +134,10 @@ class Settings(BaseSettings):  # type: ignore[misc]
     enable_p1_url_fetch: bool = False
     enable_p2_video: bool = True
     enable_p2_live_voice: bool = True
+    web_search_enabled: bool = True
+    diagram_search_enabled: bool = True
+    commercial_mode: bool = Field(default=False, alias="COMMERCIAL_MODE")
+    enable_phet_catalog: bool = Field(default=True, alias="ENABLE_PHET_CATALOG")
 
     # Production Security, SMTP, Antivirus & Observability
     metrics_auth_token: str = ""
@@ -176,10 +186,23 @@ class Settings(BaseSettings):  # type: ignore[misc]
             errors.append("ANTIVIRUS_MODE doit être 'clamav' en production.")
         if (self.storage_backend or "").strip().lower() == "local":
             errors.append("STORAGE_BACKEND ne peut pas être 'local' en production.")
-        if (self.llm_provider or "").strip().lower() == "mock":
-            errors.append("LLM_PROVIDER ne peut pas être 'mock' en production.")
+        if (
+            (self.storage_backend or "").strip().lower() == "s3"
+            and (self.s3_access_key_id or "").strip() == "minioadmin"
+        ):
+            errors.append("S3_ACCESS_KEY_ID ne peut pas utiliser 'minioadmin' en production.")
+        if (self.llm_provider or "").strip().lower() == "mock" or self.effective_llm_provider == "mock-pedagogical-v2":
+            errors.append(
+                "LLM_PROVIDER ne peut pas être 'mock' ni 'mock-pedagogical-v2' en production."
+            )
+        if self.db_use_set_local_role is True:
+            errors.append("DB_USE_SET_LOCAL_ROLE doit être false en production.")
+        if not (self.smtp_host or "").strip():
+            errors.append("SMTP_HOST doit être défini en production.")
         if "*" in self.cors_origin_list:
             errors.append("CORS_ORIGINS ne peut pas contenir '*' en production.")
+        if "*" in self.trusted_proxy_list:
+            errors.append("TRUSTED_PROXIES ne peut pas contenir '*' en production.")
         if errors:
             raise RuntimeError("Configuration de sécurité production invalide : " + " ".join(errors))
 

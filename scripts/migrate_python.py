@@ -1,9 +1,9 @@
-"""Pure Python + psycopg PostgreSQL migration runner (000 -> 005).
+"""Pure Python + psycopg PostgreSQL migration runner (000 -> 008).
 
-Applies the sequential schema, hardening, and v2.2 convergence migrations
-without requiring the external `psql` CLI binary, tracks applied versions
-idempotently in `app.schema_migrations`, and verifies 45 public tables with
-100% ENABLE + FORCE ROW LEVEL SECURITY.
+Applies the sequential schema, hardening, convergence, Lot C/D, and v2.5.1 ISO
+hardening migrations without requiring the external `psql` CLI binary, tracks
+applied versions idempotently in `app.schema_migrations`, and verifies 49 public
+tables with 100% ENABLE + FORCE ROW LEVEL SECURITY.
 """
 
 from __future__ import annotations
@@ -162,7 +162,7 @@ def _exec_sql_file(
 
 
 def run_migrations(dsn: str, migrations_dir: Path) -> None:
-    """Execute migrations 000 -> 005 sequentially & idempotently and verify schema & RLS."""
+    """Execute migrations 000 -> 008 sequentially & idempotently and verify schema & RLS."""
     use_set_local_role = os.getenv("DB_USE_SET_LOCAL_ROLE", "").lower() in {"1", "true", "yes"}
 
     steps: list[tuple[str, int | None, bool, str]] = [
@@ -172,6 +172,9 @@ def run_migrations(dsn: str, migrations_dir: Path) -> None:
         ("003_v2_0_1_p0_hardening.sql", 39, True, "Apply v2.0.1 P0 hardening (39 tables)"),
         ("004_v2_1_security_hardening.sql", None, True, "Apply v2.1 security hardening"),
         ("005_v2_2_convergence_and_rls_hardening.sql", 45, True, "Apply v2.2 convergence & RLS hardening (45 tables)"),
+        ("006_v2_4_lot_c_sheets_exams_diagrams.sql", 48, True, "Apply v2.4 Lot C sheets, exams & diagrams (48 tables)"),
+        ("007_v2_5_lot_d_cognitive_sessions.sql", 49, True, "Apply v2.5 Lot D active recall sessions (49 tables)"),
+        ("008_v2_5_1_iso_hardening.sql", 49, True, "Apply v2.5.1 ISO hardening (49 tables)"),
     ]
 
     with psycopg.connect(dsn, autocommit=True) as conn:
@@ -231,18 +234,18 @@ def run_migrations(dsn: str, migrations_dir: Path) -> None:
                     )
 
         final_count = _count_public_tables(conn)
-        if final_count != 45:
-            raise RuntimeError(f"Expected 45 public tables after 005, got {final_count}")
+        if final_count != 49:
+            raise RuntimeError(f"Expected 49 public tables after 008, got {final_count}")
 
         missing_rls = _count_tables_missing_rls(conn)
         if missing_rls:
             raise RuntimeError(f"Tables missing ENABLE/FORCE ROW LEVEL SECURITY: {missing_rls}")
 
-    print("All migrations applied and verified (45 tables, 100% ENABLE + FORCE RLS).")
+    print("All migrations applied and verified (49 tables, 100% ENABLE + FORCE RLS).")
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Apply PostgreSQL migrations 000->005 via psycopg.")
+    parser = argparse.ArgumentParser(description="Apply PostgreSQL migrations 000->008 via psycopg.")
     parser.add_argument(
         "--dsn",
         default=os.getenv("DATABASE_MIGRATOR_URL", DEFAULT_DSN),

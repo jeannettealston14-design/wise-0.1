@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import hmac
 import json
 import threading
 import uuid
@@ -80,6 +81,7 @@ def _save_session(state: LiveVoiceSessionState) -> None:
             r.set(f"live:session:{state.session_id}", payload, ex=ttl)
             if state.ws_ticket:
                 r.set(f"live:ticket:{state.session_id}", state.ws_ticket, ex=60)
+                setattr(state, "_ticket_in_redis", True)
         except Exception:
             pass
 
@@ -106,17 +108,56 @@ def _get_session(session_id: str) -> Optional[LiveVoiceSessionState]:
                     provider=data["provider"],
                     is_simulated=bool(data.get("is_simulated", False)),
                     created_at=datetime.fromisoformat(data["created_at"]),
-                    ws_ticket=r.get(f"live:ticket:{session_id}"),
+                    ws_ticket=None,
                     ws_ticket_expires_at=datetime.now(timezone.utc) + timedelta(seconds=60),
                     ws_ticket_used=False,
                     is_minor_account=bool(data.get("is_minor_account", False)),
                 )
+                setattr(restored, "_ticket_in_redis", True)
                 with _session_lock:
                     _SESSIONS[session_id] = restored
                 return restored
         except Exception:
             pass
     return None
+
+
+def _consume_session_ws_ticket(
+    session_id: str,
+    state: LiveVoiceSessionState,
+    candidate_ticket: Optional[str],
+) -> bool:
+    """Atomically consume a single-use ws_ticket via Redis GETDEL or in-memory lock."""
+    if not candidate_ticket:
+        return False
+
+    r = get_limiter()._get_redis()
+    if r is not None and getattr(state, "_ticket_in_redis", False):
+        ticket_key = f"live:ticket:{session_id}"
+        try:
+            if hasattr(r, "getdel"):
+                stored = r.getdel(ticket_key)
+            else:
+                pipe = r.pipeline()
+                pipe.get(ticket_key)
+                pipe.delete(ticket_key)
+                stored, _ = pipe.execute()
+        except Exception:
+            return False
+
+        if isinstance(stored, bytes):
+            stored = stored.decode("utf-8", errors="replace")
+
+        with _session_lock:
+            expired = bool(state.ws_ticket_expires_at and datetime.now(timezone.utc) > state.ws_ticket_expires_at)
+            state.ws_ticket_used = True
+            state.ws_ticket = None
+        if not stored or expired:
+            return False
+        return hmac.compare_digest(str(stored), candidate_ticket)
+
+    with _session_lock:
+        return consume_ws_ticket(state, candidate_ticket)
 
 
 def _drop_session(session_id: str) -> Optional[LiveVoiceSessionState]:
@@ -435,14 +476,7 @@ async def live_voice_websocket(
             authenticated = False
     else:
         candidate_ticket = ticket or proto_ticket
-        authenticated = consume_ws_ticket(state, candidate_ticket)
-        if authenticated:
-            r = get_limiter()._get_redis()
-            if r is not None:
-                try:
-                    r.delete(f"live:ticket:{session_id}")
-                except Exception:
-                    pass
+        authenticated = _consume_session_ws_ticket(session_id, state, candidate_ticket)
 
     if not authenticated:
         await websocket.close(code=4401)

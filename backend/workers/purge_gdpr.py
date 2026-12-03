@@ -78,6 +78,19 @@ def purge_expired_deleted_users() -> dict:
                 if prof and prof.get("avatar_storage_key"):
                     storage_keys.add(str(prof["avatar_storage_key"]))
 
+                cur.execute(
+                    """
+                    SELECT csp.storage_key
+                    FROM composition_submission_pages csp
+                    JOIN exam_compositions ec ON ec.id = csp.composition_id
+                    WHERE ec.user_id = %s::uuid
+                    """,
+                    (uid,),
+                )
+                for r in cur.fetchall():
+                    if r.get("storage_key"):
+                        storage_keys.add(str(r["storage_key"]))
+
         with db_transaction(role="app_worker") as wconn:
             with wconn.cursor() as wcur:
                 wcur.execute(
@@ -104,6 +117,29 @@ def purge_expired_deleted_users() -> dict:
                     or created_assessments > 0
                 )
 
+        if has_restrict_refs:
+            # Delete personal learner traces & subscriptions under app_worker (RLS + least-privilege)
+            with db_transaction(role="app_worker") as wconn:
+                with wconn.cursor() as wcur:
+                    for stmt in (
+                        "DELETE FROM composition_submission_pages WHERE composition_id IN (SELECT id FROM exam_compositions WHERE user_id = %s::uuid)",
+                        "DELETE FROM exam_compositions WHERE user_id = %s::uuid",
+                        "DELETE FROM learner_error_entries WHERE user_id = %s::uuid",
+                        "DELETE FROM fsrs_flashcards WHERE user_id = %s::uuid",
+                        "DELETE FROM study_schedule_slots WHERE user_id = %s::uuid",
+                        "DELETE FROM study_sheets WHERE user_id = %s::uuid",
+                        "DELETE FROM active_recall_sessions WHERE user_id = %s::uuid",
+                        "DELETE FROM conversations WHERE user_id = %s::uuid",
+                        "DELETE FROM notifications WHERE user_id = %s::uuid",
+                        "DELETE FROM assessment_attempts WHERE user_id = %s::uuid",
+                        "DELETE FROM mastery_evidence WHERE user_id = %s::uuid",
+                        "DELETE FROM learner_mastery WHERE user_id = %s::uuid",
+                        "DELETE FROM subscriptions WHERE user_id = %s::uuid",
+                    ):
+                        wcur.execute(stmt, (uid,))
+
+        with db_transaction(role="app_admin") as conn:
+            with conn.cursor() as cur:
                 cur.execute("DELETE FROM user_refresh_tokens WHERE user_id = %s::uuid", (uid,))
                 cur.execute(
                     "DELETE FROM learner_guardians WHERE guardian_user_id = %s::uuid OR learner_user_id = %s::uuid",
@@ -114,17 +150,6 @@ def purge_expired_deleted_users() -> dict:
 
                 if has_restrict_refs:
                     mode = "anonymized"
-                    # Delete personal learner traces & subscriptions before anonymizing identity
-                    for stmt in (
-                        "DELETE FROM conversations WHERE user_id = %s::uuid",
-                        "DELETE FROM notifications WHERE user_id = %s::uuid",
-                        "DELETE FROM assessment_attempts WHERE user_id = %s::uuid",
-                        "DELETE FROM mastery_evidence WHERE user_id = %s::uuid",
-                        "DELETE FROM learner_mastery WHERE user_id = %s::uuid",
-                        "DELETE FROM subscriptions WHERE user_id = %s::uuid",
-                    ):
-                        cur.execute(stmt, (uid,))
-
                     cur.execute(
                         """
                         UPDATE users

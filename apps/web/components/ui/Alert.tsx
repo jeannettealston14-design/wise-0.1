@@ -8,16 +8,17 @@ export interface AlertProps extends React.HTMLAttributes<HTMLDivElement> {
   variant?: AlertVariant;
   icon?: React.ReactNode;
   title?: string;
+  pulse?: boolean;
 }
 
 const VARIANT_CLASSES: Record<AlertVariant, string> = {
-  info: 'border-indigo-200 bg-indigo-50 text-indigo-950 dark:border-indigo-800 dark:bg-indigo-950/60 dark:text-indigo-100',
+  info: 'border-[var(--wise-info-border)] bg-[var(--wise-info-bg)] text-[var(--wise-info-text)]',
   success:
-    'border-emerald-200 bg-emerald-50 text-emerald-900 dark:border-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-100',
+    'border-[var(--wise-success-border)] bg-[var(--wise-success-bg)] text-[var(--wise-success-text)]',
   warning:
-    'border-amber-300 bg-amber-50 text-amber-950 dark:border-amber-700 dark:bg-amber-950/60 dark:text-amber-100',
+    'border-[var(--wise-warning-border)] bg-[var(--wise-warning-bg)] text-[var(--wise-warning-text)]',
   danger:
-    'border-red-300 bg-red-50 text-red-900 dark:border-red-800 dark:bg-red-950/60 dark:text-red-100',
+    'border-[var(--wise-danger-border)] bg-[var(--wise-danger-bg)] text-[var(--wise-danger-text)]',
 };
 
 export function Alert({
@@ -25,15 +26,20 @@ export function Alert({
   role,
   icon,
   title,
+  pulse,
   className = '',
   children,
   ...rest
 }: AlertProps) {
   const computedRole = role ?? (variant === 'danger' || variant === 'warning' ? 'alert' : 'status');
+  const shouldPulse = pulse ?? variant === 'success';
+
   return (
     <div
       role={computedRole}
-      className={`rounded-xl border p-3.5 text-sm flex items-start gap-2.5 ${VARIANT_CLASSES[variant]} ${className}`}
+      className={`rounded-[var(--wise-r-inner)] border p-3.5 text-sm flex items-start gap-2.5 ${VARIANT_CLASSES[variant]} ${
+        shouldPulse ? 'wise-success-pulse' : ''
+      } ${className}`}
       {...rest}
     >
       {icon && (

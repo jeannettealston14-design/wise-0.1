@@ -83,7 +83,9 @@ class TestSQLMigrationsAndCodebaseIntegrity(unittest.TestCase):
         self.assertEqual(report["counts"]["v2_added"], 7)
         self.assertEqual(report["counts"]["v2_total"], 37)
         self.assertEqual(report["counts"]["v2_2_added"], 6)
-        self.assertEqual(report["counts"]["total"], 45)
+        self.assertEqual(report["counts"]["v2_4_added"], 3)
+        self.assertEqual(report["counts"]["v2_5_added"], 1)
+        self.assertEqual(report["counts"]["total"], 49)
 
     def test_all_backend_python_files_parse_cleanly(self):
         py_files = list((BACKEND_DIR / "app").rglob("*.py")) + list((BACKEND_DIR / "workers").rglob("*.py"))

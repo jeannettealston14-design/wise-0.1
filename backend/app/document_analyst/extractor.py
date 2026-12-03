@@ -12,6 +12,7 @@ from __future__ import annotations
 import io
 import re
 import zipfile
+import zlib
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -25,6 +26,10 @@ from app.core.config import get_settings
 
 class ResourceValidationError(ValueError):
     """Raised when an uploaded resource violates MIME, size, page limit, or security policy."""
+
+
+class ResourceSizeExceededError(ResourceValidationError):
+    """Raised when an uploaded resource exceeds its configured byte quota (maps to HTTP 413)."""
 
 
 @dataclass
@@ -67,8 +72,58 @@ def normalize_text(text: str) -> str:
     return re.sub(r"\s+", " ", text or "").strip()
 
 
-_MAX_ZIP_ENTRIES = 2000
-_MAX_ZIP_UNCOMPRESSED_BYTES = 100 * 1024 * 1024  # 100 MiB
+_MAX_ZIP_ENTRIES = 5000
+_MAX_ZIP_UNCOMPRESSED_BYTES = 500 * 1024 * 1024  # 500 MiB (supports up to 200 Mo OOXML files)
+_MAX_ZIP_XML_BYTES = 30 * 1024 * 1024  # 30 MiB cumulative max for .xml / .rels entries
+_MAX_ZIP_COMPRESSION_RATIO = 100.0
+_ZIP_RATIO_CHECK_MIN_BYTES = 10 * 1024 * 1024  # 10 MiB global threshold before ratio guard
+_ZIP_ENTRY_RATIO_CHECK_MIN_BYTES = 1024 * 1024  # 1 MiB per-entry threshold before ratio guard
+_ZIP_STREAM_CHUNK_BYTES = 65536
+
+
+def _is_xml_or_rels_entry(filename: str) -> bool:
+    lower = (filename or "").lower()
+    return lower.endswith(".xml") or lower.endswith(".rels")
+
+
+def _check_entry_ratio(uncompressed_bytes: int, compress_size: int, max_compression_ratio: float) -> None:
+    if uncompressed_bytes > _ZIP_ENTRY_RATIO_CHECK_MIN_BYTES:
+        if compress_size <= 0 or (uncompressed_bytes / compress_size) > max_compression_ratio:
+            raise ResourceValidationError(
+                "Archive rejetée : ratio de compression anormal sur une entrée (protection anti-Zip-Bomb)."
+            )
+
+
+def _read_zip_entry_bounded(
+    zf: zipfile.ZipFile,
+    name: str,
+    *,
+    max_bytes: int = _MAX_ZIP_XML_BYTES,
+    max_compression_ratio: float = _MAX_ZIP_COMPRESSION_RATIO,
+) -> bytes:
+    """Read a ZIP entry in bounded 64 KiB streaming chunks to block spoofed info.file_size."""
+    info = zf.getinfo(name)
+    _check_entry_ratio(max(0, int(info.file_size)), max(0, int(info.compress_size)), max_compression_ratio)
+    chunks: List[bytes] = []
+    actual_bytes = 0
+    try:
+        with zf.open(info, "r") as fp:
+            while True:
+                chunk = fp.read(_ZIP_STREAM_CHUNK_BYTES)
+                if not chunk:
+                    break
+                actual_bytes += len(chunk)
+                if actual_bytes > max_bytes:
+                    raise ResourceValidationError(
+                        "Archive rejetée : taille XML/RELS décompressée excessive (protection anti-Zip-Bomb)."
+                    )
+                _check_entry_ratio(actual_bytes, max(0, int(info.compress_size)), max_compression_ratio)
+                chunks.append(chunk)
+    except (zipfile.BadZipFile, zlib.error, EOFError) as exc:
+        raise ResourceValidationError(
+            "Archive OOXML corrompue ou taille d'en-tête falsifiée (protection anti-Zip-Bomb)."
+        ) from exc
+    return b"".join(chunks)
 
 
 def validate_ooxml_zip_bounds(
@@ -76,25 +131,113 @@ def validate_ooxml_zip_bounds(
     *,
     max_entries: int = _MAX_ZIP_ENTRIES,
     max_uncompressed_bytes: int = _MAX_ZIP_UNCOMPRESSED_BYTES,
+    max_xml_bytes: int = _MAX_ZIP_XML_BYTES,
+    max_compression_ratio: float = _MAX_ZIP_COMPRESSION_RATIO,
 ) -> None:
-    """Reject compressed archive bombs (entry count or uncompressed byte limit exceeded)."""
+    """Reject compressed archive bombs via header checks and bounded streaming decompression."""
     infos = zf.infolist()
     if len(infos) > max_entries:
         raise ResourceValidationError(
             f"Archive rejetée (trop d'entrées : {len(infos)} > {max_entries})."
         )
-    total_uncompressed = sum(max(0, int(info.file_size)) for info in infos)
-    if total_uncompressed > max_uncompressed_bytes:
+
+    total_header_uncompressed = 0
+    total_compressed = 0
+    total_header_xml = 0
+    for info in infos:
+        fsize = max(0, int(info.file_size))
+        csize = max(0, int(info.compress_size))
+        total_header_uncompressed += fsize
+        total_compressed += csize
+        _check_entry_ratio(fsize, csize, max_compression_ratio)
+        if _is_xml_or_rels_entry(info.filename):
+            total_header_xml += fsize
+
+    if total_header_uncompressed > max_uncompressed_bytes:
         raise ResourceValidationError(
             "Archive rejetée : taille décompressée excessive (protection anti-Zip-Bomb)."
         )
+    if total_header_xml > max_xml_bytes:
+        raise ResourceValidationError(
+            "Archive rejetée : taille XML/RELS décompressée excessive (protection anti-Zip-Bomb)."
+        )
+    if (
+        total_header_uncompressed > _ZIP_RATIO_CHECK_MIN_BYTES
+        and (total_compressed <= 0 or (total_header_uncompressed / total_compressed) > max_compression_ratio)
+    ):
+        raise ResourceValidationError(
+            "Archive rejetée : ratio de compression anormal (protection anti-Zip-Bomb)."
+        )
+
+    # Stream every entry in 64 KiB chunks to defeat spoofed info.file_size headers.
+    actual_total_uncompressed = 0
+    actual_xml_bytes = 0
+    for info in infos:
+        if info.is_dir():
+            continue
+        is_xml = _is_xml_or_rels_entry(info.filename)
+        entry_bytes = 0
+        csize = max(0, int(info.compress_size))
+        try:
+            with zf.open(info, "r") as fp:
+                while True:
+                    chunk = fp.read(_ZIP_STREAM_CHUNK_BYTES)
+                    if not chunk:
+                        break
+                    n = len(chunk)
+                    entry_bytes += n
+                    actual_total_uncompressed += n
+                    if actual_total_uncompressed > max_uncompressed_bytes:
+                        raise ResourceValidationError(
+                            "Archive rejetée : taille décompressée excessive (protection anti-Zip-Bomb)."
+                        )
+                    if is_xml:
+                        actual_xml_bytes += n
+                        if actual_xml_bytes > max_xml_bytes:
+                            raise ResourceValidationError(
+                                "Archive rejetée : taille XML/RELS décompressée excessive (protection anti-Zip-Bomb)."
+                            )
+                    _check_entry_ratio(entry_bytes, csize, max_compression_ratio)
+        except (zipfile.BadZipFile, zlib.error, EOFError) as exc:
+            raise ResourceValidationError(
+                "Archive OOXML corrompue ou taille d'en-tête falsifiée (protection anti-Zip-Bomb)."
+            ) from exc
+
+    if (
+        actual_total_uncompressed > _ZIP_RATIO_CHECK_MIN_BYTES
+        and (total_compressed <= 0 or (actual_total_uncompressed / total_compressed) > max_compression_ratio)
+    ):
+        raise ResourceValidationError(
+            "Archive rejetée : ratio de compression anormal (protection anti-Zip-Bomb)."
+        )
+
+
+def _decode_text_bytes(data: bytes) -> str:
+    """Decode TXT/MD/CSV bytes across UTF-16 BOM, UTF-8 (with optional BOM), and Windows cp1252."""
+    if data.startswith((b"\xff\xfe", b"\xfe\xff")):
+        try:
+            return data.decode("utf-16")
+        except UnicodeDecodeError:
+            pass
+    try:
+        return data.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        pass
+    try:
+        return data.decode("cp1252")
+    except UnicodeDecodeError:
+        return data.decode("utf-8", errors="replace")
 
 
 def detect_real_mime(filename: str, data: bytes) -> Tuple[str, str]:
     """Detect (resource_type, real_mime) strictly from magic bytes and container structure."""
     ext = (filename.rsplit(".", 1)[-1].lower() if "." in filename else "")
 
-    if data.startswith(b"%PDF-"):
+    # PDF magic bytes (%PDF- allowed anywhere within the first 1024 bytes per ISO 32000)
+    pdf_offset = data[:1024].find(b"%PDF-")
+    if pdf_offset != -1 and (
+        ext == "pdf" or not data[:pdf_offset].strip(b"\xef\xbb\xbf\r\n\t \x00")
+    ):
         return "pdf", "application/pdf"
     if data.startswith(b"\x89PNG\r\n\x1a\n"):
         return "image", "image/png"
@@ -144,20 +287,42 @@ def detect_real_mime(filename: str, data: bytes) -> Tuple[str, str]:
         except zipfile.BadZipFile as exc:
             raise ResourceValidationError("Archive documentaire corrompue ou invalide.") from exc
 
-    # Plain text / Markdown check (must decode cleanly as UTF-8 and have no NUL bytes)
-    if b"\x00" not in data[:4096]:
-        try:
-            data.decode("utf-8")
+    # Plain text / Markdown / CSV check (UTF-16 BOM, UTF-8/BOM, or printable cp1252 fallback)
+    if ext in ("md", "markdown", "txt", "text", "csv", ""):
+        def _text_mime() -> Tuple[str, str]:
             if ext in ("md", "markdown"):
                 return "text", "text/markdown"
-            if ext in ("txt", "text", ""):
-                return "text", "text/plain"
-        except UnicodeDecodeError:
-            pass
+            if ext == "csv":
+                return "text", "text/csv"
+            return "text", "text/plain"
+
+        if data.startswith((b"\xff\xfe", b"\xfe\xff")):
+            try:
+                decoded = data[:8192].decode("utf-16")
+                printable_ratio = sum(1 for ch in decoded if ch.isprintable() or ch in "\r\n\t\f") / max(1, len(decoded))
+                if printable_ratio >= 0.85:
+                    return _text_mime()
+            except UnicodeDecodeError:
+                pass
+        elif b"\x00" not in data[:4096]:
+            try:
+                data.decode("utf-8-sig")
+                return _text_mime()
+            except UnicodeDecodeError:
+                try:
+                    decoded_sample = data[:8192].decode("cp1252")
+                    printable_ratio = (
+                        sum(1 for ch in decoded_sample if ch.isprintable() or ch in "\r\n\t\f")
+                        / max(1, len(decoded_sample))
+                    )
+                    if printable_ratio >= 0.85:
+                        return _text_mime()
+                except UnicodeDecodeError:
+                    pass
 
     raise ResourceValidationError(
         f"Type de fichier non supporté ou incohérent (extension '.{ext}'). "
-        "Formats autorisés : PDF, DOCX, PPTX, XLSX, TXT/Markdown, images PNG/JPEG/WebP, audio WAV/MP3/OGG/M4A et vidéo MP4/WebM/MKV."
+        "Formats autorisés : PDF, DOCX, PPTX, XLSX, TXT/Markdown/CSV, images PNG/JPEG/WebP, audio WAV/MP3/OGG/M4A et vidéo MP4/WebM/MKV."
     )
 
 
@@ -194,29 +359,35 @@ def quarantine_scan(filename: str, data: bytes) -> Tuple[str, str]:
         )
 
     size = len(data)
+    size_mb = size / (1024 * 1024)
     if resource_type == "pdf" and size > settings.max_pdf_bytes:
-        raise ResourceValidationError(
-            f"PDF trop volumineux ({size // (1024*1024)} Mo > limite {settings.max_pdf_bytes // (1024*1024)} Mo). "
+        raise ResourceSizeExceededError(
+            f"PDF trop volumineux ({size_mb:.1f} Mo > limite {settings.max_pdf_bytes // (1024*1024)} Mo). "
             "Veuillez fractionner le document par chapitre avant import."
         )
     if resource_type in ("docx", "pptx", "xlsx") and size > settings.max_office_bytes:
-        raise ResourceValidationError(
-            f"Document Office trop volumineux (> {settings.max_office_bytes // (1024*1024)} Mo). "
+        raise ResourceSizeExceededError(
+            f"Document Office trop volumineux ({size_mb:.1f} Mo > {settings.max_office_bytes // (1024*1024)} Mo). "
+            "Veuillez le fractionner avant import."
+        )
+    if resource_type == "text" and size > settings.max_office_bytes:
+        raise ResourceSizeExceededError(
+            f"Document texte trop volumineux ({size_mb:.1f} Mo > {settings.max_office_bytes // (1024*1024)} Mo). "
             "Veuillez le fractionner avant import."
         )
     if resource_type == "image" and size > settings.max_image_bytes:
-        raise ResourceValidationError(
-            f"Image trop volumineuse (> {settings.max_image_bytes // (1024*1024)} Mo). "
+        raise ResourceSizeExceededError(
+            f"Image trop volumineuse ({size_mb:.1f} Mo > {settings.max_image_bytes // (1024*1024)} Mo). "
             "Veuillez compresser ou recadrer l'image."
         )
     if resource_type == "audio" and size > settings.max_audio_bytes:
-        raise ResourceValidationError(
-            f"Fichier audio trop volumineux (> {settings.max_audio_bytes // (1024*1024)} Mo). "
+        raise ResourceSizeExceededError(
+            f"Fichier audio trop volumineux ({size_mb:.1f} Mo > {settings.max_audio_bytes // (1024*1024)} Mo). "
             "Veuillez découper l'enregistrement."
         )
     if resource_type == "video" and size > settings.max_video_bytes:
-        raise ResourceValidationError(
-            f"Fichier vidéo trop volumineux (> {settings.max_video_bytes // (1024*1024)} Mo). "
+        raise ResourceSizeExceededError(
+            f"Fichier vidéo trop volumineux ({size_mb:.1f} Mo > {settings.max_video_bytes // (1024*1024)} Mo). "
             "Veuillez compresser ou découper la vidéo par chapitre."
         )
 
@@ -248,7 +419,7 @@ def extract_document(filename: str, data: bytes, resource_type: str, real_mime: 
 
 
 def _extract_text_markdown(data: bytes, real_mime: str) -> ExtractedDocument:
-    raw = data.decode("utf-8", errors="replace").replace("\r\n", "\n")
+    raw = _decode_text_bytes(data).replace("\r\n", "\n")
     blocks: List[ExtractedBlock] = []
     warnings: List[Dict[str, Any]] = []
     ordinal = 0
@@ -323,12 +494,33 @@ def _extract_pdf(data: bytes, real_mime: str) -> ExtractedDocument:
     from pypdf import PdfReader
 
     settings = get_settings()
-    reader = PdfReader(io.BytesIO(data))
-    num_pages = len(reader.pages)
+    pdf_offset = data[:1024].find(b"%PDF-")
+    pdf_bytes = data[pdf_offset:] if pdf_offset > 0 else data
+    try:
+        reader = PdfReader(io.BytesIO(pdf_bytes))
+        if getattr(reader, "is_encrypted", False):
+            try:
+                decrypted = reader.decrypt("")
+            except Exception as exc:
+                raise ResourceValidationError(
+                    "Ce PDF est protégé par mot de passe. Retirez le mot de passe avant de l'importer."
+                ) from exc
+            if decrypted == 0:
+                raise ResourceValidationError(
+                    "Ce PDF est protégé par mot de passe. Retirez le mot de passe avant de l'importer."
+                )
+        num_pages = len(reader.pages)
+    except ResourceValidationError:
+        raise
+    except Exception as exc:
+        raise ResourceValidationError(
+            "Impossible de lire ce PDF (fichier endommagé ou format non standard)."
+        ) from exc
+
     if num_pages > settings.max_pdf_pages:
         raise ResourceValidationError(
-            f"Ce PDF contient {num_pages} pages (limite MVP : {settings.max_pdf_pages} pages). "
-            "Veuillez le découper en plusieurs fichiers plus courts."
+            f"Ce PDF contient {num_pages} pages (limite configurée : {settings.max_pdf_pages} pages). "
+            "Veuillez le découper en plusieurs fichiers."
         )
 
     pages: List[ExtractedPage] = []
@@ -338,7 +530,10 @@ def _extract_pdf(data: bytes, real_mime: str) -> ExtractedDocument:
     ordinal = 0
 
     for idx, page in enumerate(reader.pages, start=1):
-        raw_text = (page.extract_text() or "").strip()
+        try:
+            raw_text = (page.extract_text() or "").strip()
+        except Exception:
+            raw_text = ""
         if not raw_text:
             warnings.append({
                 "page": idx,
@@ -625,16 +820,16 @@ def _extract_xlsx_p1(data: bytes, real_mime: str) -> ExtractedDocument:
         # 1. Shared strings table
         shared_strings: List[str] = []
         if "xl/sharedStrings.xml" in names:
-            ss_root = xml_fromstring(zf.read("xl/sharedStrings.xml"))
+            ss_root = xml_fromstring(_read_zip_entry_bounded(zf, "xl/sharedStrings.xml"))
             for si in ss_root.findall(f"{{{ns_main}}}si"):
                 parts = [t.text or "" for t in si.iter(f"{{{ns_main}}}t")]
                 shared_strings.append("".join(parts))
 
         # 2. Resolve workbook sheet names -> worksheet XML paths
-        wb_root = xml_fromstring(zf.read("xl/workbook.xml"))
+        wb_root = xml_fromstring(_read_zip_entry_bounded(zf, "xl/workbook.xml"))
         rel_targets: Dict[str, str] = {}
         if "xl/_rels/workbook.xml.rels" in names:
-            rel_root = xml_fromstring(zf.read("xl/_rels/workbook.xml.rels"))
+            rel_root = xml_fromstring(_read_zip_entry_bounded(zf, "xl/_rels/workbook.xml.rels"))
             for rel in rel_root.findall(f"{{{ns_pkg}}}Relationship"):
                 rid = rel.attrib.get("Id", "")
                 tgt = rel.attrib.get("Target", "").lstrip("/")
@@ -652,7 +847,7 @@ def _extract_xlsx_p1(data: bytes, real_mime: str) -> ExtractedDocument:
 
         # 3. Parse each worksheet deterministically with exact A1 references
         for s_idx, (sheet_name, xml_path) in enumerate(sheets_info, start=1):
-            ws_root = xml_fromstring(zf.read(xml_path))
+            ws_root = xml_fromstring(_read_zip_entry_bounded(zf, xml_path))
             merged = ws_root.findall(f".//{{{ns_main}}}mergeCell")
             if merged:
                 warnings.append({

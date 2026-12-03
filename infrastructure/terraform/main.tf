@@ -1,5 +1,5 @@
 # =============================================================================
-# Agent Pedagogique Multimodal v2.1 — AWS Paris (eu-west-3) IaC (Terraform)
+# Agent Pedagogique Multimodal v2.5.1 — AWS Paris (eu-west-3) IaC (Terraform)
 # Reference architecture — DO NOT apply without explicit authorization.
 # Target: Multi-AZ primary region (ISO 20000-1 / 12207 hardened architecture).
 # =============================================================================
@@ -30,7 +30,7 @@ provider "aws" {
   default_tags {
     tags = {
       Project     = "agent-pedagogique-multimodal"
-      Version     = "2.1"
+      Version     = "2.5.1"
       Environment = var.environment
       ManagedBy   = "terraform"
     }
@@ -136,7 +136,7 @@ resource "aws_sqs_queue" "ingestion_dlq" {
 resource "aws_sqs_queue" "ingestion" {
   name                       = "${var.project_prefix}-${var.environment}-ingestion-queue"
   kms_master_key_id          = aws_kms_key.main.id
-  visibility_timeout_seconds = 120
+  visibility_timeout_seconds = 900
   message_retention_seconds  = 345600
   redrive_policy = jsonencode({
     deadLetterTargetArn = aws_sqs_queue.ingestion_dlq.arn
@@ -507,6 +507,7 @@ resource "aws_lb" "main" {
   load_balancer_type         = "application"
   security_groups            = [aws_security_group.alb.id]
   subnets                    = aws_subnet.public[*].id
+  idle_timeout               = 300
   drop_invalid_header_fields = true
   enable_deletion_protection = var.environment == "production"
 }
@@ -615,7 +616,7 @@ resource "aws_lb_listener_rule" "api" {
 
   condition {
     path_pattern {
-      values = ["/api/*", "/docs*"]
+      values = ["/api/*"]
     }
   }
 }
@@ -883,9 +884,10 @@ resource "aws_ecs_task_definition" "api" {
 
   container_definitions = jsonencode([
     {
-      name      = "api"
-      image     = "${aws_ecr_repository.api.repository_url}:${var.api_image_tag}"
-      essential = true
+      name              = "api"
+      image             = "${aws_ecr_repository.api.repository_url}:${var.api_image_tag}"
+      essential         = true
+      memoryReservation = 1024
       portMappings = [
         {
           containerPort = 8000
@@ -904,6 +906,12 @@ resource "aws_ecs_task_definition" "api" {
         { name = "SQS_QUEUE_URL", value = aws_sqs_queue.ingestion.url },
         { name = "SQS_DLQ_URL", value = aws_sqs_queue.ingestion_dlq.url },
         { name = "ANTIVIRUS_MODE", value = "clamav" },
+        { name = "CLAMAV_HOST", value = var.clamav_host },
+        { name = "CLAMAV_PORT", value = "3310" },
+        { name = "LLM_PROVIDER", value = var.llm_provider },
+        { name = "SMTP_HOST", value = var.smtp_host },
+        { name = "SMTP_PORT", value = tostring(var.smtp_port) },
+        { name = "SMTP_FROM", value = var.smtp_from },
         { name = "TRUSTED_PROXIES", value = var.vpc_cidr },
         { name = "CORS_ORIGINS", value = "https://${var.domain_name}" },
         { name = "WEB_CONCURRENCY", value = "2" }
@@ -914,7 +922,11 @@ resource "aws_ecs_task_definition" "api" {
         { name = "DATABASE_ADMIN_URL", valueFrom = "${aws_secretsmanager_secret.app_secrets.arn}:DATABASE_ADMIN_URL::" },
         { name = "REDIS_URL", valueFrom = "${aws_secretsmanager_secret.app_secrets.arn}:REDIS_URL::" },
         { name = "JWT_SECRET_KEY", valueFrom = "${aws_secretsmanager_secret.app_secrets.arn}:JWT_SECRET_KEY::" },
-        { name = "METRICS_AUTH_TOKEN", valueFrom = "${aws_secretsmanager_secret.app_secrets.arn}:METRICS_AUTH_TOKEN::" }
+        { name = "METRICS_AUTH_TOKEN", valueFrom = "${aws_secretsmanager_secret.app_secrets.arn}:METRICS_AUTH_TOKEN::" },
+        { name = "GEMINI_API_KEY", valueFrom = "${aws_secretsmanager_secret.app_secrets.arn}:GEMINI_API_KEY::" },
+        { name = "OPENAI_API_KEY", valueFrom = "${aws_secretsmanager_secret.app_secrets.arn}:OPENAI_API_KEY::" },
+        { name = "SMTP_USER", valueFrom = "${aws_secretsmanager_secret.app_secrets.arn}:SMTP_USER::" },
+        { name = "SMTP_PASSWORD", valueFrom = "${aws_secretsmanager_secret.app_secrets.arn}:SMTP_PASSWORD::" }
       ]
       logConfiguration = {
         logDriver = "awslogs"
@@ -922,6 +934,32 @@ resource "aws_ecs_task_definition" "api" {
           "awslogs-group"         = aws_cloudwatch_log_group.ecs.name
           "awslogs-region"        = var.aws_region
           "awslogs-stream-prefix" = "api"
+        }
+      }
+    },
+    {
+      name              = "clamav"
+      image             = var.clamav_image
+      essential         = true
+      memoryReservation = 1024
+      portMappings = [
+        {
+          containerPort = 3310
+          hostPort      = 3310
+          protocol      = "tcp"
+        }
+      ]
+      environment = [
+        { name = "CLAMD_CONF_StreamMaxLength", value = "210M" },
+        { name = "CLAMD_CONF_MaxFileSize", value = "210M" },
+        { name = "CLAMD_CONF_MaxScanSize", value = "250M" }
+      ]
+      logConfiguration = {
+        logDriver = "awslogs"
+        options = {
+          "awslogs-group"         = aws_cloudwatch_log_group.ecs.name
+          "awslogs-region"        = var.aws_region
+          "awslogs-stream-prefix" = "clamav-api"
         }
       }
     }
@@ -939,10 +977,11 @@ resource "aws_ecs_task_definition" "worker" {
 
   container_definitions = jsonencode([
     {
-      name      = "worker"
-      image     = "${aws_ecr_repository.api.repository_url}:${var.api_image_tag}"
-      essential = true
-      command   = ["python", "-m", "workers.runner"]
+      name              = "worker"
+      image             = "${aws_ecr_repository.api.repository_url}:${var.api_image_tag}"
+      essential         = true
+      memoryReservation = 2048
+      command           = ["python", "-m", "workers.runner"]
       environment = [
         { name = "APP_ENV", value = var.environment },
         { name = "AWS_REGION", value = var.aws_region },
@@ -953,11 +992,21 @@ resource "aws_ecs_task_definition" "worker" {
         { name = "SQS_ENDPOINT_URL", value = "" },
         { name = "SQS_QUEUE_URL", value = aws_sqs_queue.ingestion.url },
         { name = "SQS_DLQ_URL", value = aws_sqs_queue.ingestion_dlq.url },
-        { name = "ANTIVIRUS_MODE", value = "clamav" }
+        { name = "ANTIVIRUS_MODE", value = "clamav" },
+        { name = "CLAMAV_HOST", value = var.clamav_host },
+        { name = "CLAMAV_PORT", value = "3310" },
+        { name = "LLM_PROVIDER", value = var.llm_provider },
+        { name = "SMTP_HOST", value = var.smtp_host },
+        { name = "SMTP_PORT", value = tostring(var.smtp_port) },
+        { name = "SMTP_FROM", value = var.smtp_from }
       ]
       secrets = [
         { name = "DATABASE_WORKER_URL", valueFrom = "${aws_secretsmanager_secret.app_secrets.arn}:DATABASE_WORKER_URL::" },
-        { name = "REDIS_URL", valueFrom = "${aws_secretsmanager_secret.app_secrets.arn}:REDIS_URL::" }
+        { name = "REDIS_URL", valueFrom = "${aws_secretsmanager_secret.app_secrets.arn}:REDIS_URL::" },
+        { name = "GEMINI_API_KEY", valueFrom = "${aws_secretsmanager_secret.app_secrets.arn}:GEMINI_API_KEY::" },
+        { name = "OPENAI_API_KEY", valueFrom = "${aws_secretsmanager_secret.app_secrets.arn}:OPENAI_API_KEY::" },
+        { name = "SMTP_USER", valueFrom = "${aws_secretsmanager_secret.app_secrets.arn}:SMTP_USER::" },
+        { name = "SMTP_PASSWORD", valueFrom = "${aws_secretsmanager_secret.app_secrets.arn}:SMTP_PASSWORD::" }
       ]
       logConfiguration = {
         logDriver = "awslogs"
@@ -965,6 +1014,32 @@ resource "aws_ecs_task_definition" "worker" {
           "awslogs-group"         = aws_cloudwatch_log_group.ecs.name
           "awslogs-region"        = var.aws_region
           "awslogs-stream-prefix" = "worker"
+        }
+      }
+    },
+    {
+      name              = "clamav"
+      image             = var.clamav_image
+      essential         = true
+      memoryReservation = 1536
+      portMappings = [
+        {
+          containerPort = 3310
+          hostPort      = 3310
+          protocol      = "tcp"
+        }
+      ]
+      environment = [
+        { name = "CLAMD_CONF_StreamMaxLength", value = "210M" },
+        { name = "CLAMD_CONF_MaxFileSize", value = "210M" },
+        { name = "CLAMD_CONF_MaxScanSize", value = "250M" }
+      ]
+      logConfiguration = {
+        logDriver = "awslogs"
+        options = {
+          "awslogs-group"         = aws_cloudwatch_log_group.ecs.name
+          "awslogs-region"        = var.aws_region
+          "awslogs-stream-prefix" = "clamav-worker"
         }
       }
     }
@@ -1141,6 +1216,125 @@ resource "aws_appautoscaling_policy" "web_cpu" {
 
     predefined_metric_specification {
       predefined_metric_type = "ECSServiceAverageCPUUtilization"
+    }
+  }
+}
+
+# -----------------------------------------------------------------------------
+# 13. Scheduled GDPR 90-day Purge Task (EventBridge Daily Rule)
+# -----------------------------------------------------------------------------
+resource "aws_ecs_task_definition" "gdpr_purge" {
+  family                   = "${var.project_prefix}-${var.environment}-gdpr-purge"
+  requires_compatibilities = ["FARGATE"]
+  network_mode             = "awsvpc"
+  cpu                      = "256"
+  memory                   = "512"
+  execution_role_arn       = aws_iam_role.ecs_execution.arn
+  task_role_arn            = aws_iam_role.ecs_task.arn
+
+  container_definitions = jsonencode([
+    {
+      name      = "gdpr-purge"
+      image     = "${aws_ecr_repository.api.repository_url}:${var.api_image_tag}"
+      essential = true
+      command   = ["python", "-m", "workers.purge_gdpr"]
+      environment = [
+        { name = "APP_ENV", value = var.environment },
+        { name = "AWS_REGION", value = var.aws_region },
+        { name = "STORAGE_BACKEND", value = "s3" },
+        { name = "S3_ENDPOINT_URL", value = "" },
+        { name = "S3_BUCKET_NAME", value = aws_s3_bucket.resources.bucket },
+        { name = "SMTP_HOST", value = var.smtp_host },
+        { name = "SMTP_PORT", value = tostring(var.smtp_port) },
+        { name = "SMTP_FROM", value = var.smtp_from }
+      ]
+      secrets = [
+        { name = "DATABASE_ADMIN_URL", valueFrom = "${aws_secretsmanager_secret.app_secrets.arn}:DATABASE_ADMIN_URL::" },
+        { name = "DATABASE_WORKER_URL", valueFrom = "${aws_secretsmanager_secret.app_secrets.arn}:DATABASE_WORKER_URL::" },
+        { name = "SMTP_USER", valueFrom = "${aws_secretsmanager_secret.app_secrets.arn}:SMTP_USER::" },
+        { name = "SMTP_PASSWORD", valueFrom = "${aws_secretsmanager_secret.app_secrets.arn}:SMTP_PASSWORD::" }
+      ]
+      logConfiguration = {
+        logDriver = "awslogs"
+        options = {
+          "awslogs-group"         = aws_cloudwatch_log_group.ecs.name
+          "awslogs-region"        = var.aws_region
+          "awslogs-stream-prefix" = "gdpr-purge"
+        }
+      }
+    }
+  ])
+}
+
+data "aws_iam_policy_document" "eventbridge_assume_role" {
+  statement {
+    effect  = "Allow"
+    actions = ["sts:AssumeRole"]
+
+    principals {
+      type        = "Service"
+      identifiers = ["events.amazonaws.com"]
+    }
+  }
+}
+
+resource "aws_iam_role" "eventbridge_ecs" {
+  name               = "${var.project_prefix}-${var.environment}-eventbridge-ecs-role"
+  assume_role_policy = data.aws_iam_policy_document.eventbridge_assume_role.json
+}
+
+data "aws_iam_policy_document" "eventbridge_ecs_run_task" {
+  statement {
+    sid       = "RunGdprPurgeTask"
+    effect    = "Allow"
+    actions   = ["ecs:RunTask"]
+    resources = [aws_ecs_task_definition.gdpr_purge.arn]
+
+    condition {
+      test     = "ArnEquals"
+      variable = "ecs:cluster"
+      values   = [aws_ecs_cluster.main.arn]
+    }
+  }
+
+  statement {
+    sid     = "PassEcsTaskRoles"
+    effect  = "Allow"
+    actions = ["iam:PassRole"]
+    resources = [
+      aws_iam_role.ecs_execution.arn,
+      aws_iam_role.ecs_task.arn,
+    ]
+  }
+}
+
+resource "aws_iam_role_policy" "eventbridge_ecs" {
+  name   = "${var.project_prefix}-${var.environment}-eventbridge-ecs-policy"
+  role   = aws_iam_role.eventbridge_ecs.id
+  policy = data.aws_iam_policy_document.eventbridge_ecs_run_task.json
+}
+
+resource "aws_cloudwatch_event_rule" "gdpr_purge_daily" {
+  name                = "${var.project_prefix}-${var.environment}-gdpr-purge-daily"
+  description         = "Daily GDPR 90-day soft-deleted account purge (python -m workers.purge_gdpr)"
+  schedule_expression = "cron(0 2 * * ? *)"
+}
+
+resource "aws_cloudwatch_event_target" "gdpr_purge_daily" {
+  rule      = aws_cloudwatch_event_rule.gdpr_purge_daily.name
+  target_id = "gdpr-purge-fargate"
+  arn       = aws_ecs_cluster.main.arn
+  role_arn  = aws_iam_role.eventbridge_ecs.arn
+
+  ecs_target {
+    task_definition_arn = aws_ecs_task_definition.gdpr_purge.arn
+    launch_type         = "FARGATE"
+    task_count          = 1
+
+    network_configuration {
+      subnets          = aws_subnet.private_app[*].id
+      security_groups  = [aws_security_group.ecs_tasks.id]
+      assign_public_ip = false
     }
   }
 }

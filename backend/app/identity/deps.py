@@ -53,7 +53,18 @@ def get_current_user(
         user_id = str(uuid.UUID(user_id))
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Jeton invalide.") from exc
-    requested_org = x_org_id or payload.get("org_id")
+
+    explicit_org_id: Optional[str] = None
+    if x_org_id is not None:
+        try:
+            explicit_org_id = str(uuid.UUID(x_org_id.strip()))
+        except ValueError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="En-tête X-Org-Id invalide (UUID attendu).",
+            ) from exc
+
+    requested_org = explicit_org_id or payload.get("org_id")
 
     with db_transaction(role="app_admin") as conn:
         with conn.cursor() as cur:
@@ -82,13 +93,24 @@ def get_current_user(
                           AND organization_id = %s::uuid
                           AND membership_status = 'active'
                         """,
-                        (user_id, requested_org),
+                        (user_id, str(requested_org)),
                     )
                     mem = cur.fetchone()
                     if mem:
                         verified_org_id = str(mem["organization_id"])
-                except Exception:
+                except Exception as exc:
+                    if explicit_org_id is not None:
+                        raise HTTPException(
+                            status_code=status.HTTP_403_FORBIDDEN,
+                            detail="Accès organisation refusé : vérification d'appartenance impossible.",
+                        ) from exc
                     verified_org_id = None
+
+                if explicit_org_id is not None and verified_org_id is None:
+                    raise HTTPException(
+                        status_code=status.HTTP_403_FORBIDDEN,
+                        detail="Accès organisation refusé : appartenance active requise.",
+                    )
 
     return AuthPrincipal(
         user_id=str(user["id"]),

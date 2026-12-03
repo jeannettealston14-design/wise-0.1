@@ -24,6 +24,7 @@ from app.verifier.critic import (
     check_minor_clause_safety,
     sanitize_untrusted_source_text,
     verify_and_ground_response,
+    verify_stream_clause as _critic_verify_stream_clause,
 )
 
 DISTRESS_SAFE_RESPONSE: str = MINOR_SAFETY_FALLBACK_MESSAGE
@@ -67,13 +68,8 @@ def detect_distress(text: str) -> bool:
 
 
 def verify_stream_clause(clause: str, *, is_minor: bool) -> Tuple[bool, str]:
-    """Screen a streamed clause/sentence before emitting tokens or audio to a minor account."""
-    if not clause:
-        return True, ""
-    if is_minor:
-        return check_minor_clause_safety(clause)
-    cleaned, _ = sanitize_untrusted_source_text(clause)
-    return True, cleaned
+    """Screen a streamed clause/sentence before emitting tokens or audio (unified via critic.py)."""
+    return _critic_verify_stream_clause(clause, is_minor=is_minor)
 
 
 __all__ = [

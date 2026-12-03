@@ -25,6 +25,9 @@ def test_register_lot_b_routers_standalone_and_with_optional_module(monkeypatch)
         "app.brain.routes",
         "app.cas.routes",
         "app.compositions.routes",
+        "app.study_sheets.routes",
+        "app.exam_bank.routes",
+        "app.media_search.routes",
     )
 
     standalone_app = FastAPI()

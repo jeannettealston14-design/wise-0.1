@@ -6,8 +6,8 @@ export default defineConfig({
   workers: 2,
   retries: 0,
   use: {
-    baseURL: process.env.E2E_BASE_URL || 'http://127.0.0.1:3001',
-    channel: 'chrome',
+    baseURL: process.env.E2E_BASE_URL || 'http://127.0.0.1:3000',
+    ...(process.env.CI ? {} : { channel: 'chrome' }),
     trace: 'retain-on-failure',
   },
   projects: [

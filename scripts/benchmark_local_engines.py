@@ -10,11 +10,11 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "backend"))
 
-from app.document_analyst.extractor import extract_document, quarantine_scan
-from app.mastery.engine import EvidencePoint, compute_mastery
-from app.retrieval.chunker import BlockInput, build_chunks_with_block_mappings
-from app.retrieval.embeddings import embed_texts
-from app.verifier.critic import EvidenceCandidate, verify_and_ground_response
+from app.document_analyst.extractor import extract_document, quarantine_scan  # noqa: E402
+from app.mastery.engine import EvidencePoint, compute_mastery  # noqa: E402
+from app.retrieval.chunker import BlockInput, build_chunks_with_block_mappings  # noqa: E402
+from app.retrieval.embeddings import embed_texts  # noqa: E402
+from app.verifier.critic import EvidenceCandidate, verify_and_ground_response  # noqa: E402
 
 
 def bench_ms(fn, iterations: int = 100) -> dict:

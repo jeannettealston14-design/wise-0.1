@@ -1,4 +1,4 @@
-name: CI — Agent Pedagogique Multimodal v2.2
+name: CI — Agent Pedagogique Multimodal v2.5.1
 
 on:
   push:
@@ -67,7 +67,7 @@ jobs:
       - name: Run pip-audit dependency vulnerability scan
         run: pip-audit -r backend/requirements.txt
 
-      - name: Apply PostgreSQL migrations (000 -> 005)
+      - name: Apply PostgreSQL migrations (000 -> 008)
         env:
           DATABASE_MIGRATOR_URL: postgresql://postgres:postgres@localhost:5432/agent_pedagogique
         run: python scripts/migrate_python.py
@@ -91,7 +91,7 @@ jobs:
         env:
           DATABASE_MIGRATOR_URL: postgresql://postgres:postgres@localhost:5432/agent_pedagogique
           BACKUP_DIR: /tmp/apm-ci-backups
-          MIN_EXPECTED_TABLES: "45"
+          MIN_EXPECTED_TABLES: "49"
         run: |
           bash scripts/backup_pg.sh
           bash scripts/verify_restore_pg.sh

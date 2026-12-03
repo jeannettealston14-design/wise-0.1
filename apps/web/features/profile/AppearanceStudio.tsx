@@ -1,9 +1,10 @@
 'use client';
 
 import React, { useEffect, useState } from 'react';
-import { Check, Moon, Palette, RotateCcw, Sparkles, Sun, UserCheck } from 'lucide-react';
+import { Check, Moon, Palette, Play, RotateCcw, Sparkles, Sun, UserCheck } from 'lucide-react';
 import { Button, Card } from '@/components/ui';
 import { OWL_STATE_LABELS, WiseOwlMascot, type OwlState } from '@/components/wise/WiseOwlMascot';
+import { WiseSplashIntro } from '@/components/wise/WiseSplashIntro';
 import type { UserSession } from '@/lib/api';
 import {
   applyAppearanceDom,
@@ -25,11 +26,11 @@ interface AppearanceStudioProps {
 }
 
 const ACCENT_OPTIONS: { id: WiseAccent; label: string; swatchClass: string }[] = [
-  { id: 'ocean', label: 'Océan', swatchClass: 'bg-[#1E7CF2]' },
-  { id: 'violet', label: 'Violet', swatchClass: 'bg-[#6D28D9]' },
-  { id: 'mint', label: 'Menthe', swatchClass: 'bg-[#0D9488]' },
-  { id: 'coral', label: 'Corail', swatchClass: 'bg-[#E11D48]' },
-  { id: 'amber', label: 'Ambre', swatchClass: 'bg-[#D97706]' },
+  { id: 'ocean', label: 'Océan', swatchClass: 'bg-[var(--wise-swatch-ocean)]' },
+  { id: 'violet', label: 'Violet', swatchClass: 'bg-[var(--wise-swatch-violet)]' },
+  { id: 'mint', label: 'Menthe', swatchClass: 'bg-[var(--wise-swatch-mint)]' },
+  { id: 'coral', label: 'Corail', swatchClass: 'bg-[var(--wise-swatch-coral)]' },
+  { id: 'amber', label: 'Ambre', swatchClass: 'bg-[var(--wise-swatch-amber)]' },
 ];
 
 const SCALE_OPTIONS: { id: WiseTextScale; label: string }[] = [
@@ -64,6 +65,8 @@ export function AppearanceStudio({
   const [saved, setSaved] = useState<WiseAppearanceState>(() => loadAppearance());
   const [draft, setDraft] = useState<WiseAppearanceState>(() => loadAppearance());
   const [owlState, setOwlState] = useState<OwlState>('idle');
+  const [status, setStatus] = useState<string | null>(null);
+  const [replayIntro, setReplayIntro] = useState<boolean>(false);
 
   useEffect(() => {
     const current = loadAppearance();
@@ -72,8 +75,15 @@ export function AppearanceStudio({
     applyAppearanceDom(current);
   }, []);
 
+  useEffect(() => {
+    if (!status) return;
+    const timer = window.setTimeout(() => setStatus(null), 2200);
+    return () => window.clearTimeout(timer);
+  }, [status]);
+
   const updateDraft = (patch: Partial<WiseAppearanceState>, origin?: { x?: number; y?: number }) => {
     const next = { ...draft, ...patch };
+    setStatus(null);
     setDraft(next);
     if (patch.theme && patch.theme !== draft.theme) {
       void toggleThemeCircularReveal(patch.theme, () => applyAppearanceDom(next), origin);
@@ -89,6 +99,7 @@ export function AppearanceStudio({
     (draft.uiStyle !== saved.uiStyle ? 1 : 0);
 
   const handleCancel = () => {
+    setStatus(null);
     setDraft(saved);
     applyAppearanceDom(saved);
   };
@@ -96,10 +107,15 @@ export function AppearanceStudio({
   const handleApply = () => {
     saveAppearance(draft);
     setSaved(draft);
+    setStatus('Apparence synchronisée avec vos préférences.');
   };
 
   return (
     <div className="space-y-6 pb-20 wise-fade-slide">
+      {replayIntro ? (
+        <WiseSplashIntro forceShow={replayIntro} onComplete={() => setReplayIntro(false)} />
+      ) : null}
+
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
           <h2 className="text-xl font-bold tracking-tight text-[var(--wise-t1)]">
@@ -109,6 +125,16 @@ export function AppearanceStudio({
             Testez les réglages en direct sur l&apos;aperçu avant d&apos;appliquer.
           </p>
         </div>
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          onClick={() => setReplayIntro(true)}
+          className="min-h-[44px]"
+        >
+          <Play className="h-3.5 w-3.5 text-[var(--wise-accent-text)]" aria-hidden="true" />
+          Rejouer l&apos;intro cinématique (4 s)
+        </Button>
       </div>
 
       {/* Ce que WISE sait de toi */}
@@ -324,7 +350,7 @@ export function AppearanceStudio({
       >
         <p className="text-xs font-medium text-[var(--wise-t1)] tabular-nums">
           {diffCount === 0
-            ? 'Apparence synchronisée avec vos préférences.'
+            ? status ?? 'Apparence synchronisée avec vos préférences.'
             : `${diffCount} changement${diffCount > 1 ? 's' : ''} en aperçu non enregistré${diffCount > 1 ? 's' : ''}`}
         </p>
         <div className="flex items-center gap-2">
@@ -332,7 +358,13 @@ export function AppearanceStudio({
             <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
             Annuler
           </Button>
-          <Button type="button" variant="primary" size="sm" onClick={handleApply}>
+          <Button
+            type="button"
+            variant="primary"
+            size="sm"
+            confirmed={Boolean(status)}
+            onClick={handleApply}
+          >
             <Check className="h-3.5 w-3.5" aria-hidden="true" />
             Appliquer
           </Button>

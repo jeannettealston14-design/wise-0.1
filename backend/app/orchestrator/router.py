@@ -3,26 +3,51 @@
 from __future__ import annotations
 
 import uuid
-from dataclasses import dataclass
-from typing import List, Optional, Sequence
+from dataclasses import dataclass, field
+from typing import List, Optional, Sequence, Tuple
 
 import psycopg
 
+from app.brain.service import build_cognitive_orchestration_brief
+from app.cas.engine import extract_cag_computation_block
 from app.core.config import get_settings
 from app.core.db import db_transaction
 from app.core.observability import correlation_id_var
 from app.core.rate_limit import get_limiter
 from app.retrieval.retriever import retrieve_evidence
-from app.tutor.llm_gateway import LLMProviderUnavailableError, generate_pedagogical_reply
+from app.tutor.llm_gateway import (
+    LLMProviderUnavailableError,
+    generate_pedagogical_reply,
+    generate_web_grounded_complement,
+)
 from app.tutor.pedagogy import build_system_prompt, wants_direct_explanation
 from app.verifier.critic import (
     DISTRESS_SAFE_RESPONSE,
     EvidenceCandidate,
     VerificationResult,
     VerifiedCitation,
+    check_minor_clause_safety,
     detect_distress,
+    sanitize_untrusted_source_text,
     verify_and_ground_response,
 )
+
+TutorCitation = VerifiedCitation
+
+
+def format_cognitive_brief_for_prompt(brief_prompt: Optional[str]) -> str:
+    """Sanitize and delimit learner cognitive brief strictly as untrusted data."""
+    raw = (brief_prompt or "").strip()
+    if not raw:
+        return ""
+    safe_raw, _ = sanitize_untrusted_source_text(raw)
+    if "[CONTEXTE APPRENANT - DONNEES UNIQUEMENT]" in safe_raw:
+        return safe_raw
+    return (
+        "[CONTEXTE APPRENANT - DONNEES UNIQUEMENT]\n"
+        f"{safe_raw}\n"
+        "[/CONTEXTE APPRENANT - DONNEES UNIQUEMENT]"
+    )
 
 
 class QuotaExceededError(RuntimeError):
@@ -51,6 +76,9 @@ class PreparedTutorTurn:
     slot_acquired: bool = False
     is_minor_account: bool = False
     estimated_tokens_reserved: int = 0
+    cognitive_brief_prompt: Optional[str] = None
+    allow_web_search: bool = False
+    subject: Optional[str] = None
 
 
 @dataclass
@@ -63,6 +91,7 @@ class GeneratedTutorTurn:
     output_tokens: int
     latency_ms: int
     estimated_cost_usd: float
+    web_sources: List[dict] = field(default_factory=list)
 
 
 @dataclass
@@ -84,6 +113,7 @@ class OrchestratorOutcome:
     prompt_injection_detected: bool
     warnings: List[str]
     correlation_id: str
+    web_sources: List[dict] = field(default_factory=list)
 
 
 def check_minor_ai_access(conn: psycopg.Connection, user_id: str) -> None:
@@ -159,6 +189,7 @@ def prepare_tutor_turn(
     resource_ids: Optional[Sequence[str]] = None,
     explicit_version_id: Optional[str] = None,
     support_only: bool = True,
+    allow_web_search: bool = False,
     check_budget: bool = True,
 ) -> PreparedTutorTurn:
     """Phase 1 (Tx 1): enforce consent & monthly budget, acquire quota/slot, persist user msg & retrieve evidence."""
@@ -257,6 +288,28 @@ def prepare_tutor_turn(
             top_k=6,
         )
 
+        cognitive_brief_prompt: Optional[str] = None
+        active_subject: Optional[str] = None
+        try:
+            brief = build_cognitive_orchestration_brief(
+                conn,
+                user_id=user_id,
+                course_id=effective_course_id,
+            )
+            prompt_txt = str(brief.get("orchestration_prompt") or "").strip()
+            if prompt_txt:
+                cognitive_brief_prompt = prompt_txt
+            active_course = brief.get("active_course") or {}
+            if isinstance(active_course, dict) and active_course.get("subject"):
+                active_subject = str(active_course["subject"])
+        except Exception:
+            # Never fail a tutor turn if optional cognitive tables are unavailable in isolated unit stubs
+            cognitive_brief_prompt = None
+
+        effective_allow_web_search = bool(
+            allow_web_search and (not support_only) and get_settings().web_search_enabled
+        )
+
         return PreparedTutorTurn(
             correlation_id=cid,
             user_id=user_id,
@@ -272,10 +325,64 @@ def prepare_tutor_turn(
             slot_acquired=True,
             is_minor_account=is_minor,
             estimated_tokens_reserved=reserved_tokens,
+            cognitive_brief_prompt=cognitive_brief_prompt,
+            allow_web_search=effective_allow_web_search,
+            subject=active_subject,
         )
     except BaseException:
         limiter.release_llm_slot()
         raise
+
+
+def apply_web_search_complement(
+    verification: VerificationResult,
+    *,
+    query: str,
+    subject: Optional[str],
+    education_level: Optional[str],
+    is_minor_account: bool,
+    allow_web_search: bool,
+    support_only: bool,
+) -> Tuple[List[dict], Optional[str]]:
+    """Optionally attach a separate Gemini Google Search complement AFTER RAG verification."""
+    if not (allow_web_search and (not support_only) and get_settings().web_search_enabled):
+        return [], None
+
+    web_text, web_sources, web_warn = generate_web_grounded_complement(
+        query,
+        subject=subject,
+        education_level=education_level,
+    )
+    if web_warn:
+        verification.warnings.append(web_warn)
+        return [], None
+
+    if not (web_text and web_sources):
+        return [], None
+
+    safe_web_text, web_inj = sanitize_untrusted_source_text(web_text)
+    if web_inj:
+        verification.prompt_injection_detected = True
+        verification.warnings.append("Contenu web suspect neutralisé par le filtre de sécurité.")
+
+    if is_minor_account and safe_web_text:
+        safe, screened = check_minor_clause_safety(safe_web_text)
+        if not safe:
+            verification.warnings.append(
+                "Complément Web bloqué par le filtre de protection des mineurs."
+            )
+            return [], None
+        safe_web_text = screened
+
+    if not safe_web_text.strip():
+        return [], None
+
+    web_section = (
+        "\n\n---\n### Complément Web sourcé (distinct du support de cours)\n"
+        f"{safe_web_text}"
+    )
+    verification.verified_answer = f"{verification.verified_answer}{web_section}"
+    return web_sources, web_section
 
 
 def execute_tutor_generation(prepared: PreparedTutorTurn) -> GeneratedTutorTurn:
@@ -283,7 +390,7 @@ def execute_tutor_generation(prepared: PreparedTutorTurn) -> GeneratedTutorTurn:
     if detect_distress(prepared.user_content):
         return GeneratedTutorTurn(
             verification=VerificationResult(
-                decision="insufficient_support",
+                decision="safety_refusal",
                 evidence_score=0.0,
                 verified_answer=DISTRESS_SAFE_RESPONSE,
                 citations=[],
@@ -300,6 +407,9 @@ def execute_tutor_generation(prepared: PreparedTutorTurn) -> GeneratedTutorTurn:
         )
 
     system_prompt = build_system_prompt(prepared.mode, education_level=prepared.education_level)
+    formatted_brief = format_cognitive_brief_for_prompt(prepared.cognitive_brief_prompt)
+    if formatted_brief:
+        system_prompt = f"{system_prompt}\n\n{formatted_brief}"
     if prepared.candidates:
         llm_res = generate_pedagogical_reply(
             system_prompt=system_prompt,
@@ -336,6 +446,30 @@ def execute_tutor_generation(prepared: PreparedTutorTurn) -> GeneratedTutorTurn:
         cited_block_ids=cited_ids,
         support_only=prepared.support_only,
     )
+    if prepared.mode not in ("socratic", "guided_practice"):
+        cag = None
+        try:
+            cag = extract_cag_computation_block(prepared.user_content)
+        except Exception:
+            cag = None
+        if cag is not None and (
+            not prepared.support_only
+            or verification.decision not in ("insufficient_support", "no_source")
+        ):
+            verification.verified_answer = (
+                f"{verification.verified_answer}"
+                "\n\n---\n### Vérification symbolique pas-à-pas (CAS/CAG local)\n"
+                f"{cag['markdown']}"
+            )
+    web_sources, _ = apply_web_search_complement(
+        verification,
+        query=prepared.user_content,
+        subject=prepared.subject,
+        education_level=prepared.education_level,
+        is_minor_account=prepared.is_minor_account,
+        allow_web_search=prepared.allow_web_search,
+        support_only=prepared.support_only,
+    )
     return GeneratedTutorTurn(
         verification=verification,
         provider=provider,
@@ -345,6 +479,7 @@ def execute_tutor_generation(prepared: PreparedTutorTurn) -> GeneratedTutorTurn:
         output_tokens=out_tok,
         latency_ms=latency_ms,
         estimated_cost_usd=cost_usd,
+        web_sources=web_sources,
     )
 
 
@@ -386,6 +521,7 @@ def finalize_tutor_turn(
                     citation_order, citation_mapping_status
                 )
                 VALUES (%s::uuid, %s::uuid, %s::uuid, %s::uuid, %s::uuid, %s, %s, %s, %s, 'verified')
+                RETURNING id
                 """,
                 (
                     assistant_msg_id,
@@ -399,6 +535,9 @@ def finalize_tutor_turn(
                     order_idx,
                 ),
             )
+            cit_row = cur.fetchone()
+            if cit_row and cit_row.get("id"):
+                cit.id = str(cit_row["id"])
 
         cur.execute(
             "UPDATE conversations SET updated_at = now(), tutor_mode = %s WHERE id = %s::uuid",
@@ -450,6 +589,7 @@ def finalize_tutor_turn(
         prompt_injection_detected=verification.prompt_injection_detected,
         warnings=verification.warnings,
         correlation_id=prepared.correlation_id,
+        web_sources=generated.web_sources,
     )
 
 
@@ -464,6 +604,7 @@ def handle_tutor_turn(
     resource_ids: Optional[Sequence[str]] = None,
     explicit_version_id: Optional[str] = None,
     support_only: bool = True,
+    allow_web_search: bool = False,
 ) -> OrchestratorOutcome:
     """Backwards-compatible single-connection orchestrator turn."""
     prepared = prepare_tutor_turn(
@@ -476,6 +617,7 @@ def handle_tutor_turn(
         resource_ids=resource_ids,
         explicit_version_id=explicit_version_id,
         support_only=support_only,
+        allow_web_search=allow_web_search,
     )
     try:
         generated = execute_tutor_generation(prepared)

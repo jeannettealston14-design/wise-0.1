@@ -30,9 +30,11 @@ def scan_bytes_with_clamav(
 ) -> Tuple[bool, str]:
     """Scan bytes using ClamAV clamd TCP INSTREAM protocol."""
     chunk_size = 64 * 1024
+    # Scale socket timeout for multi-tens/hundreds MB documents (up to 200 MB).
+    effective_timeout = min(120.0, max(timeout, 15.0 + len(data) / (5 * 1024 * 1024)))
     try:
-        with socket.create_connection((host, port), timeout=timeout) as sock:
-            sock.settimeout(timeout)
+        with socket.create_connection((host, port), timeout=effective_timeout) as sock:
+            sock.settimeout(effective_timeout)
             sock.sendall(b"zINSTREAM\0")
             view = memoryview(data)
             for offset in range(0, len(view), chunk_size):

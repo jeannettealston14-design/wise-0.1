@@ -5,7 +5,7 @@ import { AppShell } from '@/components/AppShell';
 import { AuthView } from '@/components/AuthView';
 import { Input, Modal } from '@/components/ui';
 import { AssessmentsAndMastery } from '@/features/AssessmentsAndMastery';
-import { LiveVoiceCallModal } from '@/features/LiveVoiceCallModal';
+import { LiveVoiceCallModal } from '@/features/live-voice';
 import { TutorWorkspace } from '@/features/TutorWorkspace';
 import { apiFetch, getStoredSession, saveSession, type UserSession } from '@/lib/api';
 
@@ -207,7 +207,7 @@ describe('Design System, Accessibility (WCAG 2.1 AA) & Security Flows', () => {
     expect(dialog).toHaveAttribute('aria-modal', 'true');
     expect(screen.getByRole('button', { name: 'Explique-moi' })).toBeInTheDocument();
 
-    const startBtn = screen.getByRole('button', { name: "Démarrer l'appel live" });
+    const startBtn = screen.getByRole('button', { name: /Démarrer appel vocal/i });
     await act(async () => {
       fireEvent.click(startBtn);
     });

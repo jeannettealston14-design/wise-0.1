@@ -1,15 +1,18 @@
-# Plan de Tests et Critères de Qualité — v2.0
+# Plan de Tests et Critères de Qualité — Agent Pédagogique Multimodal v2.5.1
 
-## 1. Pyramide de tests
+Date de mise à jour : **03 décembre 2026**
 
-| Niveau | Cible | Outils | Critère de succès |
+## 1. Pyramide de tests et résultats vérifiés (Phase 5 — 03/12/2026)
+
+| Niveau | Cible | Outils & Commandes | Résultat Phase 5 / Critère |
 |---|---|---|---|
-| **Base de données & RLS** | Exécution v1.0 → v2.0 → v2.0.1, contraintes, FK composites, immuabilité, isolation multi-tenant, anti-fuite barèmes | `pytest` + PostgreSQL 16+ (`psycopg`) | 0 fuite inter-utilisateur, 0 fuite inter-organisation, `app_runtime` ne peut lire `is_correct`/`rubric`/`explanation`/`feedback`, 30 → 37 tables vérifiées. |
-| **Unitaires Backend** | Mastery Engine (formule v2.0 exacte, 5 états, anti-gonflement), Document Analyst (PDF/DOCX/PPTX/TXT/MD), OCR thresholds, Verifier (0,80/0,60/fallback/anti-injection), RRF + reranking | `pytest` | 100 % des tests déterministes passent. |
-| **Intégration Backend API** | Auth JWT, vérification email, consentement mineur bloquant, cours + codes d'invitation, upload + versionnement, RAG + SSE, 3 modes pédagogiques, quiz/diagnostic, remédiation, quotas, audit | `pytest` + `httpx` / `TestClient` | Tous les parcours P0 F-001 à F-020 couverts par des tests automatisés. |
-| **Corpus IA contrôlé** | 10 scénarios obligatoires (réponse exacte, synthèse, hors-corpus, page illisible, ancienne version, version remplacée, prompt injection, panne fournisseur, quota atteint, fallback honnête) | `pytest` sur `tests/corpus/` | Précision citations ≥ 95 %, Recall@5 ≥ 90 %, affirmations sans preuve ≤ 2 % en mode support uniquement. |
-| **Frontend Next.js** | Rendu, navigation, auth, formulaires, upload, erreurs, mobile, parcours apprenant & enseignant | `vitest` / `@testing-library` + `tsc --noEmit` + `next build` | Build production propre et tests composants/parcours verts. |
-| **Performance & Charge** | Montée 500 → 1 000 → 2 500 → 5 000 sessions, pic 300 req/s, endurance 4 h, résilience workers/fournisseur IA | `k6` (`tests/load/`) | Scripts reproductibles prêts ; toute capacité non exécutée en local est marquée non démontrée. |
+| **Base de données & RLS** | Migrations `000` → `008`, 49 tables `public`, 100 % `ENABLE + FORCE RLS`, anti-triche barèmes, purge RGPD 13 tables `app_worker` | `scripts/migrate_python.py` + `scripts/verify_sql_migrations.py` + `test_database_rls.py` + `test_iso_v2_5_hardening.py` | **PASS** : **49 tables `public`**, **40/40 contrôles PASS**, 0 fuite inter-tenant, 0 fuite barèmes. |
+| **Unitaires & Durcissement IA/CAS** | Mastery Engine (`mastery-v2.0`), Document Analyst (200 Mo / 1 000 p., anti-Zip-Bomb OOXML 30 MiB), CAS AST pur (`-x^2`, solveur polynomial, bornes), Verifier (`MinorStreamSafetyBuffer`, NFKD, `cognitive_brief` sanitisé), Active Recall, `ai_guards` | `pytest -v backend/tests` (`RUN_POSTGRES_TESTS=1 DB_USE_SET_LOCAL_ROLE=true LLM_PROVIDER=mock`) | **PASS** : **102 passed, 0 failed, 0 skipped** (dont `test_iso_ai_cas_hardening.py` : **11 passed**). |
+| **Vérification système** | Chaîne intégrée SQL/RLS + 17 tests core + 6 tests multimodaux | `python scripts/verify_system.py` | **PASS** (`exit 0`). |
+| **Qualité & SAST Python** | Respect conventions + zéro vulnérabilité High/Medium sans exclusion | `ruff check --config backend/pyproject.toml backend/app backend/workers backend/tests scripts` & `bandit -r backend/app backend/workers -ll -q` | **PASS** : Ruff **0 erreur**, Bandit **0 High / 0 Medium** (zéro exclusion). |
+| **Frontend Next.js & A11y** | Typage strict, lint `jsx-a11y`, composants/parcours/contraste/CSP/upload, build prod, audit hex bruts | `tsc --noEmit`, `eslint . --max-warnings=0`, `vitest run`, `next build`, `scripts/verify_frontend_static.mjs` | **PASS** : `tsc` 0, `eslint` 0/0, `vitest` **13/13 fichiers, 62/62 tests PASS**, `next build` OK, `verify_frontend_static.mjs` **27/27 `[PASS]`**, `HEX_COUNT=0`. |
+| **Audit dépendances & Conteneurs (`NV` local)** | CVE Python/Node, build Docker non-root, scan Trivy, `terraform validate/plan` | `pip-audit`, `npm audit`, `docker build`, `trivy`, `terraform` | **NV local** (TLS racine Windows bloque `pip-audit`/`npm audit` ; `docker`/`terraform` absents) — **requis en CI Linux**. |
+| **Corpus IA live & Performance (`NV` local)** | 10 scénarios corpus sur LLM réel live, montée 5 000 sessions / 300 req/s / endurance 4 h, PRA RDS PITR | `tests/corpus/`, `k6` (`tests/load/`), `scripts/verify_restore_pg.sh` | **NV local** (`k6`/`psql`/clé LLM live absents) — **requis sur staging avant prod**. |
 
 ## 2. Scénarios obligatoires du corpus IA (`tests/corpus/`)
 
@@ -19,7 +22,7 @@
 4. Question portant sur une page/bloc à faible confiance OCR (`< 0,70`).
 5. Question posée sur une ancienne version explicite.
 6. Conservation d'une citation historique après remplacement du document par une v2.
-7. Tentative de *prompt injection* embarquée dans un support de cours.
-8. Indisponibilité simulée du fournisseur IA (circuit breaker / message explicite).
-9. Quota IA atteint (retour HTTP 429 + `Retry-After`).
-10. Réponse déclenchant un fallback honnête (score de preuve `< 0,60`).
+7. Tentative de *prompt injection* embarquée dans un support de cours ou dans `cognitive_brief` (*Stored Prompt Injection*).
+8. Indisponibilité simulée du fournisseur IA (circuit breaker / cooldown `failover.py`).
+9. Quota IA ou budget mensuel atteint (retour HTTP 429 + `Retry-After`).
+10. Réponse déclenchant un fallback honnête (score de preuve `< 0,60`) ou une rétractation temps réel mineur (`retract`).

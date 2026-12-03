@@ -19,6 +19,9 @@ LOT_B_ROUTER_MODULES: tuple[str, ...] = (
     "app.brain.routes",
     "app.cas.routes",
     "app.compositions.routes",
+    "app.study_sheets.routes",
+    "app.exam_bank.routes",
+    "app.media_search.routes",
 )
 LOT_B_EXTENSION_MODULES = LOT_B_ROUTER_MODULES
 

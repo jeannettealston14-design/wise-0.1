@@ -13,7 +13,7 @@ services:
       - ./backend/migrations:/migrations:ro
       - ./infrastructure/docker/postgres/init-all.sh:/docker-entrypoint-initdb.d/01-init-all.sh:ro
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER:-postgres} -d $${POSTGRES_DB:-agent_pedagogique} && [ \"$$(psql -U $${POSTGRES_USER:-postgres} -d $${POSTGRES_DB:-agent_pedagogique} -tAc 'SELECT count(*) >= 45 FROM information_schema.tables WHERE table_schema = chr(39)||$$public$$||chr(39) AND table_type = chr(39)||$$BASE TABLE$$||chr(39)')\" = t ]"]
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER:-postgres} -d $${POSTGRES_DB:-agent_pedagogique} && [ \"$$(psql -U $${POSTGRES_USER:-postgres} -d $${POSTGRES_DB:-agent_pedagogique} -tAc 'SELECT count(*) >= 49 FROM information_schema.tables WHERE table_schema = chr(39)||$$public$$||chr(39) AND table_type = chr(39)||$$BASE TABLE$$||chr(39)')\" = t ]"]
       interval: 5s
       timeout: 5s
       retries: 20
@@ -106,6 +106,26 @@ services:
     volumes:
       - ./infrastructure/docker/elasticmq.conf:/opt/custom/elasticmq.conf:ro
 
+  clamav:
+    image: clamav/clamav-debian:1.4
+    container_name: apm_clamav
+    profiles: ["security"]
+    # StreamMaxLength >= 210M aligne sur MAX_PDF_BYTES / MAX_OFFICE_BYTES / MAX_VIDEO_BYTES (200 MiB)
+    environment:
+      CLAMD_CONF_StreamMaxLength: "210M"
+      CLAMD_CONF_MaxFileSize: "210M"
+      CLAMD_CONF_MaxScanSize: "250M"
+    ports:
+      - "3310:3310"
+    volumes:
+      - clamav_data:/var/lib/clamav
+    healthcheck:
+      test: ["CMD-SHELL", "clamdcheck.sh || (echo PING | nc 127.0.0.1 3310 | grep -q PONG)"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 90s
+
   api:
     build:
       context: ./backend
@@ -134,10 +154,11 @@ services:
       S3_SECRET_ACCESS_KEY: ${S3_SECRET_ACCESS_KEY:-minioadmin}
       QUEUE_BACKEND: sqs
       SQS_ENDPOINT_URL: http://sqs-local:9324
-      SQS_QUEUE_URL: ${SQS_QUEUE_URL:-http://sqs-local:9324/queue/agent-ingestion}
-      SQS_DLQ_URL: ${SQS_DLQ_URL:-http://sqs-local:9324/queue/agent-ingestion-dlq}
+      SQS_QUEUE_URL: ${SQS_QUEUE_URL:-http://sqs-local:9324/000000000000/agent-ingestion-queue}
+      SQS_DLQ_URL: ${SQS_DLQ_URL:-http://sqs-local:9324/000000000000/agent-ingestion-dlq}
       AWS_ACCESS_KEY_ID: ${AWS_ACCESS_KEY_ID:-local}
       AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY:-local}
+      LLM_PROVIDER: ${LLM_PROVIDER:-auto}
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
       GEMINI_API_KEY: ${GEMINI_API_KEY:-}
       GEMINI_CHAT_MODEL: ${GEMINI_CHAT_MODEL:-gemini-4-hydrogen}
@@ -149,7 +170,10 @@ services:
       ENABLE_P2_LIVE_VOICE: ${ENABLE_P2_LIVE_VOICE:-true}
       METRICS_AUTH_TOKEN: ${METRICS_AUTH_TOKEN:-}
       ANTIVIRUS_MODE: ${ANTIVIRUS_MODE:-heuristic_dev}
+      CLAMAV_HOST: ${CLAMAV_HOST:-clamav}
+      CLAMAV_PORT: ${CLAMAV_PORT:-3310}
       SMTP_HOST: ${SMTP_HOST:-}
+      TRUSTED_PROXIES: ${TRUSTED_PROXIES:-127.0.0.1}
       WEB_CONCURRENCY: ${WEB_CONCURRENCY:-2}
     ports:
       - "8000:8000"
@@ -185,16 +209,22 @@ services:
       S3_SECRET_ACCESS_KEY: ${S3_SECRET_ACCESS_KEY:-minioadmin}
       QUEUE_BACKEND: sqs
       SQS_ENDPOINT_URL: http://sqs-local:9324
-      SQS_QUEUE_URL: ${SQS_QUEUE_URL:-http://sqs-local:9324/queue/agent-ingestion}
-      SQS_DLQ_URL: ${SQS_DLQ_URL:-http://sqs-local:9324/queue/agent-ingestion-dlq}
+      SQS_QUEUE_URL: ${SQS_QUEUE_URL:-http://sqs-local:9324/000000000000/agent-ingestion-queue}
+      SQS_DLQ_URL: ${SQS_DLQ_URL:-http://sqs-local:9324/000000000000/agent-ingestion-dlq}
       AWS_ACCESS_KEY_ID: ${AWS_ACCESS_KEY_ID:-local}
       AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY:-local}
+      LLM_PROVIDER: ${LLM_PROVIDER:-auto}
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
       GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      GEMINI_CHAT_MODEL: ${GEMINI_CHAT_MODEL:-gemini-4-hydrogen}
+      GEMINI_LIVE_MODEL: ${GEMINI_LIVE_MODEL:-gemini-3.8-live}
+      GEMINI_USE_VERTEXAI: ${GEMINI_USE_VERTEXAI:-auto}
       ENABLE_P1_XLSX: ${ENABLE_P1_XLSX:-true}
       ENABLE_P1_AUDIO: ${ENABLE_P1_AUDIO:-true}
       ENABLE_P2_VIDEO: ${ENABLE_P2_VIDEO:-true}
       ANTIVIRUS_MODE: ${ANTIVIRUS_MODE:-heuristic_dev}
+      CLAMAV_HOST: ${CLAMAV_HOST:-clamav}
+      CLAMAV_PORT: ${CLAMAV_PORT:-3310}
     healthcheck:
       test: ["CMD-SHELL", "python -c \"import os, psycopg; c = psycopg.connect(os.environ['DATABASE_WORKER_URL'], prepare_threshold=None); c.execute('SELECT 1'); c.close()\""]
       interval: 30s
@@ -208,12 +238,14 @@ services:
       dockerfile: ../../infrastructure/docker/Dockerfile.web
       args:
         NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-http://localhost:8000/api/v1}
+        NEXT_PUBLIC_ENABLE_PHET_EMBED: ${NEXT_PUBLIC_ENABLE_PHET_EMBED:-false}
     container_name: apm_web
     depends_on:
       api:
         condition: service_healthy
     environment:
       NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-http://localhost:8000/api/v1}
+      NEXT_PUBLIC_ENABLE_PHET_EMBED: ${NEXT_PUBLIC_ENABLE_PHET_EMBED:-false}
       INTERNAL_API_URL: http://api:8000
     ports:
       - "3000:3000"
@@ -222,3 +254,4 @@ volumes:
   pg_data:
   redis_data:
   minio_data:
+  clamav_data:

@@ -32,6 +32,9 @@ from app.retrieval.chunker import BlockInput, build_chunks_with_block_mappings
 from app.retrieval.embeddings import embed_texts, format_pgvector
 from app.vision_ocr.ocr_engine import extract_image_with_ocr
 
+MAX_CHUNKS_PER_DOC = 2500
+EMBED_BATCH_SIZE = 100
+
 
 def process_ingestion_job(
     job_id: str,
@@ -259,16 +262,46 @@ def process_ingestion_job(
                     (job_id,),
                 )
 
-                # 3. Build chunks + exact SourceBlock mappings + 1536d embeddings
+                # 3. Build chunks + exact SourceBlock mappings (bounded by MAX_CHUNKS_PER_DOC)
                 chunk_specs = build_chunks_with_block_mappings(block_inputs)
-                emb_tokens = 0
-                emb_model = settings.openai_embedding_model
-                if chunk_specs:
-                    emb_res = embed_texts([c.chunk_text for c in chunk_specs])
-                    emb_tokens = emb_res.input_tokens
-                    emb_model = emb_res.model_name
+                if len(chunk_specs) > MAX_CHUNKS_PER_DOC:
+                    raise ResourceValidationError(
+                        f"Document trop volumineux : {len(chunk_specs)} segments dépassent le plafond ({MAX_CHUNKS_PER_DOC})."
+                    )
 
-                    for c_spec, vec in zip(chunk_specs, emb_res.vectors):
+        # 3b. Compute 1536d embeddings OUTSIDE any DB transaction in batches of 100
+        all_vectors: list[list[float]] = []
+        emb_tokens = 0
+        emb_model = settings.openai_embedding_model
+        emb_space_id = settings.embedding_space_id
+        emb_dimensions = settings.embedding_dimensions
+        emb_is_simulated = True
+        if chunk_specs:
+            for start in range(0, len(chunk_specs), EMBED_BATCH_SIZE):
+                batch_texts = [c.chunk_text for c in chunk_specs[start : start + EMBED_BATCH_SIZE]]
+                batch_res = embed_texts(batch_texts)
+                all_vectors.extend(batch_res.vectors)
+                emb_tokens += int(batch_res.input_tokens)
+                emb_model = batch_res.model_name
+                emb_space_id = batch_res.space_id
+                emb_dimensions = batch_res.dimensions
+                emb_is_simulated = batch_res.is_simulated
+
+        if emb_is_simulated or emb_model.startswith("mock"):
+            emb_provider = "mock-embedding"
+            emb_cost = 0.0
+        elif "gemini" in emb_model.lower():
+            emb_provider = "gemini"
+            emb_cost = round(emb_tokens * 0.015 / 1_000_000, 7)
+        else:
+            emb_provider = "openai"
+            emb_cost = round(emb_tokens * 0.02 / 1_000_000, 7)
+
+        # 4. Tx 3: persist chunks, finalize resource_version/job & log usage_ledger
+        with db_transaction(role="app_worker") as conn:
+            with conn.cursor() as cur:
+                if chunk_specs:
+                    for c_spec, vec in zip(chunk_specs, all_vectors):
                         cur.execute(
                             """
                             INSERT INTO resource_chunks (
@@ -293,9 +326,9 @@ def process_ingestion_job(
                                 c_spec.chunk_text,
                                 c_spec.token_count,
                                 extracted.language_code,
-                                emb_res.model_name,
-                                emb_res.space_id,
-                                emb_res.dimensions,
+                                emb_model,
+                                emb_space_id,
+                                emb_dimensions,
                                 format_pgvector(vec),
                                 json.dumps(c_spec.metadata, ensure_ascii=False),
                             ),
@@ -314,7 +347,6 @@ def process_ingestion_job(
                                 (chunk_id, m.source_block_id, version_id, m.sequence_no, m.char_start, m.char_end),
                             )
 
-                # 4. Finalize resource_version metadata & publish if requested
                 if job["published_at"] is None:
                     cur.execute(
                         """
@@ -401,10 +433,10 @@ def process_ingestion_job(
                     """,
                     (
                         owner_user_id,
-                        "mock-embedding" if emb_model.startswith("mock") else "openai",
+                        emb_provider,
                         emb_model,
                         emb_tokens,
-                        round(emb_tokens * 0.02 / 1_000_000, 7),
+                        emb_cost,
                         cid,
                     ),
                 )

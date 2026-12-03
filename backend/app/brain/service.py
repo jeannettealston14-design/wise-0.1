@@ -4,10 +4,17 @@ from __future__ import annotations
 
 import json
 import math
-from datetime import datetime, timedelta, timezone
-from typing import Any, Dict, List, Optional
+from datetime import date, datetime, timedelta, timezone
+from typing import Any, Dict, List, Optional, Sequence
 
 import psycopg
+
+from app.verifier.critic import sanitize_untrusted_source_text
+
+
+def _sanitize_brief_field(value: Any, max_len: int = 240) -> str:
+    cleaned, _ = sanitize_untrusted_source_text(str(value or ""))
+    return " ".join(cleaned.split())[:max_len].strip()
 
 
 def build_cognitive_orchestration_brief(
@@ -104,8 +111,8 @@ def build_cognitive_orchestration_brief(
     subject_label = "Général"
     course_title = "Aucun cours sélectionné"
     if active_course:
-        subject_label = str(active_course.get("subject") or "Général")
-        course_title = str(active_course.get("title") or course_title)
+        subject_label = _sanitize_brief_field(active_course.get("subject") or "Général", 120) or "Général"
+        course_title = _sanitize_brief_field(active_course.get("title") or course_title, 200) or course_title
         course_payload = {
             "id": str(active_course["id"]),
             "organization_id": str(active_course["organization_id"]) if active_course.get("organization_id") else None,
@@ -119,7 +126,7 @@ def build_cognitive_orchestration_brief(
         {
             "objective_id": str(r["objective_id"]),
             "course_id": str(r["course_id"]),
-            "title": r["objective_title"],
+            "title": _sanitize_brief_field(r["objective_title"], 200),
             "mastery_score": float(r["mastery_score"]),
             "evidence_count": int(r["evidence_count"]),
         }
@@ -131,8 +138,12 @@ def build_cognitive_orchestration_brief(
             "course_id": str(r["course_id"]),
             "objective_id": str(r["objective_id"]) if r.get("objective_id") else None,
             "source_block_id": str(r["source_block_id"]) if r.get("source_block_id") else None,
-            "fingerprint": r["fingerprint"],
-            "error_summary": r.get("error_summary"),
+            "fingerprint": _sanitize_brief_field(r["fingerprint"], 128),
+            "error_summary": (
+                _sanitize_brief_field(r.get("error_summary"), 240)
+                if r.get("error_summary") is not None
+                else None
+            ),
             "updated_at": r["updated_at"].isoformat() if r.get("updated_at") else None,
         }
         for r in open_errors
@@ -150,16 +161,18 @@ def build_cognitive_orchestration_brief(
         for r in active_exams
     ]
 
-    weak_titles = ", ".join(item["title"] for item in weak_list) or "aucun objectif prioritaire détecté"
+    weak_titles = ", ".join(item["title"] for item in weak_list if item["title"]) or "aucun objectif prioritaire détecté"
     err_summaries = "; ".join(
         (item.get("error_summary") or item["fingerprint"]) for item in error_list
     ) or "aucune erreur ouverte"
     orchestration_prompt = (
+        "[CONTEXTE APPRENANT - DONNEES UNIQUEMENT]\n"
         f"RÈGLE DISCIPLINAIRE : verrouille tes explications, exemples et schémas sur la matière active "
         f"« {subject_label} » (cours : « {course_title} »). "
         f"Notions à consolider : {weak_titles}. "
         f"Erreurs ouvertes : {err_summaries}. "
-        f"Cartes FSRS dues : {due_flashcards_count}."
+        f"Cartes FSRS dues : {due_flashcards_count}.\n"
+        "[/CONTEXTE APPRENANT - DONNEES UNIQUEMENT]"
     )
 
     return {
@@ -292,4 +305,89 @@ def compute_fsrs6_review(
         "lapses": new_lapses,
         "interval_days": interval_days,
         "due_at": due_at,
+    }
+
+
+_REVERSE_PLAN_METHODS: tuple[str, ...] = (
+    "Blurting — rappel actif libre & détection des lacunes",
+    "Feynman — reformulation simple sans jargon",
+    "FSRS-6 — révision espacée des cartes difficiles",
+    "Annales / Testing Effect — entraînement chronométré",
+)
+
+
+def _minutes_to_hhmm(total_minutes: int) -> str:
+    return f"{total_minutes // 60:02d}:{total_minutes % 60:02d}"
+
+
+def build_exam_reverse_plan(
+    *,
+    exam_date: date,
+    subjects: Sequence[str],
+    daily_minutes: int,
+    today: Optional[date] = None,
+) -> Dict[str, Any]:
+    """Generate interleaved weekly study slots reverse-planned from an upcoming exam date."""
+    ref_today = today or datetime.now(timezone.utc).date()
+    days_remaining = (exam_date - ref_today).days
+    if days_remaining <= 0:
+        raise ValueError("La date d'examen doit être strictement postérieure à aujourd'hui.")
+
+    clean_subjects: List[str] = []
+    seen_subj: set[str] = set()
+    for raw in subjects:
+        item = " ".join(str(raw).split())[:120].strip()
+        if item and item.lower() not in seen_subj:
+            seen_subj.add(item.lower())
+            clean_subjects.append(item)
+    if not clean_subjects or len(clean_subjects) > 8:
+        raise ValueError("Fournissez entre 1 et 8 matières distinctes.")
+
+    mins = int(daily_minutes)
+    if mins < 25 or mins > 300:
+        raise ValueError("La durée quotidienne doit être comprise entre 25 et 300 minutes.")
+
+    if days_remaining <= 7:
+        phase = "Sprint final — simulation & consolidation ciblée"
+    elif days_remaining <= 21:
+        phase = "Entraînement intensif — rappel actif & annales"
+    else:
+        phase = "Consolidation progressive — encodage & répétition espacée"
+
+    n_subj = len(clean_subjects)
+    n_meth = len(_REVERSE_PLAN_METHODS)
+    lcm = (n_subj * n_meth) // math.gcd(n_subj, n_meth)
+
+    slots: List[Dict[str, Any]] = []
+    slot_idx = 0
+    for day in range(7):
+        if mins >= 60:
+            first_dur = mins // 2
+            second_dur = mins - first_dur
+            windows = (
+                (17 * 60 + 30, 17 * 60 + 30 + first_dur),
+                (17 * 60 + 30 + first_dur + 15, 17 * 60 + 30 + first_dur + 15 + second_dur),
+            )
+        else:
+            windows = ((17 * 60 + 30, 17 * 60 + 30 + mins),)
+
+        for start_m, end_m in windows:
+            subj = clean_subjects[slot_idx % n_subj]
+            meth_idx = (slot_idx + (slot_idx // lcm)) % n_meth
+            activity = f"{_REVERSE_PLAN_METHODS[meth_idx]} (J-{days_remaining})"[:240]
+            slots.append(
+                {
+                    "day_of_week": day,
+                    "start_time": _minutes_to_hhmm(start_m),
+                    "end_time": _minutes_to_hhmm(end_m),
+                    "subject": subj,
+                    "activity": activity,
+                }
+            )
+            slot_idx += 1
+
+    return {
+        "days_remaining": days_remaining,
+        "phase": phase,
+        "slots": slots,
     }

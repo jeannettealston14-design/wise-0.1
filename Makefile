@@ -7,7 +7,7 @@ down:
 	docker compose down
 
 migrate:
-	./scripts/migrate.sh
+	python scripts/migrate_python.py
 
 test: test-backend test-web
 
@@ -22,6 +22,8 @@ test-web:
 
 lint:
 	cd backend && ruff check app workers tests
+	cd backend && bandit -r app workers -ll
+	python scripts/verify_sql_migrations.py
 	cd apps/web && npm run lint
 
 build:

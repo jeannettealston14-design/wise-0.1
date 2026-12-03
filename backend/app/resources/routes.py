@@ -2,30 +2,81 @@
 
 from __future__ import annotations
 
+import asyncio
+import hashlib
 import json
+import re
+import tempfile
+import urllib.parse
 import uuid
-from typing import Optional
+from typing import Any, Iterator, Optional
 
 from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, HTTPException, Query, UploadFile, status
-from fastapi.responses import Response
+from fastapi.responses import StreamingResponse
 
 from app.core.antivirus import AntivirusUnavailableError
 from app.core.config import get_settings
 from app.core.db import db_transaction
 from app.core.observability import correlation_id_var
-from app.core.security import sha256_hex, verify_signed_download_token
-from app.core.storage import get_storage
-from app.document_analyst.extractor import ResourceValidationError, quarantine_scan
+from app.core.security import verify_signed_download_token
+from app.core.storage import PrivateObjectStorage, get_storage
+from app.document_analyst.extractor import (
+    ResourceSizeExceededError,
+    ResourceValidationError,
+    quarantine_scan,
+)
 from app.identity.deps import AuthPrincipal, get_current_user, require_verified_user
 from app.ingestion.pipeline import process_ingestion_job
 
 router = APIRouter(tags=["Ressources & Versions"])
 
 _UPLOAD_CHUNK_BYTES = 1024 * 1024  # 1 MiB
+_SPOOLED_MAX_BYTES = 8 * 1024 * 1024  # 8 MiB RAM threshold before spilling to temp file
+_SYNC_INGESTION_MAX_BYTES = 15 * 1024 * 1024  # > 15 Mo automatically queued asynchronously
 
 
-async def _read_upload_bounded(file: UploadFile) -> bytes:
-    """Stream upload in 1 MiB chunks and reject payloads exceeding the hard size limit with HTTP 413."""
+def _parse_optional_uuid(value: Optional[str], field_name: str) -> Optional[str]:
+    if value is None:
+        return None
+    cleaned = value.strip()
+    if not cleaned:
+        return None
+    try:
+        return str(uuid.UUID(cleaned))
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=f"{field_name} invalide (UUID attendu).",
+        ) from exc
+
+
+def _parse_required_uuid(value: str, field_name: str) -> str:
+    try:
+        return str(uuid.UUID((value or "").strip()))
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=f"{field_name} invalide (UUID attendu).",
+        ) from exc
+
+
+def _parse_companion_transcript(raw_json: Optional[str]) -> Optional[list[dict]]:
+    if not raw_json:
+        return None
+    try:
+        parsed = json.loads(raw_json)
+        if not isinstance(parsed, list) or not all(isinstance(item, dict) for item in parsed):
+            raise ValueError("list[dict] expected")
+        return parsed
+    except Exception as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="companion_transcript_json invalide.",
+        ) from exc
+
+
+async def _read_upload_bounded(file: UploadFile) -> tuple[tempfile.SpooledTemporaryFile[bytes], int, str]:
+    """Stream upload in 1 MiB chunks into a SpooledTemporaryFile with incremental SHA-256."""
     settings = get_settings()
     hard_cap = max(
         settings.max_video_bytes,
@@ -35,20 +86,95 @@ async def _read_upload_bounded(file: UploadFile) -> bytes:
         settings.max_image_bytes,
     )
     max_read = hard_cap + 1
-    chunks: list[bytes] = []
+    spooled: tempfile.SpooledTemporaryFile[bytes] = tempfile.SpooledTemporaryFile(max_size=_SPOOLED_MAX_BYTES)
+    hasher = hashlib.sha256()
     total = 0
-    while True:
-        chunk = await file.read(_UPLOAD_CHUNK_BYTES)
-        if not chunk:
-            break
-        total += len(chunk)
-        if total >= max_read:
-            raise HTTPException(
-                status_code=413,
-                detail=f"Fichier trop volumineux (> {hard_cap // (1024 * 1024)} Mo).",
-            )
-        chunks.append(chunk)
-    return b"".join(chunks)
+    try:
+        while True:
+            chunk = await file.read(_UPLOAD_CHUNK_BYTES)
+            if not chunk:
+                break
+            total += len(chunk)
+            if total >= max_read:
+                raise HTTPException(
+                    status_code=413,
+                    detail=f"Fichier trop volumineux (> {hard_cap // (1024 * 1024)} Mo).",
+                )
+            spooled.write(chunk)
+            hasher.update(chunk)
+        spooled.seek(0)
+        return spooled, total, hasher.hexdigest()
+    except Exception:
+        spooled.close()
+        raise
+
+
+def _scan_spooled_upload(spooled: tempfile.SpooledTemporaryFile[bytes], filename: str) -> tuple[str, str]:
+    spooled.seek(0)
+    data = spooled.read()
+    return quarantine_scan(filename, data)
+
+
+def _put_spooled_upload(storage_key: str, spooled: tempfile.SpooledTemporaryFile[bytes], content_type: str) -> str:
+    spooled.seek(0)
+    data = spooled.read()
+    return get_storage().put_bytes(storage_key, data, content_type=content_type)
+
+
+def _best_effort_delete_object(storage_key: str) -> None:
+    try:
+        get_storage().delete_bytes(storage_key)
+    except Exception:
+        pass
+
+
+def _build_content_disposition(raw_filename: str) -> str:
+    """Build an RFC 5987 Content-Disposition header with sanitized filename and UTF-8 fallback."""
+    cleaned = re.sub(r'[\x00-\x1f\x7f\r\n;"\\]+', "_", (raw_filename or "document").strip()) or "document"
+    ascii_fallback = cleaned.encode("ascii", "ignore").decode("ascii").strip() or "document"
+    utf8_encoded = urllib.parse.quote(cleaned, safe="")
+    return f'attachment; filename="{ascii_fallback}"; filename*=UTF-8\'\'{utf8_encoded}'
+
+
+def _stream_storage_chunks(storage: Any, storage_key: str, chunk_size: int = _UPLOAD_CHUNK_BYTES) -> Iterator[bytes]:
+    is_unpatched_local = (
+        isinstance(storage, PrivateObjectStorage)
+        and getattr(storage, "backend", None) == "local"
+        and "get_bytes" not in getattr(storage, "__dict__", {})
+        and type(storage).get_bytes is PrivateObjectStorage.get_bytes
+    )
+    if is_unpatched_local:
+        path = storage._safe_local_path(storage_key)
+        with open(path, "rb") as fp:
+            while True:
+                chunk = fp.read(chunk_size)
+                if not chunk:
+                    break
+                yield chunk
+        return
+
+    is_unpatched_s3 = (
+        isinstance(storage, PrivateObjectStorage)
+        and getattr(storage, "backend", None) != "local"
+        and hasattr(storage, "s3")
+        and "get_bytes" not in getattr(storage, "__dict__", {})
+        and type(storage).get_bytes is PrivateObjectStorage.get_bytes
+    )
+    if is_unpatched_s3:
+        resp = storage.s3.get_object(Bucket=storage.settings.s3_bucket_name, Key=storage_key)
+        body = resp["Body"]
+        try:
+            for chunk in body.iter_chunks(chunk_size=chunk_size):
+                if chunk:
+                    yield chunk
+        finally:
+            if hasattr(body, "close"):
+                body.close()
+        return
+
+    data = storage.get_bytes(storage_key)
+    for offset in range(0, len(data), chunk_size):
+        yield data[offset : offset + chunk_size]
 
 
 def _enqueue_sqs_job(
@@ -142,114 +268,144 @@ async def upload_resource(
             detail="Vous devez confirmer disposer des droits d'usage pour importer ce support (§12.4).",
         )
 
-    filename = file.filename or "document.txt"
-    data = await _read_upload_bounded(file)
-    try:
-        res_type, real_mime = quarantine_scan(filename, data)
-    except AntivirusUnavailableError as exc:
-        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)) from exc
-    except ResourceValidationError as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    parsed_course_id = _parse_optional_uuid(course_id, "course_id")
+    parsed_module_id = _parse_optional_uuid(module_id, "module_id")
+    companion_transcript = _parse_companion_transcript(companion_transcript_json)
 
-    digest = sha256_hex(data)
+    filename = file.filename or "document.txt"
+    spooled, file_size, digest = await _read_upload_bounded(file)
+
+    effective_course_id = parsed_course_id
+    effective_module_id = parsed_module_id
+    effective_is_private = is_private
+    saved_to_personal_library = False
     res_id = str(uuid.uuid4())
     ver_id = str(uuid.uuid4())
     cid = correlation_id_var.get() or str(uuid.uuid4())
     storage_key = f"resources/{principal.user_id}/{res_id}/v1/{digest[:16]}_{uuid.uuid4().hex[:8]}"
 
-    get_storage().put_bytes(storage_key, data, content_type=real_mime)
+    try:
+        # Verify course membership/authorization BEFORE quarantine_scan & put_bytes
+        if parsed_course_id:
+            with db_transaction(role="app_runtime", user_id=principal.user_id, org_id=principal.active_org_id) as conn:
+                with conn.cursor() as cur:
+                    cur.execute(
+                        """
+                        SELECT c.id, c.owner_user_id,
+                               app.is_course_member(c.id) AS is_member,
+                               EXISTS (
+                                   SELECT 1 FROM course_memberships cm
+                                   WHERE cm.course_id = c.id
+                                     AND cm.user_id = %s::uuid
+                                     AND cm.course_role IN ('teacher', 'assistant')
+                               ) AS is_course_editor
+                        FROM courses c
+                        WHERE c.id = %s::uuid
+                        """,
+                        (principal.user_id, parsed_course_id),
+                    )
+                    course_row = cur.fetchone()
+                    if not course_row or (
+                        str(course_row["owner_user_id"]) != principal.user_id and not bool(course_row["is_member"])
+                    ):
+                        raise HTTPException(
+                            status_code=status.HTTP_403_FORBIDDEN,
+                            detail="Accès refusé : vous devez être propriétaire ou membre du cours ciblé.",
+                        )
+                    # Preserve RLS invariant (005 learning_resources_owner_worker_write):
+                    # learners enrolled in someone else's course store uploaded files in their personal private library.
+                    if str(course_row["owner_user_id"]) != principal.user_id and not bool(course_row["is_course_editor"]):
+                        effective_course_id = None
+                        effective_module_id = None
+                        effective_is_private = True
+                        saved_to_personal_library = True
 
-    # Check org attachment if course belongs to org
-    org_id = principal.active_org_id if not is_private else None
+        try:
+            res_type, real_mime = await asyncio.to_thread(_scan_spooled_upload, spooled, filename)
+        except AntivirusUnavailableError as exc:
+            raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)) from exc
+        except ResourceSizeExceededError as exc:
+            raise HTTPException(status_code=413, detail=str(exc)) from exc
+        except ResourceValidationError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+        await asyncio.to_thread(_put_spooled_upload, storage_key, spooled, real_mime)
+    finally:
+        spooled.close()
+
     clean_title = (title or filename).strip()[:300]
+    org_id = principal.active_org_id if not effective_is_private else None
 
-    with db_transaction(role="app_runtime", user_id=principal.user_id, org_id=principal.active_org_id) as conn:
-        with conn.cursor() as cur:
-            if course_id:
+    try:
+        with db_transaction(role="app_runtime", user_id=principal.user_id, org_id=principal.active_org_id) as conn:
+            with conn.cursor() as cur:
                 cur.execute(
                     """
-                    SELECT c.id, c.owner_user_id, app.is_course_member(c.id) AS is_member
-                    FROM courses c
-                    WHERE c.id = %s::uuid
-                    """,
-                    (course_id,),
-                )
-                course_row = cur.fetchone()
-                if not course_row or (
-                    str(course_row["owner_user_id"]) != principal.user_id and not bool(course_row["is_member"])
-                ):
-                    raise HTTPException(
-                        status_code=status.HTTP_403_FORBIDDEN,
-                        detail="Accès refusé : vous devez être propriétaire ou membre du cours ciblé.",
+                    INSERT INTO learning_resources (
+                        id, owner_user_id, organization_id, course_id, module_id,
+                        resource_type, processing_status, title, original_filename,
+                        mime_type, storage_key, file_size_bytes, sha256, is_private
                     )
-            cur.execute(
-                """
-                INSERT INTO learning_resources (
-                    id, owner_user_id, organization_id, course_id, module_id,
-                    resource_type, processing_status, title, original_filename,
-                    mime_type, storage_key, file_size_bytes, sha256, is_private
+                    VALUES (
+                        %s::uuid, %s::uuid, %s::uuid, %s::uuid, %s::uuid,
+                        %s, 'queued', %s, %s,
+                        %s, %s, %s, %s, %s
+                    )
+                    """,
+                    (
+                        res_id,
+                        principal.user_id,
+                        org_id,
+                        effective_course_id,
+                        effective_module_id,
+                        res_type,
+                        clean_title,
+                        filename,
+                        real_mime,
+                        storage_key,
+                        file_size,
+                        digest,
+                        effective_is_private,
+                    ),
                 )
-                VALUES (
-                    %s::uuid, %s::uuid, %s::uuid, %s::uuid, %s::uuid,
-                    %s, 'queued', %s, %s,
-                    %s, %s, %s, %s, %s
+                cur.execute(
+                    """
+                    INSERT INTO resource_versions (
+                        id, resource_id, version_no, storage_key, original_filename,
+                        mime_type, file_size_bytes, sha256, processing_status, created_by
+                    )
+                    VALUES (%s::uuid, %s::uuid, 1, %s, %s, %s, %s, %s, 'queued', %s::uuid)
+                    """,
+                    (ver_id, res_id, storage_key, filename, real_mime, file_size, digest, principal.user_id),
                 )
-                """,
-                (
-                    res_id,
-                    principal.user_id,
-                    org_id,
-                    course_id,
-                    module_id,
-                    res_type,
-                    clean_title,
-                    filename,
-                    real_mime,
-                    storage_key,
-                    len(data),
-                    digest,
-                    is_private,
-                ),
-            )
-            cur.execute(
-                """
-                INSERT INTO resource_versions (
-                    id, resource_id, version_no, storage_key, original_filename,
-                    mime_type, file_size_bytes, sha256, processing_status, created_by
+                cur.execute(
+                    "UPDATE learning_resources SET current_version_id = %s::uuid WHERE id = %s::uuid",
+                    (ver_id, res_id),
                 )
-                VALUES (%s::uuid, %s::uuid, 1, %s, %s, %s, %s, %s, 'queued', %s::uuid)
-                """,
-                (ver_id, res_id, storage_key, filename, real_mime, len(data), digest, principal.user_id),
-            )
-            cur.execute(
-                "UPDATE learning_resources SET current_version_id = %s::uuid WHERE id = %s::uuid",
-                (ver_id, res_id),
-            )
-            idem_key = f"ingest:{ver_id}:v1"
-            cur.execute(
-                """
-                INSERT INTO processing_jobs (
-                    resource_id, resource_version_id, job_type, status,
-                    priority, idempotency_key, correlation_id
+                idem_key = f"ingest:{ver_id}:v1"
+                cur.execute(
+                    """
+                    INSERT INTO processing_jobs (
+                        resource_id, resource_version_id, job_type, status,
+                        priority, idempotency_key, correlation_id
+                    )
+                    VALUES (%s::uuid, %s::uuid, 'full_pipeline', 'queued', 5, %s, %s::uuid)
+                    RETURNING id
+                    """,
+                    (res_id, ver_id, idem_key, cid),
                 )
-                VALUES (%s::uuid, %s::uuid, 'full_pipeline', 'queued', 5, %s, %s::uuid)
-                RETURNING id
-                """,
-                (res_id, ver_id, idem_key, cid),
-            )
-            job_id = str(cur.fetchone()["id"])
+                job_id = str(cur.fetchone()["id"])
+    except Exception:
+        await asyncio.to_thread(_best_effort_delete_object, storage_key)
+        raise
 
-    companion_transcript = None
-    if companion_transcript_json:
-        try:
-            companion_transcript = json.loads(companion_transcript_json)
-        except Exception as exc:
-            raise HTTPException(status_code=422, detail="companion_transcript_json invalide.") from exc
+    effective_process_sync = bool(process_sync and file_size <= _SYNC_INGESTION_MAX_BYTES)
+    async_fallback = bool(process_sync and not effective_process_sync)
 
     ingestion_result = _dispatch_ingestion_job(
         background_tasks,
         job_id=job_id,
-        process_sync=process_sync,
+        process_sync=effective_process_sync,
         auto_publish=auto_publish,
         companion_ocr_text=companion_ocr_text,
         companion_confidence=companion_confidence,
@@ -265,6 +421,8 @@ async def upload_resource(
         "mime_type": real_mime,
         "sha256": digest,
         "status": ingestion_result["status"] if ingestion_result else "queued",
+        "async_fallback": async_fallback,
+        "saved_to_personal_library": saved_to_personal_library,
         "ingestion": ingestion_result,
     }
 
@@ -282,72 +440,89 @@ async def upload_new_resource_version(
     principal: AuthPrincipal = Depends(require_verified_user),
 ):
     """Create a NEW immutable resource_version (F-005); historical versions & citations remain intact."""
-    filename = file.filename or "document.txt"
-    data = await _read_upload_bounded(file)
-    try:
-        res_type, real_mime = quarantine_scan(filename, data)
-    except AntivirusUnavailableError as exc:
-        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)) from exc
-    except ResourceValidationError as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    parsed_resource_id = _parse_required_uuid(resource_id, "resource_id")
+    companion_transcript = _parse_companion_transcript(companion_transcript_json)
 
-    digest = sha256_hex(data)
+    filename = file.filename or "document.txt"
+    spooled, file_size, digest = await _read_upload_bounded(file)
     ver_id = str(uuid.uuid4())
     cid = correlation_id_var.get() or str(uuid.uuid4())
 
-    with db_transaction(role="app_runtime", user_id=principal.user_id, org_id=principal.active_org_id) as conn:
-        with conn.cursor() as cur:
-            cur.execute(
-                "SELECT id, owner_user_id FROM learning_resources WHERE id = %s::uuid",
-                (resource_id,),
-            )
-            res = cur.fetchone()
-            if not res or str(res["owner_user_id"]) != principal.user_id:
-                raise HTTPException(status_code=403, detail="Seul le propriétaire peut créer une nouvelle version.")
-
-            cur.execute(
-                "SELECT COALESCE(MAX(version_no), 0) + 1 AS next_v FROM resource_versions WHERE resource_id = %s::uuid",
-                (resource_id,),
-            )
-            next_v = int(cur.fetchone()["next_v"])
-            storage_key = f"resources/{principal.user_id}/{resource_id}/v{next_v}/{digest[:16]}_{uuid.uuid4().hex[:8]}"
-            get_storage().put_bytes(storage_key, data, content_type=real_mime)
-
-            cur.execute(
-                """
-                INSERT INTO resource_versions (
-                    id, resource_id, version_no, storage_key, original_filename,
-                    mime_type, file_size_bytes, sha256, processing_status, created_by
+    try:
+        with db_transaction(role="app_runtime", user_id=principal.user_id, org_id=principal.active_org_id) as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    "SELECT id, owner_user_id FROM learning_resources WHERE id = %s::uuid",
+                    (parsed_resource_id,),
                 )
-                VALUES (%s::uuid, %s::uuid, %s, %s, %s, %s, %s, %s, 'queued', %s::uuid)
-                """,
-                (ver_id, resource_id, next_v, storage_key, filename, real_mime, len(data), digest, principal.user_id),
-            )
-            idem_key = f"ingest:{ver_id}:v{next_v}"
-            cur.execute(
-                """
-                INSERT INTO processing_jobs (
-                    resource_id, resource_version_id, job_type, status,
-                    priority, idempotency_key, correlation_id
+                res = cur.fetchone()
+                if not res or str(res["owner_user_id"]) != principal.user_id:
+                    raise HTTPException(status_code=403, detail="Seul le propriétaire peut créer une nouvelle version.")
+                cur.execute(
+                    "SELECT COALESCE(MAX(version_no), 0) + 1 AS next_v FROM resource_versions WHERE resource_id = %s::uuid",
+                    (parsed_resource_id,),
                 )
-                VALUES (%s::uuid, %s::uuid, 'full_pipeline', 'queued', 5, %s, %s::uuid)
-                RETURNING id
-                """,
-                (resource_id, ver_id, idem_key, cid),
-            )
-            job_id = str(cur.fetchone()["id"])
+                next_v = int(cur.fetchone()["next_v"])
 
-    companion_transcript = None
-    if companion_transcript_json:
         try:
-            companion_transcript = json.loads(companion_transcript_json)
-        except Exception as exc:
-            raise HTTPException(status_code=422, detail="companion_transcript_json invalide.") from exc
+            res_type, real_mime = await asyncio.to_thread(_scan_spooled_upload, spooled, filename)
+        except AntivirusUnavailableError as exc:
+            raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)) from exc
+        except ResourceSizeExceededError as exc:
+            raise HTTPException(status_code=413, detail=str(exc)) from exc
+        except ResourceValidationError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+        storage_key = f"resources/{principal.user_id}/{parsed_resource_id}/v{next_v}/{digest[:16]}_{uuid.uuid4().hex[:8]}"
+        await asyncio.to_thread(_put_spooled_upload, storage_key, spooled, real_mime)
+    finally:
+        spooled.close()
+
+    try:
+        with db_transaction(role="app_runtime", user_id=principal.user_id, org_id=principal.active_org_id) as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    "SELECT id, owner_user_id FROM learning_resources WHERE id = %s::uuid",
+                    (parsed_resource_id,),
+                )
+                res = cur.fetchone()
+                if not res or str(res["owner_user_id"]) != principal.user_id:
+                    raise HTTPException(status_code=403, detail="Seul le propriétaire peut créer une nouvelle version.")
+
+                cur.execute(
+                    """
+                    INSERT INTO resource_versions (
+                        id, resource_id, version_no, storage_key, original_filename,
+                        mime_type, file_size_bytes, sha256, processing_status, created_by
+                    )
+                    VALUES (%s::uuid, %s::uuid, %s, %s, %s, %s, %s, %s, 'queued', %s::uuid)
+                    """,
+                    (ver_id, parsed_resource_id, next_v, storage_key, filename, real_mime, file_size, digest, principal.user_id),
+                )
+                idem_key = f"ingest:{ver_id}:v{next_v}"
+                cur.execute(
+                    """
+                    INSERT INTO processing_jobs (
+                        resource_id, resource_version_id, job_type, status,
+                        priority, idempotency_key, correlation_id
+                    )
+                    VALUES (%s::uuid, %s::uuid, 'full_pipeline', 'queued', 5, %s, %s::uuid)
+                    RETURNING id
+                    """,
+                    (parsed_resource_id, ver_id, idem_key, cid),
+                )
+                job_id = str(cur.fetchone()["id"])
+    except Exception:
+        await asyncio.to_thread(_best_effort_delete_object, storage_key)
+        raise
+
+    effective_process_sync = bool(process_sync and file_size <= _SYNC_INGESTION_MAX_BYTES)
+    async_fallback = bool(process_sync and not effective_process_sync)
 
     ingestion_result = _dispatch_ingestion_job(
         background_tasks,
         job_id=job_id,
-        process_sync=process_sync,
+        process_sync=effective_process_sync,
         auto_publish=auto_publish,
         companion_ocr_text=companion_ocr_text,
         companion_confidence=companion_confidence,
@@ -355,12 +530,13 @@ async def upload_new_resource_version(
     )
 
     return {
-        "resource_id": resource_id,
+        "resource_id": parsed_resource_id,
         "version_id": ver_id,
         "version_no": next_v,
         "job_id": job_id,
         "sha256": digest,
         "status": ingestion_result["status"] if ingestion_result else "queued",
+        "async_fallback": async_fallback,
         "ingestion": ingestion_result,
     }
 
@@ -412,8 +588,30 @@ def list_resources(
     }
 
 
+@router.get("/resources/download")
+def download_presigned_resource(token: str = Query(...)):
+    """Serve private object via short-TTL signed URL (never public bucket)."""
+    try:
+        payload = verify_signed_download_token(token)
+    except Exception as exc:
+        raise HTTPException(status_code=403, detail="Lien de téléchargement expiré ou invalide.") from exc
+    storage = get_storage()
+    storage_key = payload["storage_key"]
+    filename = storage_key.rsplit("/", 1)[-1] or "resource.bin"
+    return StreamingResponse(
+        _stream_storage_chunks(storage, storage_key),
+        media_type="application/octet-stream",
+        headers={
+            "Cache-Control": "no-store",
+            "X-Content-Type-Options": "nosniff",
+            "Content-Disposition": _build_content_disposition(filename),
+        },
+    )
+
+
 @router.get("/resources/{resource_id}")
 def get_resource(resource_id: str, principal: AuthPrincipal = Depends(get_current_user)):
+    parsed_resource_id = _parse_required_uuid(resource_id, "resource_id")
     with db_transaction(role="app_runtime", user_id=principal.user_id, org_id=principal.active_org_id) as conn:
         with conn.cursor() as cur:
             cur.execute(
@@ -423,7 +621,7 @@ def get_resource(resource_id: str, principal: AuthPrincipal = Depends(get_curren
                        current_version_id, processing_error, created_at, updated_at
                 FROM learning_resources WHERE id = %s::uuid
                 """,
-                (resource_id,),
+                (parsed_resource_id,),
             )
             res = cur.fetchone()
             if not res:
@@ -438,7 +636,7 @@ def get_resource(resource_id: str, principal: AuthPrincipal = Depends(get_curren
                 WHERE resource_id = %s::uuid
                 ORDER BY version_no DESC
                 """,
-                (resource_id,),
+                (parsed_resource_id,),
             )
             versions = cur.fetchall()
 
@@ -643,31 +841,13 @@ def list_version_transcript_segments(
     }
 
 
-@router.get("/resources/download")
-def download_presigned_resource(token: str = Query(...)):
-    """Serve private object via short-TTL signed URL (never public bucket)."""
-    try:
-        payload = verify_signed_download_token(token)
-    except Exception as exc:
-        raise HTTPException(status_code=403, detail="Lien de téléchargement expiré ou invalide.") from exc
-    data = get_storage().get_bytes(payload["storage_key"])
-    return Response(
-        content=data,
-        media_type="application/octet-stream",
-        headers={
-            "Cache-Control": "no-store",
-            "X-Content-Type-Options": "nosniff",
-            "Content-Disposition": 'attachment; filename="resource.bin"',
-        },
-    )
-
-
 @router.get("/resources/{resource_id}/download")
 def download_authenticated_resource(
     resource_id: str,
     principal: AuthPrincipal = Depends(get_current_user),
 ):
     """Download the active version binary of an accessible resource with RLS enforcement."""
+    parsed_resource_id = _parse_required_uuid(resource_id, "resource_id")
     with db_transaction(role="app_runtime", user_id=principal.user_id, org_id=principal.active_org_id) as conn:
         with conn.cursor() as cur:
             cur.execute(
@@ -679,21 +859,21 @@ def download_authenticated_resource(
                 LEFT JOIN resource_versions rv ON rv.id = lr.current_version_id
                 WHERE lr.id = %s::uuid
                 """,
-                (resource_id,),
+                (parsed_resource_id,),
             )
             row = cur.fetchone()
             if not row:
                 raise HTTPException(status_code=404, detail="Ressource introuvable ou accès refusé.")
 
     storage_key = str(row["storage_key"] or row["fallback_key"])
-    filename = str(row["original_filename"] or row["fallback_name"] or "document").replace('"', "")
+    filename = str(row["original_filename"] or row["fallback_name"] or "document")
     mime_type = str(row["mime_type"] or row["fallback_mime"] or "application/octet-stream")
-    data = get_storage().get_bytes(storage_key)
-    return Response(
-        content=data,
+    storage = get_storage()
+    return StreamingResponse(
+        _stream_storage_chunks(storage, storage_key),
         media_type=mime_type,
         headers={
-            "Content-Disposition": f'attachment; filename="{filename}"',
+            "Content-Disposition": _build_content_disposition(filename),
             "Cache-Control": "no-store",
             "X-Content-Type-Options": "nosniff",
         },

@@ -120,10 +120,12 @@ describe('WISE Micro-Functionalities — Auth UX, StudyTimer, Live Log, FSRS Sho
     );
 
     expect(screen.getByText('Question réelle')).toBeInTheDocument();
-    fireEvent.keyDown(window, { code: 'Space' });
+    const cardRegion = screen.getByRole('region', { name: /Carte FSRS-6 active/i });
+    cardRegion.focus();
+    fireEvent.keyDown(cardRegion, { code: 'Space' });
     expect(screen.getByText('Réponse réelle')).toBeInTheDocument();
 
-    fireEvent.keyDown(window, { key: '3' });
+    fireEvent.keyDown(cardRegion, { key: '3' });
     await waitFor(() => {
       expect(onReviewed).toHaveBeenCalledWith('fc-real-1', { reps: 2 });
     });
@@ -134,7 +136,7 @@ describe('WISE Micro-Functionalities — Auth UX, StudyTimer, Live Log, FSRS Sho
       expect(screen.getByText('Question démo')).toBeInTheDocument();
       expect(screen.getByRole('button', { name: /4\. Facile/i })).toBeEnabled();
     });
-    fireEvent.keyDown(window, { key: '4' });
+    fireEvent.keyDown(cardRegion, { key: '4' });
     await waitFor(() => {
       expect(screen.getByText('Toutes les cartes FSRS-6 dues sont révisées.')).toBeInTheDocument();
     });

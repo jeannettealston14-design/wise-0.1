@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import shutil
 import subprocess
 import sys
@@ -32,8 +33,14 @@ def ensure_init_files_and_diagrams() -> None:
         BACKEND / "app" / "verifier",
         BACKEND / "app" / "mastery",
         BACKEND / "app" / "billing",
+        BACKEND / "app" / "brain",
+        BACKEND / "app" / "cas",
+        BACKEND / "app" / "compositions",
+        BACKEND / "app" / "exam_bank",
+        BACKEND / "app" / "media_search",
         BACKEND / "app" / "notifications",
         BACKEND / "app" / "audit",
+        BACKEND / "app" / "study_sheets",
         BACKEND / "workers",
         BACKEND / "tests",
     ]
@@ -59,18 +66,27 @@ def ensure_init_files_and_diagrams() -> None:
 def main() -> int:
     ensure_init_files_and_diagrams()
 
-    print("=== [1/2] SQL & RLS Static Integrity Verifier ===")
+    print("=== [1/3] SQL & RLS Static Integrity Verifier ===")
     r1 = subprocess.run([sys.executable, str(ROOT / "scripts" / "verify_sql_migrations.py")])
     if r1.returncode != 0:
         return r1.returncode
 
+    env = os.environ.copy()
+    env["LLM_PROVIDER"] = "mock"
+
     print("\n=== [2/3] Core Engines, Security, Mastery, Chunker, OCR & 10 AI Corpus Scenarios ===")
-    r2 = subprocess.run([sys.executable, "-m", "unittest", "-v", str(BACKEND / "tests" / "test_core_engines_stdlib.py")])
+    r2 = subprocess.run(
+        [sys.executable, "-m", "unittest", "-v", str(BACKEND / "tests" / "test_core_engines_stdlib.py")],
+        env=env,
+    )
     if r2.returncode != 0:
         return r2.returncode
 
     print("\n=== [3/3] Multimodal Extensions (Excel XLSX, FFmpeg Audio/Video, Live Voice F-025) ===")
-    r3 = subprocess.run([sys.executable, "-m", "unittest", "-v", str(BACKEND / "tests" / "test_multimodal_extensions.py")])
+    r3 = subprocess.run(
+        [sys.executable, "-m", "unittest", "-v", str(BACKEND / "tests" / "test_multimodal_extensions.py")],
+        env=env,
+    )
     return r3.returncode
 
 

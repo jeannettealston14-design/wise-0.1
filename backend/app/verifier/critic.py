@@ -83,6 +83,7 @@ class VerifiedCitation:
     relevance_score: float
     extraction_confidence: Optional[float]
     uncertain_ocr_warning: bool = False
+    id: Optional[str] = None
 
 
 @dataclass
@@ -97,7 +98,10 @@ class VerificationResult:
 
 def _strip_accents(text: str) -> str:
     nfkd = unicodedata.normalize("NFKD", text or "")
-    return "".join(ch for ch in nfkd if not unicodedata.combining(ch))
+    return "".join(
+        ch for ch in nfkd
+        if not unicodedata.combining(ch) and unicodedata.category(ch) != "Cf"
+    )
 
 
 def detect_prompt_injection(text: str) -> bool:
@@ -170,8 +174,6 @@ class MinorStreamSafetyBuffer:
     def push(self, delta: str) -> List[str]:
         if self.blocked or not delta:
             return []
-        if not self.is_minor:
-            return [delta]
 
         self._buffer += delta
         emitted: List[str] = []
@@ -189,7 +191,7 @@ class MinorStreamSafetyBuffer:
 
             clause = self._buffer[:cut_idx]
             self._buffer = self._buffer[cut_idx:]
-            safe, screened = check_minor_clause_safety(clause)
+            safe, screened = verify_stream_clause(clause, is_minor=self.is_minor)
             if not safe:
                 self.blocked = True
                 self._buffer = ""
@@ -203,9 +205,7 @@ class MinorStreamSafetyBuffer:
             return []
         pending = self._buffer
         self._buffer = ""
-        if not self.is_minor:
-            return [pending]
-        safe, screened = check_minor_clause_safety(pending)
+        safe, screened = verify_stream_clause(pending, is_minor=self.is_minor)
         if not safe:
             self.blocked = True
             return []

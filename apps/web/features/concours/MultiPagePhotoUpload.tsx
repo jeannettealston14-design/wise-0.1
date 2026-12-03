@@ -3,7 +3,7 @@
 import React, { useState } from 'react';
 import { ImagePlus, Trash2 } from 'lucide-react';
 import { Alert, Badge, Button, Card } from '@/components/ui';
-import { API_BASE, type UserSession } from '@/lib/api';
+import { apiFetch, type UserSession } from '@/lib/api';
 
 export const MAX_COPY_PAGES = 8;
 const MAX_IMAGE_BYTES = 8 * 1024 * 1024;
@@ -42,7 +42,7 @@ export function MultiPagePhotoUpload({
 
     setBusy(true);
     try {
-      let nextIndex = pages.length + 1;
+      let nextIndex = Math.max(0, ...pages.map((p) => p.pageIndex)) + 1;
       for (const file of incoming) {
         if (!ALLOWED_MIME_TYPES.has(file.type)) {
           throw new Error(`Format refusé pour « ${file.name} » : PNG, JPEG ou WebP requis.`);
@@ -55,15 +55,12 @@ export function MultiPagePhotoUpload({
         form.append('page_index', String(nextIndex));
         form.append('file', file);
 
-        const resp = await fetch(`${API_BASE}/compositions/${compositionId}/pages`, {
+        await apiFetch(`/compositions/${compositionId}/pages`, {
           method: 'POST',
-          headers: { Authorization: `Bearer ${session.access_token}` },
-          credentials: 'include',
+          token: session.access_token,
+          orgId: session.user.active_org_id,
           body: form,
         });
-        if (!resp.ok) {
-          throw new Error(`Échec upload page ${nextIndex} (HTTP ${resp.status}).`);
-        }
 
         const entry: UploadedCopyPage = {
           pageIndex: nextIndex,
@@ -110,7 +107,7 @@ export function MultiPagePhotoUpload({
             void handleFilesSelected(e.target.files);
             e.target.value = '';
           }}
-          className="block w-full text-xs text-ink file:mr-3 file:min-h-[44px] file:rounded-lg file:border-0 file:bg-brand-600 file:px-4 file:py-2 file:text-xs file:font-semibold file:text-white hover:file:bg-brand-700"
+          className="block w-full text-xs text-ink file:mr-3 file:min-h-[44px] file:rounded-lg file:border-0 file:bg-[var(--wise-accent)] file:px-4 file:py-2 file:text-xs file:font-semibold file:text-[var(--wise-on-accent)] hover:file:bg-[var(--wise-accent-hover)]"
         />
       </label>
 

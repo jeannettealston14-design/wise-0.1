@@ -12,6 +12,7 @@ from fastapi import APIRouter, Depends, Header, HTTPException, status
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
+from app.cas.engine import extract_cag_computation_block
 from app.core.config import get_settings
 from app.core.db import db_transaction
 from app.core.observability import metrics
@@ -22,13 +23,16 @@ from app.orchestrator.router import (
     MinorConsentBlockedError,
     PreparedTutorTurn,
     QuotaExceededError,
+    apply_web_search_complement,
     check_monthly_ai_budget,
     execute_tutor_generation,
     finalize_tutor_turn,
+    format_cognitive_brief_for_prompt,
     prepare_tutor_turn,
 )
 from app.tutor.llm_gateway import (
     LLMProviderUnavailableError,
+    _resolve_gemini_interaction_model,
     stream_pedagogical_reply,
     stream_text_chunks,
 )
@@ -39,6 +43,7 @@ from app.verifier.critic import (
     INSUFFICIENT_SUPPORT_MESSAGE,
     MINOR_SAFETY_FALLBACK_MESSAGE,
     MinorStreamSafetyBuffer,
+    VerificationResult,
     compute_operational_evidence_score,
     detect_distress,
     verify_and_ground_response,
@@ -87,6 +92,7 @@ class SendMessageRequest(BaseModel):
     resource_ids: Optional[List[str]] = None
     explicit_version_id: Optional[str] = None
     support_only: bool = True
+    allow_web_search: bool = False
 
 
 class FlagCitationRequest(BaseModel):
@@ -223,6 +229,7 @@ def _prepare_turn_tx1(
                 resource_ids=payload.resource_ids,
                 explicit_version_id=payload.explicit_version_id,
                 support_only=payload.support_only,
+                allow_web_search=payload.allow_web_search,
                 check_budget=False,
             )
     except MinorConsentBlockedError as exc:
@@ -281,8 +288,10 @@ def send_message(
         "prompt_injection_detected": outcome.prompt_injection_detected,
         "warnings": outcome.warnings,
         "correlation_id": outcome.correlation_id,
+        "web_sources": outcome.web_sources,
         "citations": [
             {
+                "id": c.id,
                 "source_block_id": c.source_block_id,
                 "resource_id": c.resource_id,
                 "resource_version_id": c.resource_version_id,
@@ -326,29 +335,38 @@ def send_message_sse(
             # Emit SSE comment heartbeat immediately so headers/first byte flush without blocking on LLM
             yield ": heartbeat\n\n"
 
-            usable_cands = [
-                c for c in prepared.candidates
-                if c.extraction_confidence is not None and c.extraction_confidence >= 0.70
-            ]
-            prelim_score = compute_operational_evidence_score(prepared.user_content, prepared.candidates)
-            if not prepared.candidates:
-                prelim_decision = "no_source"
-            elif not usable_cands or (prelim_score < 0.60 and prepared.support_only):
-                prelim_decision = "insufficient_support"
-            elif prelim_score < 0.80:
-                prelim_decision = "cautious"
+            is_distress = detect_distress(prepared.user_content)
+            if is_distress:
+                prelim_score = 0.0
+                prelim_decision = "safety_refusal"
+                eff_provider = "safety-critic"
+                eff_model = "distress-guard"
+                is_sim = True
             else:
-                prelim_decision = "direct"
+                usable_cands = [
+                    c for c in prepared.candidates
+                    if c.extraction_confidence is not None and c.extraction_confidence >= 0.70
+                ]
+                prelim_score = compute_operational_evidence_score(prepared.user_content, prepared.candidates)
+                if not prepared.candidates:
+                    prelim_decision = "no_source"
+                elif not usable_cands or (prelim_score < 0.60 and prepared.support_only):
+                    prelim_decision = "insufficient_support"
+                elif prelim_score < 0.80:
+                    prelim_decision = "cautious"
+                else:
+                    prelim_decision = "direct"
 
-            eff_provider = settings.effective_llm_provider
-            eff_model = (
-                settings.gemini_chat_model
-                if eff_provider == "gemini"
-                else (settings.openai_chat_model if eff_provider == "openai" else "mock-pedagogical-v2-deterministic")
-            )
-            if prelim_decision in ("no_source", "insufficient_support"):
-                eff_provider = "deterministic-fallback"
-                eff_model = "no-source-fallback"
+                eff_provider = settings.effective_llm_provider
+                eff_model = (
+                    _resolve_gemini_interaction_model(settings.gemini_chat_model)
+                    if eff_provider == "gemini"
+                    else (settings.openai_chat_model if eff_provider == "openai" else "mock-pedagogical-v2-deterministic")
+                )
+                if prelim_decision in ("no_source", "insufficient_support"):
+                    eff_provider = "deterministic-fallback"
+                    eff_model = "no-source-fallback"
+                is_sim = eff_provider in ("mock-pedagogical-v2", "deterministic-fallback")
 
             meta = {
                 "user_message_id": prepared.user_message_id,
@@ -358,7 +376,7 @@ def send_message_sse(
                 "evidence_score": prelim_score,
                 "provider": eff_provider,
                 "model_name": eff_model,
-                "is_simulated": (eff_provider in ("mock-pedagogical-v2", "deterministic-fallback")),
+                "is_simulated": is_sim,
                 "correlation_id": prepared.correlation_id,
                 "resumed_from_event_id": last_event_id,
             }
@@ -366,9 +384,10 @@ def send_message_sse(
             seq += 1
 
             llm_res = None
-            if detect_distress(prepared.user_content):
+            safety_buffer = MinorStreamSafetyBuffer(is_minor=prepared.is_minor_account)
+            if is_distress:
                 draft_text = DISTRESS_SAFE_RESPONSE
-                cited_ids = []
+                cited_ids: List[str] = []
                 for piece in stream_text_chunks(draft_text):
                     yield f"id: {stream_id}-{seq}\nevent: token\ndata: {json.dumps({'text': piece}, ensure_ascii=False)}\n\n"
                     seq += 1
@@ -381,7 +400,7 @@ def send_message_sse(
                 cost_usd = 0.0
             elif prelim_decision == "no_source":
                 draft_text = HONEST_FALLBACK_MESSAGE
-                cited_ids: List[str] = []
+                cited_ids = []
                 for piece in stream_text_chunks(draft_text):
                     yield f"id: {stream_id}-{seq}\nevent: token\ndata: {json.dumps({'text': piece}, ensure_ascii=False)}\n\n"
                     seq += 1
@@ -414,7 +433,9 @@ def send_message_sse(
                     seq += 1
 
                 system_prompt = build_system_prompt(prepared.mode, education_level=prepared.education_level)
-                safety_buffer = MinorStreamSafetyBuffer(is_minor=prepared.is_minor_account)
+                formatted_brief = format_cognitive_brief_for_prompt(prepared.cognitive_brief_prompt)
+                if formatted_brief:
+                    system_prompt = f"{system_prompt}\n\n{formatted_brief}"
                 for ev in stream_pedagogical_reply(
                     system_prompt=system_prompt,
                     user_query=prepared.user_content,
@@ -479,13 +500,69 @@ def send_message_sse(
                 get_limiter().release_llm_slot()
                 prepared.slot_acquired = False
 
-            verification = verify_and_ground_response(
-                query=prepared.user_content,
-                draft_answer=draft_text,
-                candidates=prepared.candidates,
-                cited_block_ids=cited_ids,
-                support_only=prepared.support_only,
-            )
+            if is_distress or safety_buffer.blocked:
+                verification = VerificationResult(
+                    decision="safety_refusal",
+                    evidence_score=0.0,
+                    verified_answer=draft_text,
+                    citations=[],
+                    prompt_injection_detected=False,
+                    warnings=["Alerte sécurité déclenchée pendant la génération."],
+                )
+            else:
+                verification = verify_and_ground_response(
+                    query=prepared.user_content,
+                    draft_answer=draft_text,
+                    candidates=prepared.candidates,
+                    cited_block_ids=cited_ids,
+                    support_only=prepared.support_only,
+                )
+
+            if (
+                not is_distress
+                and not safety_buffer.blocked
+                and prepared.mode not in ("socratic", "guided_practice")
+            ):
+                cag = None
+                try:
+                    cag = extract_cag_computation_block(prepared.user_content)
+                except Exception:
+                    cag = None
+                if cag is not None and (
+                    not prepared.support_only
+                    or verification.decision not in ("insufficient_support", "no_source")
+                ):
+                    cag_section = (
+                        "\n\n---\n### Vérification symbolique pas-à-pas (CAS/CAG local)\n"
+                        f"{cag['markdown']}"
+                    )
+                    verification.verified_answer = f"{verification.verified_answer}{cag_section}"
+                    for piece in stream_text_chunks(cag_section):
+                        yield (
+                            f"id: {stream_id}-{seq}\nevent: token\n"
+                            f"data: {json.dumps({'text': piece}, ensure_ascii=False)}\n\n"
+                        )
+                        seq += 1
+
+            web_sources: List[dict] = []
+            if not is_distress and not safety_buffer.blocked:
+                web_sources, web_section = apply_web_search_complement(
+                    verification,
+                    query=prepared.user_content,
+                    subject=prepared.subject,
+                    education_level=prepared.education_level,
+                    is_minor_account=prepared.is_minor_account,
+                    allow_web_search=prepared.allow_web_search,
+                    support_only=prepared.support_only,
+                )
+                if web_section:
+                    for piece in stream_text_chunks(web_section):
+                        yield (
+                            f"id: {stream_id}-{seq}\nevent: token\n"
+                            f"data: {json.dumps({'text': piece}, ensure_ascii=False)}\n\n"
+                        )
+                        seq += 1
+
             generated = GeneratedTutorTurn(
                 verification=verification,
                 provider=provider,
@@ -495,12 +572,14 @@ def send_message_sse(
                 output_tokens=out_tok,
                 latency_ms=latency_ms,
                 estimated_cost_usd=cost_usd,
+                web_sources=web_sources,
             )
             with db_transaction(role="app_runtime", user_id=principal.user_id, org_id=principal.active_org_id) as conn:
                 outcome = finalize_tutor_turn(conn, prepared, generated)
 
             cits_payload = [
                 {
+                    "id": c.id,
                     "source_block_id": c.source_block_id,
                     "resource_id": c.resource_id,
                     "resource_version_id": c.resource_version_id,
@@ -516,12 +595,12 @@ def send_message_sse(
             ]
             yield (
                 f"id: {stream_id}-{seq}\nevent: citations\n"
-                f"data: {json.dumps({'assistant_message_id': outcome.assistant_message_id, 'decision': outcome.decision, 'evidence_score': outcome.evidence_score, 'citations': cits_payload, 'warnings': outcome.warnings}, ensure_ascii=False)}\n\n"
+                f"data: {json.dumps({'assistant_message_id': outcome.assistant_message_id, 'decision': outcome.decision, 'evidence_score': outcome.evidence_score, 'citations': cits_payload, 'web_sources': outcome.web_sources, 'warnings': outcome.warnings}, ensure_ascii=False)}\n\n"
             )
             seq += 1
             yield (
                 f"id: {stream_id}-{seq}\nevent: done\n"
-                f"data: {json.dumps({'status': 'complete', 'assistant_message_id': outcome.assistant_message_id}, ensure_ascii=False)}\n\n"
+                f"data: {json.dumps({'status': 'complete', 'assistant_message_id': outcome.assistant_message_id, 'web_sources': outcome.web_sources}, ensure_ascii=False)}\n\n"
             )
         except LLMProviderUnavailableError as exc:
             yield f"id: {stream_id}-{seq}\nevent: error\ndata: {json.dumps({'detail': str(exc), 'status_code': 503}, ensure_ascii=False)}\n\n"

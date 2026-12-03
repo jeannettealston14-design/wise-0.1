@@ -39,7 +39,7 @@ def test_table_counts_and_force_rls():
                 """
             )
             rows = cur.fetchall()
-            assert len(rows) == 45, f"Expected 45 tables (30 v1 + 7 v2 + 2 v2.0.1 + 6 v2.2), got {len(rows)}"
+            assert len(rows) == 49, f"Expected 49 tables (30 v1 + 7 v2 + 2 v2.0.1 + 6 v2.2 + 3 v2.4 + 1 v2.5), got {len(rows)}"
             for r in rows:
                 assert r["relrowsecurity"] is True, f"RLS disabled on {r['relname']}"
                 assert r["relforcerowsecurity"] is True, f"FORCE RLS disabled on {r['relname']}"
@@ -167,6 +167,12 @@ def test_v2_2_p0_rls_privilege_hardening_and_convergence_tables():
                 cur.execute("SELECT password_hash FROM users LIMIT 1")
             conn.rollback()
 
+    with db_transaction(role="app_runtime", user_id=user_a, org_id=org_a) as conn:
+        with conn.cursor() as cur:
+            with pytest.raises(psycopg.errors.InsufficientPrivilege):
+                cur.execute("SELECT correct_answer, explanation_md FROM exam_bank_questions LIMIT 1")
+            conn.rollback()
+
     # 2. Tenant/user RLS isolation on new 005 WISE tables
     with db_transaction(role="app_runtime", user_id=user_a, org_id=org_a) as conn:
         with conn.cursor() as cur:
@@ -193,6 +199,17 @@ def test_v2_2_p0_rls_privilege_hardening_and_convergence_tables():
                 """,
                 (org_a, user_a),
             )
+            cur.execute(
+                """
+                INSERT INTO active_recall_sessions (
+                    organization_id, user_id, mode, topic, learner_response_md, score_pct
+                )
+                VALUES (%s::uuid, %s::uuid, 'blurting', 'Photosynthèse', 'Chloroplastes et glucose.', 80)
+                RETURNING id
+                """,
+                (org_a, user_a),
+            )
+            recall_id = str(cur.fetchone()["id"])
 
     with db_transaction(role="app_runtime", user_id=user_b, org_id=org_b) as conn:
         with conn.cursor() as cur:
@@ -201,4 +218,6 @@ def test_v2_2_p0_rls_privilege_hardening_and_convergence_tables():
             cur.execute("SELECT id FROM composition_submission_pages WHERE composition_id = %s::uuid", (comp_id,))
             assert cur.fetchone() is None
             cur.execute("SELECT id FROM study_schedule_slots WHERE user_id = %s::uuid", (user_a,))
+            assert cur.fetchone() is None
+            cur.execute("SELECT id FROM active_recall_sessions WHERE id = %s::uuid", (recall_id,))
             assert cur.fetchone() is None

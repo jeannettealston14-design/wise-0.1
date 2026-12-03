@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Search } from 'lucide-react';
 import { Input, Modal } from '@/components/ui';
 
@@ -20,9 +20,12 @@ export interface CommandPaletteProps {
 export function CommandPalette({ open, items, onOpenChange }: CommandPaletteProps) {
   const [query, setQuery] = useState('');
   const [activeIndex, setActiveIndex] = useState(0);
+  const inputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
-    if (!open) {
+    if (open) {
+      inputRef.current?.focus();
+    } else {
       setQuery('');
       setActiveIndex(0);
     }
@@ -78,6 +81,7 @@ export function CommandPalette({ open, items, onOpenChange }: CommandPaletteProp
         <div className="flex items-center gap-2">
           <Search className="h-4 w-4 text-muted shrink-0" aria-hidden="true" />
           <Input
+            ref={inputRef}
             aria-label="Rechercher une commande ou un cours"
             value={query}
             onChange={(e) => {
@@ -86,7 +90,7 @@ export function CommandPalette({ open, items, onOpenChange }: CommandPaletteProp
             }}
             onKeyDown={handleKeyNav}
             placeholder="Tapez une commande (Tableau Live, Concours, FSRS...)"
-            className="flex-1"
+            wrapperClassName="flex-1"
           />
         </div>
 

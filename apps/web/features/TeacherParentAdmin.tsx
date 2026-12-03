@@ -30,8 +30,17 @@ interface GuardianConsent {
   consent_status: string;
 }
 
+interface GuardianLinkItem {
+  id: string;
+  guardian_user_id?: string;
+  learner_user_id?: string;
+  relationship_label?: string;
+  authorization_status: string;
+}
+
 interface GuardianLinksResponse {
   notice?: { summary?: string };
+  links?: GuardianLinkItem[];
   consents?: GuardianConsent[];
 }
 
@@ -293,6 +302,8 @@ export function TeacherSpace({
 export function ParentConsentSpace({ session }: { session: UserSession }) {
   const [data, setData] = useState<GuardianLinksResponse | null>(null);
   const [learnerEmail, setLearnerEmail] = useState('');
+  const [pendingLinkId, setPendingLinkId] = useState<string | null>(null);
+  const [confirmCode, setConfirmCode] = useState('');
   const [msg, setMsg] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -302,9 +313,10 @@ export function ParentConsentSpace({ session }: { session: UserSession }) {
     setError(null);
     const res = await apiFetch<GuardianLinksResponse>('/guardians/links', {
       token: session.access_token,
+      orgId: session.user.active_org_id,
     });
     setData(res);
-  }, [session.access_token]);
+  }, [session.access_token, session.user.active_org_id]);
 
   useEffect(() => {
     load().catch((err: unknown) => {
@@ -312,31 +324,82 @@ export function ParentConsentSpace({ session }: { session: UserSession }) {
     });
   }, [load]);
 
-  const linkAndGrant = async (e: React.FormEvent) => {
+  const requestGuardianLink = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
     setMsg(null);
     setBusy(true);
     try {
-      const link = await apiFetch<{ id: string }>('/guardians/links', {
+      const link = await apiFetch<{
+        id: string;
+        authorization_status?: string;
+        dev_confirm_code?: string;
+      }>('/guardians/links', {
         method: 'POST',
         token: session.access_token,
+        orgId: session.user.active_org_id,
         body: JSON.stringify({ learner_email: learnerEmail, relationship_label: 'parent' }),
+      });
+      if (link.authorization_status === 'active') {
+        await apiFetch('/guardians/consents', {
+          method: 'POST',
+          token: session.access_token,
+          orgId: session.user.active_org_id,
+          body: JSON.stringify({
+            learner_guardian_id: link.id,
+            consent_scope: 'all_required',
+            notice_version: 'v2.0-2026-11',
+          }),
+        });
+        setMsg('Lien actif et consentement parental vérifié enregistré.');
+        setPendingLinkId(null);
+        setConfirmCode('');
+        setLearnerEmail('');
+      } else {
+        setPendingLinkId(link.id);
+        setConfirmCode(link.dev_confirm_code || '');
+        setMsg(
+          'Étape 1/2 enregistrée : un code de confirmation a été envoyé à l’apprenant. Saisissez ce code pour activer le lien et accorder le consentement.'
+        );
+      }
+      await load();
+    } catch (err: unknown) {
+      setError(getErr(err, 'Échec de la création du lien responsable-apprenant.'));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const confirmLinkAndGrant = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!pendingLinkId || !confirmCode.trim()) return;
+    setError(null);
+    setMsg(null);
+    setBusy(true);
+    try {
+      await apiFetch(`/guardians/links/${pendingLinkId}/confirm`, {
+        method: 'POST',
+        token: session.access_token,
+        orgId: session.user.active_org_id,
+        body: JSON.stringify({ code: confirmCode.trim() }),
       });
       await apiFetch('/guardians/consents', {
         method: 'POST',
         token: session.access_token,
+        orgId: session.user.active_org_id,
         body: JSON.stringify({
-          learner_guardian_id: link.id,
+          learner_guardian_id: pendingLinkId,
           consent_scope: 'all_required',
           notice_version: 'v2.0-2026-11',
         }),
       });
-      setMsg('Lien activé et consentement parental vérifié enregistré.');
+      setMsg('Lien confirmé (F-017) et consentement parental vérifié enregistré.');
+      setPendingLinkId(null);
+      setConfirmCode('');
       setLearnerEmail('');
       await load();
     } catch (err: unknown) {
-      setError(getErr(err, "Échec de la création du lien ou de l'octroi du consentement."));
+      setError(getErr(err, 'Code de confirmation invalide ou échec d’activation du lien.'));
     } finally {
       setBusy(false);
     }
@@ -351,6 +414,7 @@ export function ParentConsentSpace({ session }: { session: UserSession }) {
       await apiFetch(`/guardians/consents/${pendingRevokeId}/revoke`, {
         method: 'POST',
         token: session.access_token,
+        orgId: session.user.active_org_id,
       });
       setPendingRevokeId(null);
       setMsg('Consentement révoqué immédiatement : les traitements IA du mineur sont bloqués.');
@@ -384,21 +448,69 @@ export function ParentConsentSpace({ session }: { session: UserSession }) {
       )}
 
       {(session.user.platform_role === 'guardian' || session.user.platform_role === 'admin') && (
-        <form onSubmit={linkAndGrant} className="flex flex-wrap gap-2 items-end">
-          <Input
-            label="E-mail du compte apprenant mineur"
-            srOnlyLabel
-            type="email"
-            required
-            value={learnerEmail}
-            onChange={(e) => setLearnerEmail(e.target.value)}
-            placeholder="E-mail du compte apprenant mineur"
-            wrapperClassName="flex-1 min-w-[220px]"
-          />
-          <Button type="submit" size="sm" isLoading={busy}>
-            Lier &amp; accorder le consentement
-          </Button>
-        </form>
+        <div className="space-y-3">
+          <form onSubmit={requestGuardianLink} className="flex flex-wrap gap-2 items-end">
+            <Input
+              label="E-mail du compte apprenant mineur"
+              srOnlyLabel
+              type="email"
+              required
+              value={learnerEmail}
+              onChange={(e) => setLearnerEmail(e.target.value)}
+              placeholder="E-mail du compte apprenant mineur"
+              wrapperClassName="flex-1 min-w-[220px]"
+            />
+            <Button type="submit" size="sm" isLoading={busy} className="min-h-[44px]">
+              1. Demander le lien parent-élève
+            </Button>
+          </form>
+
+          {pendingLinkId && (
+            <form
+              onSubmit={confirmLinkAndGrant}
+              className="rounded-xl border border-subtle bg-surface p-3 flex flex-wrap gap-2 items-end"
+            >
+              <Input
+                label="Code de confirmation du lien"
+                value={confirmCode}
+                onChange={(e) => setConfirmCode(e.target.value)}
+                placeholder="Saisir le code reçu par l'apprenant"
+                required
+                wrapperClassName="flex-1 min-w-[220px]"
+              />
+              <Button type="submit" size="sm" isLoading={busy} className="min-h-[44px]">
+                2. Confirmer le code &amp; accorder le consentement
+              </Button>
+            </form>
+          )}
+        </div>
+      )}
+
+      {(data?.links || []).some((l) => l.authorization_status === 'pending') && (
+        <div className="space-y-2">
+          <p className="text-xs font-semibold text-ink">Liens en attente de confirmation</p>
+          {(data?.links || [])
+            .filter((l) => l.authorization_status === 'pending')
+            .map((l) => (
+              <div
+                key={l.id}
+                className="rounded-xl border border-subtle p-3 flex flex-wrap items-center justify-between gap-2 text-xs"
+              >
+                <span>
+                  Lien {l.id} ({l.relationship_label || 'parent'}) — en attente
+                </span>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={() => setPendingLinkId(l.id)}
+                  className="min-h-[44px]"
+                >
+                  Saisir le code
+                </Button>
+              </div>
+            ))}
+        </div>
       )}
 
       <div className="space-y-2">

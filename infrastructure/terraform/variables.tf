@@ -54,7 +54,7 @@ variable "api_cpu" {
 
 variable "api_memory" {
   type        = number
-  default     = 1024
+  default     = 2048
   description = "Fargate memory (MiB) for API tasks."
 }
 
@@ -66,7 +66,7 @@ variable "worker_cpu" {
 
 variable "worker_memory" {
   type        = number
-  default     = 2048
+  default     = 4096
   description = "Fargate memory (MiB) for multimodal ingestion worker tasks."
 }
 
@@ -132,12 +132,48 @@ variable "web_max_capacity" {
 
 variable "api_image_tag" {
   type        = string
-  default     = "v2.2.0"
+  default     = "v2.5.1"
   description = "Immutable container image tag for API and Worker ECR images."
 }
 
 variable "web_image_tag" {
   type        = string
-  default     = "v2.2.0"
+  default     = "v2.5.1"
   description = "Immutable container image tag for Web ECR image."
+}
+
+variable "clamav_image" {
+  type        = string
+  default     = "clamav/clamav-debian:1.4"
+  description = "Container image for ClamAV sidecar daemon."
+}
+
+variable "clamav_host" {
+  type        = string
+  default     = "127.0.0.1"
+  description = "ClamAV clamd host reachable by API and Worker tasks."
+}
+
+variable "llm_provider" {
+  type        = string
+  default     = "auto"
+  description = "Configured LLM provider mode (auto | gemini | openai)."
+}
+
+variable "smtp_host" {
+  type        = string
+  default     = ""
+  description = "SMTP relay host for transactional notifications."
+}
+
+variable "smtp_port" {
+  type        = number
+  default     = 587
+  description = "SMTP relay port."
+}
+
+variable "smtp_from" {
+  type        = string
+  default     = "noreply@agent-pedagogique.example.com"
+  description = "Sender address for transactional emails."
 }

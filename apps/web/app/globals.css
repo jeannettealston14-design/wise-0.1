@@ -19,20 +19,171 @@
   --wise-t3: oklch(0.4386 0.0446 258.33);
   --wise-t4: oklch(0.5647 0.0438 257.92);
 
+  /* Brand & Chouette 3D Tokens */
   --wise-cobalt: oklch(0.6005 0.1962 257.10);
   --wise-cobalt-deep: oklch(0.5104 0.2005 260.32);
+  --wise-cobalt-highlight: oklch(0.705 0.175 253.5);
+  --wise-cobalt-mid: oklch(0.585 0.198 257.5);
+  --wise-cobalt-shadow: oklch(0.415 0.185 262.0);
   --wise-amber: oklch(0.7837 0.1587 72.99);
+  --wise-amber-highlight: oklch(0.865 0.145 78.0);
+  --wise-amber-deep: oklch(0.645 0.165 65.0);
   --wise-cyan: oklch(0.7535 0.1390 232.66);
+  --wise-owl-night: oklch(0.1814 0.0506 267.18);
+  --wise-owl-belly: oklch(0.2266 0.0602 266.50);
+  --wise-owl-pupil: oklch(0.9753 0.0074 260.73);
+  --wise-owl-eye-bg: oklch(0.1814 0.0506 267.18);
+  --wise-owl-shine: oklch(0.985 0.008 240.0);
 
+  --wise-swatch-ocean: oklch(0.6005 0.1962 257.10);
+  --wise-swatch-violet: oklch(0.4917 0.2115 284.26);
+  --wise-swatch-mint: oklch(0.6000 0.1200 175.00);
+  --wise-swatch-coral: oklch(0.5700 0.2100 18.00);
+  --wise-swatch-amber: oklch(0.6800 0.1600 62.00);
+
+  /* Semantic Palette & Alert/Badge Tokens (WCAG AA/AAA) */
   --wise-success: oklch(0.48 0.13 160);
+  --wise-success-hover: oklch(0.42 0.13 160);
+  --wise-on-success: oklch(1 0 0);
   --wise-warning: oklch(0.53 0.14 68);
   --wise-danger: oklch(0.51 0.19 25);
+  --wise-danger-hover: oklch(0.45 0.19 25);
+  --wise-on-danger: oklch(1 0 0);
+
+  --wise-info-bg: oklch(0.955 0.025 258);
+  --wise-info-border: oklch(0.84 0.075 258);
+  --wise-info-text: oklch(0.33 0.14 260);
+
+  --wise-success-bg: oklch(0.958 0.032 162);
+  --wise-success-border: oklch(0.82 0.085 162);
+  --wise-success-text: oklch(0.31 0.115 162);
+
+  --wise-warning-bg: oklch(0.962 0.042 82);
+  --wise-warning-border: oklch(0.82 0.115 76);
+  --wise-warning-text: oklch(0.34 0.11 62);
+
+  --wise-danger-bg: oklch(0.958 0.032 24);
+  --wise-danger-border: oklch(0.83 0.095 24);
+  --wise-danger-text: oklch(0.35 0.155 24);
+
+  --wise-purple-bg: oklch(0.958 0.032 295);
+  --wise-purple-border: oklch(0.84 0.085 295);
+  --wise-purple-text: oklch(0.34 0.155 295);
+
+  /* Palette cohérente élévation 8 tons doux & homogènes (Clair : blanc cassé, vert, jaune, rose, orange, bleu, violet mat sans dégradé, noir carbone doux) */
+  --wise-tile-cream-bg: oklch(0.975 0.010 92);
+  --wise-tile-cream-ink: oklch(0.22 0.032 90);
+  --wise-tile-cream-border: oklch(0.875 0.018 92);
+  --wise-tile-cream-dot: oklch(0.52 0.025 90);
+
+  --wise-tile-lime-bg: oklch(0.942 0.064 138);
+  --wise-tile-lime-ink: oklch(0.24 0.078 140);
+  --wise-tile-lime-border: oklch(0.838 0.092 140);
+  --wise-tile-lime-dot: oklch(0.55 0.132 142);
+
+  --wise-tile-yellow-bg: oklch(0.954 0.062 95);
+  --wise-tile-yellow-ink: oklch(0.26 0.068 85);
+  --wise-tile-yellow-border: oklch(0.855 0.090 92);
+  --wise-tile-yellow-dot: oklch(0.67 0.132 88);
+
+  --wise-tile-rose-bg: oklch(0.946 0.046 350);
+  --wise-tile-rose-ink: oklch(0.28 0.105 348);
+  --wise-tile-rose-border: oklch(0.852 0.076 350);
+  --wise-tile-rose-dot: oklch(0.59 0.132 350);
+
+  --wise-tile-orange-bg: oklch(0.946 0.058 50);
+  --wise-tile-orange-ink: oklch(0.28 0.102 44);
+  --wise-tile-orange-border: oklch(0.848 0.088 48);
+  --wise-tile-orange-dot: oklch(0.61 0.140 46);
+
+  --wise-tile-sky-bg: oklch(0.944 0.046 238);
+  --wise-tile-sky-ink: oklch(0.26 0.098 245);
+  --wise-tile-sky-border: oklch(0.842 0.076 240);
+  --wise-tile-sky-dot: oklch(0.55 0.142 244);
+
+  --wise-tile-violet-bg: oklch(0.946 0.042 292);
+  --wise-tile-violet-ink: oklch(0.28 0.102 292);
+  --wise-tile-violet-border: oklch(0.850 0.074 292);
+  --wise-tile-violet-dot: oklch(0.55 0.125 292);
+
+  --wise-tile-mono-bg: oklch(0.235 0.024 265);
+  --wise-tile-mono-ink: oklch(0.97 0.006 260);
+  --wise-tile-mono-border: oklch(0.32 0.032 265);
+  --wise-tile-mono-dot: oklch(0.76 0.018 262);
+
+  /* Dark Mode Elevation Bento Tokens (Mode Clair : blocs chromatiques équilibrés et lumineux) */
+  --wise-bento-lime-bg: oklch(0.875 0.162 124);
+  --wise-bento-lime-ink: oklch(0.17 0.035 128);
+  --wise-bento-lime-border: oklch(0.77 0.155 124);
+  --wise-bento-lime-glow: oklch(0.74 0.16 124 / 0.24);
+
+  --wise-bento-cream-bg: oklch(0.978 0.008 92);
+  --wise-bento-cream-ink: oklch(0.175 0.025 265);
+  --wise-bento-cream-border: oklch(0.87 0.015 92);
+  --wise-bento-cream-glow: oklch(0.45 0.02 265 / 0.12);
+
+  --wise-bento-yellow-bg: oklch(0.90 0.138 92);
+  --wise-bento-yellow-ink: oklch(0.18 0.036 80);
+  --wise-bento-yellow-border: oklch(0.80 0.135 90);
+  --wise-bento-yellow-glow: oklch(0.76 0.14 90 / 0.24);
+
+  --wise-bento-orange-bg: oklch(0.865 0.105 50);
+  --wise-bento-orange-ink: oklch(0.18 0.042 42);
+  --wise-bento-orange-border: oklch(0.77 0.115 48);
+  --wise-bento-orange-glow: oklch(0.70 0.14 48 / 0.22);
+
+  --wise-bento-sky-bg: oklch(0.875 0.088 238);
+  --wise-bento-sky-ink: oklch(0.175 0.045 246);
+  --wise-bento-sky-border: oklch(0.77 0.105 238);
+  --wise-bento-sky-glow: oklch(0.68 0.14 240 / 0.22);
+
+  --wise-bento-rose-bg: oklch(0.89 0.075 348);
+  --wise-bento-rose-ink: oklch(0.185 0.048 346);
+  --wise-bento-rose-border: oklch(0.79 0.095 348);
+  --wise-bento-rose-glow: oklch(0.70 0.12 348 / 0.20);
+
+  --wise-bento-violet-bg: oklch(0.885 0.072 292);
+  --wise-bento-violet-ink: oklch(0.185 0.048 292);
+  --wise-bento-violet-border: oklch(0.785 0.092 292);
+  --wise-bento-violet-glow: oklch(0.66 0.11 292 / 0.20);
+
+  --wise-bento-mono-bg: oklch(0.215 0.025 266);
+  --wise-bento-mono-ink: oklch(0.97 0.006 260);
+  --wise-bento-mono-border: oklch(0.35 0.036 266);
+  --wise-bento-mono-glow: oklch(0.18 0.03 266 / 0.28);
+
+  /* Glassmorphism 2.0 & Veluno Elevation Tokens */
+  --wise-glass-bg: oklch(0.992 0.004 260 / 0.84);
+  --wise-glass-bg-strong: oklch(1 0 0 / 0.95);
+  --wise-glass-specular: oklch(1 0 0 / 0.56);
+  --wise-glass-tint: color-mix(in oklch, var(--wise-accent) 6%, transparent);
+  --wise-veluno-specular: oklch(1 0 0 / 0.78);
+  --wise-veluno-sheen: oklch(0.6005 0.1962 257.10 / 0.03);
+  --wise-backdrop-scrim: oklch(0.14 0.03 265 / 0.56);
+
+  --wise-spotlight-color: oklch(0.6005 0.1962 257.10 / 0.14);
+  --wise-grid-dot: oklch(0.45 0.04 265 / 0.18);
+  --wise-aurora-a: oklch(0.6005 0.1962 257.10 / 0.12);
+  --wise-aurora-b: oklch(0.76 0.135 190 / 0.10);
+  --wise-aurora-c: oklch(0.84 0.14 82 / 0.11);
 
   --wise-shadow-1: 0 1px 2px oklch(0.18 0.04 265 / 0.06);
   --wise-shadow-2: 0 4px 12px -2px oklch(0.18 0.04 265 / 0.08), 0 1px 2px oklch(0.18 0.04 265 / 0.05);
   --wise-shadow-3: 0 12px 28px -6px oklch(0.18 0.04 265 / 0.14);
+  --wise-elev-hover-shadow: inset 0 1px 0 oklch(1 0 0 / 0.88), 0 10px 24px -6px oklch(0.18 0.04 265 / 0.12), 0 2px 6px oklch(0.18 0.04 265 / 0.06);
+
+  /* Motion Frequency & Curves (Design Engineering v3.1) */
+  --wise-dur-high: 95ms;
+  --wise-dur-medium: 200ms;
+  --wise-dur-low: 420ms;
+  --wise-dur: var(--wise-dur-medium);
+  --wise-ease-spring: cubic-bezier(0.22, 1, 0.36, 1);
+  --wise-ease-elastic: cubic-bezier(0.22, 1.38, 0.36, 1);
 
   --wise-scale: 1;
+  --wise-font-display: 'Plus Jakarta Sans', 'Satoshi', 'Avenir Next', 'Segoe UI', system-ui, sans-serif;
+  --wise-font-sans: 'Inter', 'Plus Jakarta Sans', system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  --wise-font-mono: 'JetBrains Mono', 'Cascadia Code', ui-monospace, SFMono-Regular, Menlo, monospace;
   --wise-r-outer: 24px;
   --wise-r-inner: 15px;
   --wise-r-control: 14px;
@@ -52,7 +203,7 @@
   --wise-accent-hover: oklch(0.455 0.195 260.32);
   --wise-accent-text: oklch(0.44 0.195 260.32);
   --wise-accent-subtle: oklch(0.5104 0.2005 260.32 / 0.10);
-  --wise-on-accent: #ffffff;
+  --wise-on-accent: oklch(1 0 0);
 
   /* Compatibility aliases for Tailwind / legacy components */
   --bg-surface: var(--wise-s0);
@@ -85,19 +236,151 @@
   --wise-t3: oklch(0.7627 0.0556 260.61);
   --wise-t4: oklch(0.6050 0.0697 262.20);
 
+  /* Chouette 3D Dark Mode Elevation Tokens */
+  --wise-cobalt-highlight: oklch(0.735 0.172 252.0);
+  --wise-cobalt-mid: oklch(0.605 0.196 257.1);
+  --wise-cobalt-shadow: oklch(0.430 0.182 262.5);
+  --wise-amber-highlight: oklch(0.875 0.145 79.0);
+  --wise-amber-deep: oklch(0.665 0.165 66.0);
+  --wise-owl-eye-bg: oklch(0.145 0.045 267.5);
+  --wise-owl-shine: oklch(0.99 0.005 235.0);
+
+  /* Semantic Palette & Alert/Badge Tokens (Dark Mode Elevation) */
   --wise-success: oklch(0.72 0.16 160);
+  --wise-success-hover: oklch(0.77 0.15 160);
+  --wise-on-success: var(--wise-owl-night);
   --wise-warning: oklch(0.82 0.16 78);
   --wise-danger: oklch(0.72 0.18 22);
+  --wise-danger-hover: oklch(0.77 0.16 22);
+  --wise-on-danger: var(--wise-owl-night);
+
+  --wise-info-bg: oklch(0.275 0.075 260);
+  --wise-info-border: oklch(0.46 0.13 258);
+  --wise-info-text: oklch(0.88 0.075 256);
+
+  --wise-success-bg: oklch(0.27 0.068 164);
+  --wise-success-border: oklch(0.47 0.12 162);
+  --wise-success-text: oklch(0.88 0.10 162);
+
+  --wise-warning-bg: oklch(0.285 0.068 74);
+  --wise-warning-border: oklch(0.52 0.125 74);
+  --wise-warning-text: oklch(0.90 0.105 80);
+
+  --wise-danger-bg: oklch(0.275 0.082 22);
+  --wise-danger-border: oklch(0.49 0.145 22);
+  --wise-danger-text: oklch(0.88 0.095 22);
+
+  --wise-purple-bg: oklch(0.275 0.082 295);
+  --wise-purple-border: oklch(0.48 0.135 295);
+  --wise-purple-text: oklch(0.88 0.095 295);
+
+  /* Palette cohérente Dark Mode Elevation 8 tons doux (>= 7:1, zéro dégradé violet) */
+  --wise-tile-cream-bg: oklch(0.32 0.018 92);
+  --wise-tile-cream-ink: oklch(0.96 0.016 92);
+  --wise-tile-cream-border: oklch(0.47 0.026 92);
+  --wise-tile-cream-dot: oklch(0.86 0.022 92);
+
+  --wise-tile-lime-bg: oklch(0.284 0.056 138);
+  --wise-tile-lime-ink: oklch(0.91 0.105 134);
+  --wise-tile-lime-border: oklch(0.43 0.090 138);
+  --wise-tile-lime-dot: oklch(0.75 0.132 136);
+
+  --wise-tile-yellow-bg: oklch(0.295 0.052 94);
+  --wise-tile-yellow-ink: oklch(0.925 0.095 92);
+  --wise-tile-yellow-border: oklch(0.46 0.088 92);
+  --wise-tile-yellow-dot: oklch(0.81 0.125 90);
+
+  --wise-tile-rose-bg: oklch(0.288 0.056 348);
+  --wise-tile-rose-ink: oklch(0.905 0.082 350);
+  --wise-tile-rose-border: oklch(0.44 0.090 348);
+  --wise-tile-rose-dot: oklch(0.75 0.120 350);
+
+  --wise-tile-orange-bg: oklch(0.290 0.058 46);
+  --wise-tile-orange-ink: oklch(0.91 0.095 50);
+  --wise-tile-orange-border: oklch(0.45 0.094 46);
+  --wise-tile-orange-dot: oklch(0.76 0.130 48);
+
+  --wise-tile-sky-bg: oklch(0.286 0.056 242);
+  --wise-tile-sky-ink: oklch(0.905 0.082 236);
+  --wise-tile-sky-border: oklch(0.435 0.090 242);
+  --wise-tile-sky-dot: oklch(0.74 0.128 238);
+
+  --wise-tile-violet-bg: oklch(0.286 0.054 292);
+  --wise-tile-violet-ink: oklch(0.905 0.080 292);
+  --wise-tile-violet-border: oklch(0.44 0.088 292);
+  --wise-tile-violet-dot: oklch(0.74 0.118 292);
+
+  --wise-tile-mono-bg: oklch(0.155 0.026 266);
+  --wise-tile-mono-ink: oklch(0.955 0.010 260);
+  --wise-tile-mono-border: oklch(0.38 0.045 266);
+  --wise-tile-mono-dot: oklch(0.84 0.018 262);
+
+  /* Dark Mode Elevation Bento Tokens (Mode Sombre : contraste lumineux & profondeur) */
+  --wise-bento-lime-bg: oklch(0.855 0.185 123);
+  --wise-bento-lime-ink: oklch(0.16 0.035 128);
+  --wise-bento-lime-border: oklch(0.91 0.16 123);
+  --wise-bento-lime-glow: oklch(0.82 0.185 123 / 0.26);
+
+  --wise-bento-cream-bg: oklch(0.955 0.009 92);
+  --wise-bento-cream-ink: oklch(0.165 0.026 265);
+  --wise-bento-cream-border: oklch(0.99 0.005 92);
+  --wise-bento-cream-glow: oklch(0.95 0.01 92 / 0.18);
+
+  --wise-bento-yellow-bg: oklch(0.885 0.155 92);
+  --wise-bento-yellow-ink: oklch(0.17 0.036 82);
+  --wise-bento-yellow-border: oklch(0.93 0.135 92);
+  --wise-bento-yellow-glow: oklch(0.86 0.155 92 / 0.26);
+
+  --wise-bento-orange-bg: oklch(0.735 0.155 48);
+  --wise-bento-orange-ink: oklch(0.16 0.038 40);
+  --wise-bento-orange-border: oklch(0.82 0.135 50);
+  --wise-bento-orange-glow: oklch(0.72 0.16 48 / 0.28);
+
+  --wise-bento-sky-bg: oklch(0.745 0.135 236);
+  --wise-bento-sky-ink: oklch(0.16 0.042 246);
+  --wise-bento-sky-border: oklch(0.83 0.115 236);
+  --wise-bento-sky-glow: oklch(0.72 0.145 236 / 0.28);
+
+  --wise-bento-rose-bg: oklch(0.815 0.108 346);
+  --wise-bento-rose-ink: oklch(0.17 0.045 346);
+  --wise-bento-rose-border: oklch(0.88 0.09 348);
+  --wise-bento-rose-glow: oklch(0.78 0.115 346 / 0.25);
+
+  --wise-bento-violet-bg: oklch(0.795 0.096 292);
+  --wise-bento-violet-ink: oklch(0.17 0.045 292);
+  --wise-bento-violet-border: oklch(0.865 0.082 292);
+  --wise-bento-violet-glow: oklch(0.76 0.10 292 / 0.24);
+
+  --wise-bento-mono-bg: oklch(0.22 0.028 266);
+  --wise-bento-mono-ink: oklch(0.97 0.006 260);
+  --wise-bento-mono-border: oklch(0.40 0.045 266);
+  --wise-bento-mono-glow: oklch(0.55 0.06 266 / 0.22);
+
+  /* Glassmorphism 2.0 & Veluno Dark Mode Elevation */
+  --wise-glass-bg: oklch(0.245 0.064 266.2 / 0.80);
+  --wise-glass-bg-strong: oklch(0.2266 0.0602 266.50 / 0.95);
+  --wise-glass-specular: oklch(1 0 0 / 0.11);
+  --wise-glass-tint: color-mix(in oklch, var(--wise-accent) 12%, transparent);
+  --wise-veluno-specular: oklch(1 0 0 / 0.08);
+  --wise-veluno-sheen: oklch(1 0 0 / 0.03);
+  --wise-backdrop-scrim: oklch(0.06 0.025 267 / 0.72);
+
+  --wise-spotlight-color: oklch(0.88 0.08 240 / 0.16);
+  --wise-grid-dot: oklch(0.75 0.05 260 / 0.14);
+  --wise-aurora-a: oklch(0.6005 0.1962 257.10 / 0.18);
+  --wise-aurora-b: oklch(0.72 0.14 190 / 0.12);
+  --wise-aurora-c: oklch(0.82 0.14 82 / 0.11);
 
   --wise-shadow-1: inset 0 1px 0 oklch(1 0 0 / 0.04), 0 1px 2px oklch(0.05 0.02 267 / 0.35);
   --wise-shadow-2: inset 0 1px 0 oklch(1 0 0 / 0.06), 0 8px 20px -4px oklch(0.05 0.02 267 / 0.45);
   --wise-shadow-3: inset 0 1px 0 oklch(1 0 0 / 0.08), 0 16px 36px -8px oklch(0.04 0.02 267 / 0.60);
+  --wise-elev-hover-shadow: inset 0 1px 0 oklch(1 0 0 / 0.12), 0 14px 32px -8px oklch(0.04 0.02 267 / 0.58), 0 2px 6px oklch(0.04 0.02 267 / 0.35);
 
   --wise-accent: oklch(0.485 0.205 260.32);
   --wise-accent-hover: oklch(0.435 0.195 260.32);
-  --wise-accent-text: oklch(0.75 0.145 253.31);
+  --wise-accent-text: oklch(0.79 0.135 253.31);
   --wise-accent-subtle: oklch(0.6005 0.1962 257.10 / 0.18);
-  --wise-on-accent: #ffffff;
+  --wise-on-accent: oklch(1 0 0);
 }
 
 /* Accents live */
@@ -106,15 +389,15 @@
   --wise-accent-hover: oklch(0.435 0.195 260.32);
   --wise-accent-text: oklch(0.44 0.195 260.32);
   --wise-accent-subtle: oklch(0.5104 0.2005 260.32 / 0.10);
-  --wise-on-accent: #ffffff;
+  --wise-on-accent: oklch(1 0 0);
 }
 :root.dark[data-accent="ocean"],
 :root[data-theme="dark"][data-accent="ocean"] {
   --wise-accent: oklch(0.485 0.205 260.32);
   --wise-accent-hover: oklch(0.435 0.195 260.32);
-  --wise-accent-text: oklch(0.75 0.145 253.31);
+  --wise-accent-text: oklch(0.79 0.135 253.31);
   --wise-accent-subtle: oklch(0.6005 0.1962 257.10 / 0.18);
-  --wise-on-accent: #ffffff;
+  --wise-on-accent: oklch(1 0 0);
 }
 
 :root[data-accent="violet"] {
@@ -122,15 +405,15 @@
   --wise-accent-hover: oklch(0.43 0.205 284.26);
   --wise-accent-text: oklch(0.45 0.205 284.26);
   --wise-accent-subtle: oklch(0.4917 0.2115 284.26 / 0.10);
-  --wise-on-accent: #ffffff;
+  --wise-on-accent: oklch(1 0 0);
 }
 :root.dark[data-accent="violet"],
 :root[data-theme="dark"][data-accent="violet"] {
   --wise-accent: oklch(0.48 0.20 288);
   --wise-accent-hover: oklch(0.43 0.195 288);
-  --wise-accent-text: oklch(0.76 0.145 293.54);
+  --wise-accent-text: oklch(0.80 0.135 293.54);
   --wise-accent-subtle: oklch(0.63 0.175 290 / 0.18);
-  --wise-on-accent: #ffffff;
+  --wise-on-accent: oklch(1 0 0);
 }
 
 :root[data-accent="mint"] {
@@ -138,15 +421,15 @@
   --wise-accent-hover: oklch(0.42 0.088 171.19);
   --wise-accent-text: oklch(0.43 0.09 171.19);
   --wise-accent-subtle: oklch(0.4735 0.0914 171.19 / 0.10);
-  --wise-on-accent: #ffffff;
+  --wise-on-accent: oklch(1 0 0);
 }
 :root.dark[data-accent="mint"],
 :root[data-theme="dark"][data-accent="mint"] {
   --wise-accent: oklch(0.72 0.14 163.22);
   --wise-accent-hover: oklch(0.77 0.145 163.22);
-  --wise-accent-text: oklch(0.79 0.145 163.22);
+  --wise-accent-text: oklch(0.82 0.135 163.22);
   --wise-accent-subtle: oklch(0.70 0.145 163.22 / 0.18);
-  --wise-on-accent: #081028;
+  --wise-on-accent: oklch(0.1814 0.0506 267.18);
 }
 
 :root[data-accent="coral"] {
@@ -154,15 +437,15 @@
   --wise-accent-hover: oklch(0.435 0.175 28);
   --wise-accent-text: oklch(0.46 0.172 28);
   --wise-accent-subtle: oklch(0.548 0.1758 32.67 / 0.10);
-  --wise-on-accent: #ffffff;
+  --wise-on-accent: oklch(1 0 0);
 }
 :root.dark[data-accent="coral"],
 :root[data-theme="dark"][data-accent="coral"] {
   --wise-accent: oklch(0.485 0.185 24);
   --wise-accent-hover: oklch(0.435 0.18 24);
-  --wise-accent-text: oklch(0.77 0.155 18);
+  --wise-accent-text: oklch(0.82 0.135 18);
   --wise-accent-subtle: oklch(0.66 0.175 16 / 0.18);
-  --wise-on-accent: #ffffff;
+  --wise-on-accent: oklch(1 0 0);
 }
 
 :root[data-accent="amber"] {
@@ -170,15 +453,15 @@
   --wise-accent-hover: oklch(0.455 0.11 63.44);
   --wise-accent-text: oklch(0.46 0.112 63.44);
   --wise-accent-subtle: oklch(0.7837 0.1587 72.99 / 0.14);
-  --wise-on-accent: #ffffff;
+  --wise-on-accent: oklch(1 0 0);
 }
 :root.dark[data-accent="amber"],
 :root[data-theme="dark"][data-accent="amber"] {
   --wise-accent: oklch(0.7837 0.1587 72.99);
   --wise-accent-hover: oklch(0.83 0.15 72.99);
-  --wise-accent-text: oklch(0.83 0.15 72.99);
+  --wise-accent-text: oklch(0.88 0.135 74);
   --wise-accent-subtle: oklch(0.7837 0.1587 72.99 / 0.18);
-  --wise-on-accent: #081028;
+  --wise-on-accent: oklch(0.1814 0.0506 267.18);
 }
 
 /* Text scales */
@@ -187,6 +470,9 @@
 }
 :root[data-text-scale="md"] {
   --wise-scale: 1;
+  --wise-font-display: 'Plus Jakarta Sans', 'Satoshi', 'Avenir Next', 'Segoe UI', system-ui, sans-serif;
+  --wise-font-sans: 'Inter', 'Plus Jakarta Sans', system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  --wise-font-mono: 'JetBrains Mono', 'Cascadia Code', ui-monospace, SFMono-Regular, Menlo, monospace;
 }
 :root[data-text-scale="lg"] {
   --wise-scale: 1.125;
@@ -220,9 +506,22 @@ body {
   color: var(--wise-t1);
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
-  font-family: 'Plus Jakarta Sans', 'Inter', system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  font-family: var(--wise-font-sans);
   font-size: calc(1rem * var(--wise-scale));
   line-height: 1.65;
+}
+
+.wise-display-title {
+  font-family: var(--wise-font-display);
+  letter-spacing: -0.022em;
+}
+
+.wise-eyebrow {
+  font-family: var(--wise-font-display);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
 }
 
 .tabular-nums {
@@ -238,18 +537,246 @@ body {
   }
 }
 
-/* Max 1 blurred glass surface per viewport (GPU safe) */
+/* Glassmorphism 2.0: max 1 blurred glass surface per viewport (GPU safe) */
 .wise-liquid-glass {
-  background-color: color-mix(in oklch, var(--wise-s4) 84%, transparent);
+  background-image: linear-gradient(
+    155deg,
+    var(--wise-glass-specular),
+    transparent 36%,
+    var(--wise-glass-tint)
+  );
+  background-color: var(--wise-glass-bg);
   border: 1px solid var(--wise-b2);
   box-shadow: var(--wise-shadow-2);
-  backdrop-filter: blur(12px) saturate(130%);
+  backdrop-filter: blur(14px) saturate(145%);
+  -webkit-backdrop-filter: blur(14px) saturate(145%);
   isolation: isolate;
 }
 .wise-liquid-glass .wise-liquid-glass,
 :root[data-gpu-tier="low"] .wise-liquid-glass {
   backdrop-filter: none;
-  background-color: color-mix(in oklch, var(--wise-s4) 96%, transparent);
+  -webkit-backdrop-filter: none;
+  background-image: none;
+  background-color: var(--wise-glass-bg-strong);
+}
+
+/* Veluno satin stratified surface & Dark Mode Elevation cards */
+.wise-veluno-surface {
+  background-color: var(--wise-s1);
+  background-image: linear-gradient(165deg, var(--wise-veluno-sheen) 0%, transparent 48%);
+  border: 1px solid var(--wise-b2);
+  box-shadow: inset 0 1px 0 var(--wise-veluno-specular), var(--wise-shadow-1);
+  transition:
+    transform var(--wise-dur-medium) var(--wise-ease-spring),
+    box-shadow var(--wise-dur-medium) var(--wise-ease-spring),
+    border-color var(--wise-dur-medium) var(--wise-ease-spring),
+    background-color var(--wise-dur-medium) var(--wise-ease-spring);
+}
+
+.wise-elevation-card {
+  background-color: var(--wise-s1);
+  background-image: linear-gradient(165deg, var(--wise-veluno-sheen) 0%, transparent 45%);
+  border: 1px solid var(--wise-b2);
+  box-shadow: inset 0 1px 0 var(--wise-veluno-specular), var(--wise-shadow-1);
+  transition:
+    transform var(--wise-dur-medium) var(--wise-ease-spring),
+    box-shadow var(--wise-dur-medium) var(--wise-ease-spring),
+    border-color var(--wise-dur-medium) var(--wise-ease-spring),
+    background-color var(--wise-dur-medium) var(--wise-ease-spring);
+}
+.wise-elevation-card:hover {
+  transform: translate3d(0, -2px, 0);
+  border-color: var(--wise-b3);
+  box-shadow: var(--wise-elev-hover-shadow);
+}
+.dark .wise-elevation-card:hover,
+:root[data-theme="dark"] .wise-elevation-card:hover {
+  background-color: var(--wise-s2);
+}
+
+/* Motion Frequency Tokens */
+[data-motion-freq="high"] {
+  --wise-dur: var(--wise-dur-high);
+}
+[data-motion-freq="medium"] {
+  --wise-dur: var(--wise-dur-medium);
+}
+[data-motion-freq="low"] {
+  --wise-dur: var(--wise-dur-low);
+}
+
+/* Tactile click confirmation micro-interaction (GPU-only) */
+.wise-click-confirm {
+  transition:
+    transform var(--wise-dur, var(--wise-dur-high)) var(--wise-ease-spring),
+    background-color var(--wise-dur, var(--wise-dur-medium)) var(--wise-ease-spring),
+    border-color var(--wise-dur, var(--wise-dur-medium)) var(--wise-ease-spring),
+    box-shadow var(--wise-dur, var(--wise-dur-medium)) var(--wise-ease-spring),
+    color var(--wise-dur, var(--wise-dur-medium)) var(--wise-ease-spring);
+}
+.wise-click-confirm:active:not(:disabled) {
+  transform: scale3d(0.97, 0.97, 1);
+}
+
+/* Success confirmation pulse + luminous ripple ::after */
+@keyframes wise-success-pulse {
+  0% {
+    transform: scale3d(1, 1, 1);
+  }
+  45% {
+    transform: scale3d(1.028, 1.028, 1);
+  }
+  100% {
+    transform: scale3d(1, 1, 1);
+  }
+}
+@keyframes wise-success-ripple {
+  0% {
+    opacity: 0.55;
+    transform: scale3d(0.96, 0.92, 1);
+  }
+  100% {
+    opacity: 0;
+    transform: scale3d(1.08, 1.18, 1);
+  }
+}
+.wise-success-pulse {
+  position: relative;
+  animation: wise-success-pulse 420ms var(--wise-ease-elastic) both;
+}
+.wise-success-pulse::after {
+  content: '';
+  position: absolute;
+  inset: -2px;
+  border-radius: inherit;
+  border: 2px solid var(--wise-success);
+  pointer-events: none;
+  opacity: 0;
+  animation: wise-success-ripple 520ms var(--wise-ease-spring) both;
+}
+
+/* Clip-path directional Mask Reveal */
+@keyframes wise-mask-reveal {
+  from {
+    opacity: 0;
+    clip-path: inset(0 0 16% 0 round var(--wise-r-inner));
+    transform: translate3d(0, 6px, 0);
+  }
+  to {
+    opacity: 1;
+    clip-path: inset(0 0 0 0 round 0px);
+    transform: translate3d(0, 0, 0);
+  }
+}
+.wise-mask-reveal {
+  animation: wise-mask-reveal var(--wise-dur-medium) var(--wise-ease-spring) both;
+}
+
+/* Minimalist 4-point Sparkle CSS */
+@keyframes wise-sparkle-twinkle {
+  0%,
+  100% {
+    opacity: 0.45;
+    transform: scale3d(0.84, 0.84, 1) rotate(0deg);
+  }
+  50% {
+    opacity: 1;
+    transform: scale3d(1.08, 1.08, 1) rotate(12deg);
+  }
+}
+.wise-sparkle-star {
+  display: inline-block;
+  width: 12px;
+  height: 12px;
+  background: linear-gradient(135deg, var(--wise-amber-highlight), var(--wise-cyan));
+  clip-path: polygon(50% 0%, 62% 38%, 100% 50%, 62% 62%, 50% 100%, 38% 62%, 0% 50%, 38% 38%);
+  animation: wise-sparkle-twinkle 2.6s ease-in-out infinite;
+  pointer-events: none;
+}
+
+/* Cinematic 4s intro splash veil (wise-splash-*) */
+@keyframes wise-splash-veil {
+  0% {
+    opacity: 1;
+    transform: scale3d(1, 1, 1);
+    clip-path: inset(0 0 0 0);
+  }
+  78% {
+    opacity: 1;
+    transform: scale3d(1, 1, 1);
+    clip-path: inset(0 0 0 0);
+  }
+  100% {
+    opacity: 0;
+    transform: scale3d(1.02, 1.02, 1);
+    clip-path: inset(0 0 100% 0);
+    visibility: hidden;
+  }
+}
+@keyframes wise-splash-crest {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, 12px, 0) scale3d(0.92, 0.92, 1);
+  }
+  18% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale3d(1, 1, 1);
+  }
+  75% {
+    opacity: 1;
+    transform: translate3d(0, -2px, 0) scale3d(1.02, 1.02, 1);
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(0, -10px, 0) scale3d(0.98, 0.98, 1);
+  }
+}
+@keyframes wise-splash-glow {
+  0%,
+  100% {
+    opacity: 0.35;
+    transform: scale3d(0.92, 0.92, 1);
+  }
+  50% {
+    opacity: 0.85;
+    transform: scale3d(1.08, 1.08, 1);
+  }
+}
+.wise-splash-veil {
+  background:
+    radial-gradient(
+      ellipse 65% 45% at 50% 42%,
+      color-mix(in oklch, var(--wise-cobalt) 22%, transparent),
+      transparent 72%
+    ),
+    var(--wise-s0);
+  animation: wise-splash-veil 4s var(--wise-ease-spring) forwards;
+  pointer-events: none;
+}
+
+/* Windows 11 inspired fine translucent scrollbar */
+.wise-win11-scroll {
+  scrollbar-width: thin;
+  scrollbar-color: color-mix(in oklch, var(--wise-t3) 38%, transparent) transparent;
+  overscroll-behavior-y: contain;
+}
+.wise-win11-scroll::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+.wise-win11-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+.wise-win11-scroll::-webkit-scrollbar-thumb {
+  background-color: color-mix(in oklch, var(--wise-t3) 34%, transparent);
+  border-radius: 9999px;
+  border: 1px solid transparent;
+  background-clip: content-box;
+  transition: background-color var(--wise-dur-medium) var(--wise-ease-spring);
+}
+.wise-win11-scroll:hover::-webkit-scrollbar-thumb,
+.wise-win11-scroll::-webkit-scrollbar-thumb:hover {
+  background-color: color-mix(in oklch, var(--wise-t2) 56%, transparent);
 }
 
 /* Subtle top blue aura for landing & AI chat home (functional hierarchy, no neon purple slop) */
@@ -333,4 +860,368 @@ body {
     transition-duration: 0.01ms !important;
     scroll-behavior: auto !important;
   }
+  .wise-elevation-card:hover,
+  .wise-tone-tab:hover,
+  .wise-tone-tab:active,
+  .wise-tone-tab:hover .wise-tone-icon,
+  .wise-bento-card:hover,
+  .wise-bento-card:active,
+  .wise-bento-card:hover .wise-bento-action svg,
+  .wise-tilt-3d {
+    transform: none !important;
+  }
+  .wise-scroll-reveal {
+    opacity: 1 !important;
+    transform: none !important;
+  }
+  .wise-blur-word {
+    opacity: 1 !important;
+    filter: none !important;
+    transform: none !important;
+  }
+  .wise-ambient-aurora,
+  .wise-shiny-text {
+    animation: none !important;
+  }
+  .wise-shiny-text {
+    background-image: none !important;
+    color: var(--wise-accent-text) !important;
+  }
+  .wise-mask-reveal {
+    clip-path: none !important;
+    transform: none !important;
+    opacity: 1 !important;
+  }
+  .wise-splash-veil {
+    opacity: 0 !important;
+    visibility: hidden !important;
+  }
+}
+
+/* Chromatic Elevated 8-Tone System (Matte-satin homogeneous fills, zero purple gradient) */
+[data-wise-tone="cream"] {
+  --tone-bg: var(--wise-tile-cream-bg);
+  --tone-ink: var(--wise-tile-cream-ink);
+  --tone-border: var(--wise-tile-cream-border);
+  --tone-dot: var(--wise-tile-cream-dot);
+}
+[data-wise-tone="lime"] {
+  --tone-bg: var(--wise-tile-lime-bg);
+  --tone-ink: var(--wise-tile-lime-ink);
+  --tone-border: var(--wise-tile-lime-border);
+  --tone-dot: var(--wise-tile-lime-dot);
+}
+[data-wise-tone="yellow"] {
+  --tone-bg: var(--wise-tile-yellow-bg);
+  --tone-ink: var(--wise-tile-yellow-ink);
+  --tone-border: var(--wise-tile-yellow-border);
+  --tone-dot: var(--wise-tile-yellow-dot);
+}
+[data-wise-tone="rose"] {
+  --tone-bg: var(--wise-tile-rose-bg);
+  --tone-ink: var(--wise-tile-rose-ink);
+  --tone-border: var(--wise-tile-rose-border);
+  --tone-dot: var(--wise-tile-rose-dot);
+}
+[data-wise-tone="orange"] {
+  --tone-bg: var(--wise-tile-orange-bg);
+  --tone-ink: var(--wise-tile-orange-ink);
+  --tone-border: var(--wise-tile-orange-border);
+  --tone-dot: var(--wise-tile-orange-dot);
+}
+[data-wise-tone="sky"] {
+  --tone-bg: var(--wise-tile-sky-bg);
+  --tone-ink: var(--wise-tile-sky-ink);
+  --tone-border: var(--wise-tile-sky-border);
+  --tone-dot: var(--wise-tile-sky-dot);
+}
+[data-wise-tone="violet"] {
+  --tone-bg: var(--wise-tile-violet-bg);
+  --tone-ink: var(--wise-tile-violet-ink);
+  --tone-border: var(--wise-tile-violet-border);
+  --tone-dot: var(--wise-tile-violet-dot);
+}
+[data-wise-tone="mono"] {
+  --tone-bg: var(--wise-tile-mono-bg);
+  --tone-ink: var(--wise-tile-mono-ink);
+  --tone-border: var(--wise-tile-mono-border);
+  --tone-dot: var(--wise-tile-mono-dot);
+}
+
+.wise-tone-tab {
+  background-color: color-mix(in oklch, var(--tone-bg) 34%, var(--wise-s1));
+  border: 1px solid color-mix(in oklch, var(--tone-border) 52%, transparent);
+  color: var(--wise-t1);
+  transition:
+    transform var(--wise-dur, var(--wise-dur-high)) var(--wise-ease-spring),
+    background-color var(--wise-dur-medium) var(--wise-ease-spring),
+    border-color var(--wise-dur-medium) var(--wise-ease-spring),
+    box-shadow var(--wise-dur-medium) var(--wise-ease-spring),
+    color var(--wise-dur-high) var(--wise-ease-spring);
+}
+[data-wise-tone="mono"].wise-tone-tab {
+  background-color: color-mix(in oklch, var(--wise-s2) 78%, var(--tone-bg));
+}
+.wise-tone-tab:hover:not(:disabled) {
+  transform: translate3d(0, -1.5px, 0);
+  background-color: color-mix(in oklch, var(--tone-bg) 68%, var(--wise-s1));
+  border-color: var(--tone-border);
+  box-shadow: var(--wise-shadow-1);
+}
+[data-wise-tone="mono"].wise-tone-tab:hover:not(:disabled) {
+  background-color: color-mix(in oklch, var(--tone-bg) 22%, var(--wise-s2));
+}
+.wise-tone-tab[data-active="true"],
+.wise-tone-tab[aria-current="page"],
+.wise-tone-tab[aria-selected="true"],
+.wise-tone-tab[aria-pressed="true"] {
+  background-color: var(--tone-bg);
+  color: var(--tone-ink);
+  border-color: var(--tone-border);
+  box-shadow: inset 0 1px 0 var(--wise-veluno-specular), var(--wise-shadow-2);
+}
+.wise-tone-tab:active:not(:disabled) {
+  transform: scale3d(0.975, 0.975, 1);
+}
+
+.wise-tone-icon {
+  background-color: var(--tone-bg);
+  color: var(--tone-ink);
+  border: 1px solid color-mix(in oklch, var(--tone-border) 75%, transparent);
+  transition: transform var(--wise-dur-medium) var(--wise-ease-spring);
+}
+.wise-tone-tab:hover .wise-tone-icon {
+  transform: scale3d(1.07, 1.07, 1);
+}
+
+.wise-tone-tab-dock {
+  background-color: transparent;
+  border-color: transparent;
+  transition:
+    transform var(--wise-dur-high) var(--wise-ease-spring),
+    color var(--wise-dur-medium) var(--wise-ease-spring);
+}
+.wise-tone-tab-dock:active:not(:disabled) {
+  transform: scale3d(0.95, 0.95, 1);
+}
+
+/* Dark Mode Elevation Bento Cards (Blocs chromatiques élevés, zéro dégradé violet) */
+[data-bento-tone="lime"] {
+  --bento-bg: var(--wise-bento-lime-bg);
+  --bento-ink: var(--wise-bento-lime-ink);
+  --bento-border: var(--wise-bento-lime-border);
+  --bento-glow: var(--wise-bento-lime-glow);
+}
+[data-bento-tone="cream"] {
+  --bento-bg: var(--wise-bento-cream-bg);
+  --bento-ink: var(--wise-bento-cream-ink);
+  --bento-border: var(--wise-bento-cream-border);
+  --bento-glow: var(--wise-bento-cream-glow);
+}
+[data-bento-tone="yellow"] {
+  --bento-bg: var(--wise-bento-yellow-bg);
+  --bento-ink: var(--wise-bento-yellow-ink);
+  --bento-border: var(--wise-bento-yellow-border);
+  --bento-glow: var(--wise-bento-yellow-glow);
+}
+[data-bento-tone="orange"] {
+  --bento-bg: var(--wise-bento-orange-bg);
+  --bento-ink: var(--wise-bento-orange-ink);
+  --bento-border: var(--wise-bento-orange-border);
+  --bento-glow: var(--wise-bento-orange-glow);
+}
+[data-bento-tone="sky"] {
+  --bento-bg: var(--wise-bento-sky-bg);
+  --bento-ink: var(--wise-bento-sky-ink);
+  --bento-border: var(--wise-bento-sky-border);
+  --bento-glow: var(--wise-bento-sky-glow);
+}
+[data-bento-tone="rose"] {
+  --bento-bg: var(--wise-bento-rose-bg);
+  --bento-ink: var(--wise-bento-rose-ink);
+  --bento-border: var(--wise-bento-rose-border);
+  --bento-glow: var(--wise-bento-rose-glow);
+}
+[data-bento-tone="violet"] {
+  --bento-bg: var(--wise-bento-violet-bg);
+  --bento-ink: var(--wise-bento-violet-ink);
+  --bento-border: var(--wise-bento-violet-border);
+  --bento-glow: var(--wise-bento-violet-glow);
+}
+[data-bento-tone="mono"] {
+  --bento-bg: var(--wise-bento-mono-bg);
+  --bento-ink: var(--wise-bento-mono-ink);
+  --bento-border: var(--wise-bento-mono-border);
+  --bento-glow: var(--wise-bento-mono-glow);
+}
+
+.wise-bento-card {
+  position: relative;
+  overflow: hidden;
+  background-color: var(--bento-bg);
+  color: var(--bento-ink);
+  border: 1px solid var(--bento-border);
+  box-shadow: inset 0 1px 0 oklch(1 0 0 / 0.34), var(--wise-shadow-2);
+  transition:
+    transform var(--wise-dur-medium) var(--wise-ease-spring),
+    box-shadow var(--wise-dur-medium) var(--wise-ease-spring),
+    border-color var(--wise-dur-medium) var(--wise-ease-spring);
+}
+.wise-bento-card:hover:not(:disabled) {
+  transform: translate3d(0, -3px, 0);
+  box-shadow:
+    inset 0 1px 0 oklch(1 0 0 / 0.48),
+    0 16px 32px -10px var(--bento-glow),
+    var(--wise-shadow-2);
+}
+.wise-bento-card:active:not(:disabled) {
+  transform: scale3d(0.985, 0.985, 1);
+}
+
+.wise-bento-action {
+  background-color: oklch(0.18 0.025 265 / 0.90);
+  color: oklch(0.98 0.005 260);
+  transition: transform var(--wise-dur-medium) var(--wise-ease-spring);
+}
+[data-bento-tone="mono"] .wise-bento-action {
+  background-color: oklch(0.96 0.008 92 / 0.14);
+  color: var(--bento-ink);
+  border: 1px solid oklch(1 0 0 / 0.18);
+}
+.wise-bento-card:hover .wise-bento-action svg {
+  transform: translate3d(1.5px, -1.5px, 0);
+}
+
+/* React Bits, Skiper UI & Vengeance UI GPU Motion Effects (zero purple gradients) */
+.wise-scroll-progress {
+  position: sticky;
+  top: 0;
+  z-index: 35;
+  height: 2.5px;
+  width: 100%;
+  background-color: transparent;
+  pointer-events: none;
+}
+.wise-scroll-progress-bar {
+  height: 100%;
+  width: 100%;
+  transform-origin: 0% 50%;
+  background-image: linear-gradient(90deg, var(--wise-accent), var(--wise-cyan), var(--wise-amber));
+  will-change: transform;
+}
+
+@keyframes wise-aurora-drift {
+  0%,
+  100% {
+    transform: translate3d(-3%, -2%, 0) scale3d(1, 1, 1);
+  }
+  50% {
+    transform: translate3d(3%, 2.5%, 0) scale3d(1.06, 1.04, 1);
+  }
+}
+.wise-ambient-grid {
+  background-image: radial-gradient(circle, var(--wise-grid-dot) 1px, transparent 1px);
+  background-size: 24px 24px;
+  mask-image: radial-gradient(ellipse 75% 65% at 50% 35%, oklch(0 0 0 / 0.9), transparent 82%);
+  -webkit-mask-image: radial-gradient(ellipse 75% 65% at 50% 35%, oklch(0 0 0 / 0.9), transparent 82%);
+}
+.wise-ambient-aurora {
+  background-image:
+    radial-gradient(ellipse 52% 44% at 22% 18%, var(--wise-aurora-a), transparent 72%),
+    radial-gradient(ellipse 46% 42% at 78% 24%, var(--wise-aurora-b), transparent 70%),
+    radial-gradient(ellipse 44% 38% at 54% 82%, var(--wise-aurora-c), transparent 74%);
+  animation: wise-aurora-drift 16s ease-in-out infinite;
+}
+:root[data-gpu-tier="low"] .wise-ambient-aurora {
+  animation: none;
+}
+
+.wise-spotlight-card {
+  position: relative;
+  overflow: hidden;
+}
+.wise-spotlight-card::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 1;
+  opacity: var(--spot-opacity, 0);
+  background: radial-gradient(
+    260px circle at var(--spot-x, 50%) var(--spot-y, 50%),
+    var(--wise-spotlight-color),
+    transparent 72%
+  );
+  transition: opacity var(--wise-dur-medium) var(--wise-ease-spring);
+}
+
+.wise-tilt-3d {
+  transform: perspective(900px) rotateX(var(--tilt-rx, 0deg)) rotateY(var(--tilt-ry, 0deg))
+    translate3d(0, var(--tilt-ty, 0px), 0);
+  transform-style: preserve-3d;
+  will-change: transform;
+}
+.wise-3d-glare {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  opacity: var(--spot-opacity, 0);
+  background: radial-gradient(
+    240px circle at var(--spot-x, 50%) var(--spot-y, 50%),
+    oklch(1 0 0 / 0.24),
+    transparent 68%
+  );
+  transition: opacity var(--wise-dur-medium) var(--wise-ease-spring);
+}
+
+.wise-scroll-reveal {
+  opacity: 0;
+  transform: perspective(900px) translate3d(0, 16px, 0) scale3d(0.98, 0.98, 1) rotateX(3deg);
+  transition:
+    opacity 420ms var(--wise-ease-spring),
+    transform 480ms var(--wise-ease-spring);
+  will-change: opacity, transform;
+}
+.wise-scroll-reveal[data-revealed="true"] {
+  opacity: 1;
+  transform: perspective(900px) translate3d(0, 0, 0) scale3d(1, 1, 1) rotateX(0deg);
+}
+
+@keyframes wise-blur-in {
+  from {
+    opacity: 0;
+    filter: blur(6px);
+    transform: translate3d(0, 6px, 0);
+  }
+  to {
+    opacity: 1;
+    filter: blur(0px);
+    transform: translate3d(0, 0, 0);
+  }
+}
+.wise-blur-word {
+  display: inline-block;
+  animation: wise-blur-in 380ms var(--wise-ease-spring) both;
+}
+
+@keyframes wise-shiny-sweep {
+  0% {
+    background-position: 200% 50%;
+  }
+  100% {
+    background-position: -200% 50%;
+  }
+}
+.wise-shiny-text {
+  background-image: linear-gradient(
+    110deg,
+    var(--wise-accent-text) 32%,
+    var(--wise-t1) 50%,
+    var(--wise-accent-text) 68%
+  );
+  background-size: 240% 100%;
+  background-clip: text;
+  -webkit-background-clip: text;
+  color: transparent;
+  animation: wise-shiny-sweep 5.5s linear infinite;
 }

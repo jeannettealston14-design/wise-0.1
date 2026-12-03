@@ -87,13 +87,13 @@ export function Modal({
   if (!open) return null;
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
+    <div className="fixed inset-0 z-[var(--z-modal)] flex items-center justify-center p-4">
       <button
         type="button"
         aria-label="Fermer la fenêtre"
         tabIndex={-1}
         onClick={onClose}
-        className="fixed inset-0 bg-slate-900/60 backdrop-blur-sm cursor-default"
+        className="fixed inset-0 bg-[var(--wise-backdrop-scrim)] cursor-default"
       />
       <div
         ref={panelRef}
@@ -102,16 +102,16 @@ export function Modal({
         aria-labelledby={titleId}
         aria-describedby={description ? descId : undefined}
         tabIndex={-1}
-        className={`relative z-10 w-full ${maxWidthClass} rounded-2xl bg-elevated text-ink shadow-xl border border-subtle overflow-hidden flex flex-col max-h-[90vh] focus:outline-none`}
+        className={`relative z-10 w-full ${maxWidthClass} wise-squircle wise-liquid-glass wise-mask-reveal text-[var(--wise-t1)] shadow-[var(--wise-shadow-3)] overflow-hidden flex flex-col max-h-[90vh] focus:outline-none`}
       >
         {!hideDefaultHeader && (
-          <div className="flex items-center justify-between px-5 py-4 border-b border-subtle">
-            <div>
-              <h2 id={titleId} className="text-base font-bold text-ink">
+          <div className="flex items-center justify-between gap-3 px-5 py-4 border-b border-[var(--wise-b2)]">
+            <div className="min-w-0">
+              <h2 id={titleId} className="text-base font-bold text-[var(--wise-t1)]">
                 {title}
               </h2>
               {description && (
-                <p id={descId} className="text-xs text-muted mt-0.5">
+                <p id={descId} className="text-xs text-[var(--wise-t3)] mt-0.5">
                   {description}
                 </p>
               )}
@@ -120,7 +120,7 @@ export function Modal({
               type="button"
               onClick={onClose}
               aria-label="Fermer"
-              className="rounded-lg p-1.5 text-muted hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-ink"
+              className="min-h-[44px] min-w-[44px] shrink-0 inline-flex items-center justify-center rounded-[var(--wise-r-control)] p-2 text-[var(--wise-t3)] hover:bg-[var(--wise-s2)] hover:text-[var(--wise-t1)] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--wise-accent-text)]"
             >
               <X className="h-5 w-5" aria-hidden="true" />
             </button>

@@ -4,11 +4,14 @@ import React from 'react';
 
 export type ButtonVariant = 'primary' | 'secondary' | 'outline' | 'ghost' | 'danger' | 'success';
 export type ButtonSize = 'sm' | 'md' | 'lg' | 'icon';
+export type ButtonMotionFreq = 'high' | 'medium' | 'low';
 
 export interface ButtonProps extends React.ButtonHTMLAttributes<HTMLButtonElement> {
   variant?: ButtonVariant;
   size?: ButtonSize;
   isLoading?: boolean;
+  motionFreq?: ButtonMotionFreq;
+  confirmed?: boolean;
 }
 
 const VARIANT_CLASSES: Record<ButtonVariant, string> = {
@@ -21,16 +24,16 @@ const VARIANT_CLASSES: Record<ButtonVariant, string> = {
   ghost:
     'text-[var(--wise-t2)] hover:bg-[var(--wise-s2)] hover:text-[var(--wise-t1)]',
   danger:
-    'bg-red-700 hover:bg-red-800 text-white shadow-[var(--wise-shadow-1)]',
+    'bg-[var(--wise-danger)] hover:bg-[var(--wise-danger-hover)] text-[var(--wise-on-danger)] shadow-[var(--wise-shadow-1)]',
   success:
-    'bg-emerald-700 hover:bg-emerald-800 text-white shadow-[var(--wise-shadow-1)]',
+    'bg-[var(--wise-success)] hover:bg-[var(--wise-success-hover)] text-[var(--wise-on-success)] shadow-[var(--wise-shadow-1)]',
 };
 
 const SIZE_CLASSES: Record<ButtonSize, string> = {
   sm: 'min-h-[36px] px-3 py-1.5 text-xs rounded-[var(--wise-r-control)]',
   md: 'min-h-[44px] px-4 py-2 text-sm rounded-[var(--wise-r-control)]',
-  lg: 'min-h-[48px] px-5 py-2.5 text-sm rounded-[var(--wise-r-control)]',
-  icon: 'h-10 w-10 p-0 rounded-[var(--wise-r-control)]',
+  lg: 'min-h-[44px] px-5 py-3 text-sm rounded-[var(--wise-r-control)]',
+  icon: 'min-h-[44px] min-w-[44px] h-11 w-11 p-0 rounded-[var(--wise-r-control)]',
 };
 
 export const Button = React.forwardRef<HTMLButtonElement, ButtonProps>(
@@ -40,6 +43,8 @@ export const Button = React.forwardRef<HTMLButtonElement, ButtonProps>(
       variant = 'primary',
       size = 'md',
       isLoading = false,
+      motionFreq = 'medium',
+      confirmed = false,
       disabled,
       className = '',
       children,
@@ -53,7 +58,11 @@ export const Button = React.forwardRef<HTMLButtonElement, ButtonProps>(
         type={type}
         disabled={disabled || isLoading}
         aria-busy={isLoading || undefined}
-        className={`inline-flex items-center justify-center gap-2 font-semibold transition-colors transition-transform duration-150 active:scale-[0.97] disabled:opacity-50 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--wise-accent-text)] focus-visible:ring-offset-2 focus-visible:ring-offset-[var(--wise-s0)] ${VARIANT_CLASSES[variant]} ${SIZE_CLASSES[size]} ${className}`}
+        data-motion-freq={motionFreq}
+        data-confirmed={confirmed ? 'true' : undefined}
+        className={`wise-click-confirm inline-flex items-center justify-center gap-2 font-semibold disabled:opacity-50 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--wise-accent-text)] focus-visible:ring-offset-2 focus-visible:ring-offset-[var(--wise-s0)] ${
+          confirmed ? 'wise-success-pulse' : ''
+        } ${VARIANT_CLASSES[variant]} ${SIZE_CLASSES[size]} ${className}`}
         {...rest}
       >
         {isLoading ? (

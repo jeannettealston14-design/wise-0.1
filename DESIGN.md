@@ -1,79 +1,85 @@
-# WISE — Contrat Maître Design Engineering v3 (`DESIGN.md`)
+# WISE — Design Engineering v3.4 (Design System & Motion Contract)
 
-> Référentiel unique de direction artistique, géométrie optique, motion 60 fps iGPU, accessibilité WCAG AAA et qualité QA pour les interfaces **WISE** (Desktop PowerWeb `1366×768` & Mobile Android `360–480px`).
-
-## 1. Direction Artistique & Protocole Anti-Slop
-- **Style** : Minimalisme académique futuriste, sobre et calme, centré sur la concentration et l'apprentissage.
-- **Règle d'or** : Tout effet visuel (opacité, bordure, ombre, translation) sert la hiérarchie, le retour d'état ou le guidage. Aucun ornement gratuit.
-- **12 Interdits absolus** :
-  1. Zéro dégradé violet/magenta néon IA.
-  2. Zéro halo permanent (`glow`) autour des cartes au repos.
-  3. Maximum **1 surface** `backdrop-filter` par viewport (`wise-liquid-glass` désactivé si imbriqué ou `data-gpu-tier="low"`).
-  4. Zéro WebGL / particules décoratives en arrière-plan.
-  5. Zéro grille uniforme 3×3 sans hiérarchie d'étude.
-  6. Zéro « card soup » (utiliser des espacements et filets `1px` plutôt que tout enfermer dans des cartes).
-  7. Zéro confetti bruyant ou gamification infantilisante.
-  8. Zéro toast intrusif pendant une session d'étude active.
-  9. Zéro skeleton clignotant `> 2s`.
-  10. Animations strictement limitées à `transform`, `opacity` et `clip-path` (GPU composite).
-  11. Zéro texte marketing creux ; micro-copie factuelle et courte en français avec orthotypographie fine (`\u202F`).
-  12. **Zéro couleur hexadécimale brute** dans les composants UI : 100 % tokens `--wise-*`.
-
-## 2. Matrice Colorimétrique OKLCH (Contraste WCAG AAA ≥ 7:1)
-- **Surfaces Sombre (`data-theme="dark"` / `.dark`, Dark-First)** :
-  - `s0.canvas` : `#081028` (`oklch(0.1814 0.0506 267.18)`) — jamais `#000000` pur
-  - `s1.base` : `#0F1A38` (`oklch(0.2266 0.0602 266.50)`)
-  - `s2.subtle` : `#152348` (`oklch(0.2663 0.0715 266.10)`)
-  - `s3.raised` : `#1C2E5C` (`oklch(0.3132 0.0855 265.64)`)
-  - `s4.overlay` : `#23386E` (`oklch(0.3545 0.0972 265.69)`)
-- **Surfaces Clair** : `s0 #F7F8FA` | `s1 #FFFFFF` | `s2 #EFF2F7` | `s3 #E4E9F2` | `s4 #FFFFFF`.
-- **Textes (AAA ≥ 7:1)** :
-  - Clair : `t1 #0B1324` (`17.44:1` / `18.54:1`), `t2 #263449` (`11.83:1`), `t3 #43536B` (`7.35:1`), `t4 #667790` (inactif uniquement)
-  - Sombre : `t1 #F4F7FC` (`17.54:1`), `t2 #D0DCF0` (`13.61:1`), `t3 #9EB3D6` (`8.85:1`), `t4 #6B82AC` (inactif uniquement)
-- **Identité Hibou WISE** : Bleu Cobalt `#1E7CF2` (`oklch(0.6005 0.1962 257.10)`), Bleu Profond `#0E5CD6` (`oklch(0.5104 0.2005 260.32)`), Or Ambré `#F5A623` (`oklch(0.7837 0.1587 72.99)`), Cyan `#38BDF8` (`oklch(0.7535 0.1390 232.66)`).
-- **Accents configurables en direct (`data-accent`)** : `ocean` (défaut), `violet`, `mint`, `coral`, `amber`.
-
-## 3. Géométrie Concentrique & Typographie
-- **Polices** : `Inter` (`--font-sans`), `Plus Jakarta Sans` (`--font-display`, graisse `600–700`, `-0.02em`), `JetBrains Mono` (`--font-mono`, `tabular-nums` sur compteurs/horodatages).
-- **Échelles texte (`data-text-scale`)** : `sm (0.9375)`, `md (1.0)`, `lg (1.125)`, `xl (1.25)`. Mesure de lecture `max-inline-size: 65ch`.
-- **Rayons (`data-ui-style`)** : `crisp (8px/6px)`, `soft (16px/10px)`, `rounded (24px/14px)`. Squircles CSS `@supports (corner-shape: squircle)`.
-- **Loi concentrique 3 niveaux** : `R_interne = max(4px, R_externe - padding - border)` (ex. `24px -> 15px -> 8px`).
-- **Z-Index strict** : `--z-base: 0`, `--z-sticky: 10`, `--z-chrome: 20`, `--z-drawer: 30`, `--z-popover: 40`, `--z-modal: 50`, `--z-toast: 60`, `--z-skip: 70`.
-
-## 4. Mascotte : Le Petit Hibou Bleu (`WiseOwlMascot`)
-- **Budget** : SVG multicouche ≤ 8 ko (`#layer-aura`, `#layer-wing-l/r`, `#layer-body`, `#layer-eye-rings`, `#layer-pupils` bornées à `±3px`, `#layer-beak`, `#layer-fx`), zéro `<feGaussianBlur>` animé, zéro WebGL.
-- **8 états fonctionnels** : `idle` (Repos), `reading_pdf` (Lecture PDF), `thinking` (Réflexion), `explaining` (Explication `--voice-amp`), `guiding` (Guidage), `listening` (Écoute), `celebrating` (Bravo, rebond sobre sans confetti), `hint` (Indice).
-
-## 5. Physique Motion & Accessibilité
-- **Architecture 90/10** : View Transitions (Circular Reveal Clair/Sombre `240ms`), CSS GPU-only (`transform`, `opacity`, `clip-path`), `@media (prefers-reduced-motion: reduce)` total.
-- **Cibles tactiles** : `≥ 44×44px` sur actions et en-têtes ; `CLS < 0.05` ; `0` overflow horizontal à `375×812` et `1366×768`.
-
-## 6. Porte QA Bloquante (`/100`, Seuil ≥ 90 & 0 échec `[P0]`)
-1. Anti-Slop & Identité (`/20`)
-2. Géométrie & Tokens (`/20`, dont `[P0]` zéro hex brut hors tokens)
-3. Motion & Hibou (`/15`, dont `[P0]` `prefers-reduced-motion`)
-4. Multi-Stack & Responsive (`/20`, dont `[P0]` zéro overflow `375×812` / `1366×768`)
-5. Performance iGPU & Streaming (`/15`, dont `[P0]` GPU-only transforms)
-6. Accessibilité & Sécurité R-025 (`/10`, dont `[P0]` `axe-core` WCAG + `aria-live` + lockfile R-025)
+> **Règle cardinale :** L'attention de l'étudiant et sa clarté cognitive priment sur l'application. Une interface épurée, apaisante, sans bruit visuel (« zero AI-slop »), combinant **Glassmorphism 2.0**, **Dark Mode Elevation** avec **Hub Bento 8 tons** appliqué aux deux thèmes (clair et sombre), textures satinées **Veluno**, **palette chromatique élevée à 8 tons doux et homogènes** sans dégradé violet, typographie éditoriale colorée, **Chouette 3D volumétrique Cobalt & Ambre**, animation d'accueil **ChainX + Sparkly** de 4 secondes, effets de scroll/profondeur 3D/spotlight et fonds animés sans dépendance externe (inspirés **React Bits**, **Skiper UI** et **Vengeance UI**), lois ergonomiques (**Hick**, **Fitts**, **Point Focal Unique**) et physique d'animation GPU 60 fps.
 
 ---
 
-## 7. Pépites Open-Source Sous-Cotées & Alternatives Gratuites Ultra-Puissantes (2024–2026)
+## 1. Anti-Slop & Règles Architecturales (Invariants QA)
 
-| Catégorie | Projet GitHub (Licence) | Remplace | Pourquoi c'est optimal pour WISE |
-|---|---|---|---|
-| **Hibou 8 états (Runtime)** | `LottieFiles/dotlottie-web` (`MIT`) | Rive Pro / WebGL lourd | Cœur Rust + WASM (`ThorVG`) Canvas2D + `DotLottieWorker` (`OffscreenCanvas`) → 60 fps sur Intel UHD & Android modeste. |
-| **Éditeur vectoriel Hibou** | `Glaxnimate` (KDE, `GPL-3.0-or-later` outil auteur) | Rive Editor / After Effects | Éditeur vectoriel gratuit exportant directement en `.lottie` / SVG animé propre, sans runtime propriétaire embarqué. |
-| **Design & Maquettes MCP** | `penpot/penpot` (`MPL-2.0`) | Figma payant | Plateforme open-source auto-hébergeable, Design Tokens W3C natifs et serveur MCP. |
-| **Théming `shadcn/ui`** | `jnsahaj/tweakcn` (`Apache-2.0`) | Thèmes shadcn génériques | Calibration visuelle OKLCH/Tailwind sans le look générique par défaut. |
-| **Mobile Tailwind iOS/MD** | `konstaui/konsta` (`MIT`) | Habillage Ionic lourd | Composants iOS/Material en Tailwind pur compatibles Capacitor/React. |
-| **Écosystème Angular** | `taiga-family/taiga-ui` (`Apache-2.0`) & `SparkNG` (`MIT`) | PrimeNG commercial | Composants `OnPush` pilotés par variables CSS / fork 100 % MIT Angular. |
-| **Ancrage Hibou / Popovers** | `floating-ui/floating-ui` (`MIT`) | Calculs manuels fragiles | Positionnement dynamique exact du Hibou près des citations Docling sans déborder. |
-| **Swipe & Flashcards** | `davidjerleke/embla-carousel` (`MIT`) | Swiper lourd | Zéro dépendance, swipe fluide sur tactile pour piles FSRS et carrousels d'exercices. |
-| **Primitives CSS & Shadow DOM** | `argyleink/open-props` (`MIT`) | Frameworks CSS lourds | Variables CSS pures + générateur `:host` natif pour Shadow DOM Ionic. |
-| **Alertes critiques sobres** | `emilkowalski/sonner` (`MIT`) | Toasts génériques | Réservé strictement aux alertes critiques (passage hors-ligne / sync réussie), jamais en spam d'étude. |
+1. **Zéro couleur hexadécimale brute (`#[0-9a-fA-F]{3,8}`)** dans `apps/web/components/` et `apps/web/features/` : toutes les couleurs proviennent des variables CSS sémantiques `--wise-*` définies en OKLCH dans [globals.css](file:///C:/Users/USER/Downloads/agent-pedagogique/apps/web/app/globals.css).
+2. **Zéro `<feGaussianBlur>`** dans [WiseOwlMascot.tsx](file:///C:/Users/USER/Downloads/agent-pedagogique/apps/web/components/wise/WiseOwlMascot.tsx) : le volume 3D de la mascotte repose exclusivement sur des dégradés vectoriels multi-stops (`radialGradient` / `linearGradient`) et des reflets spéculaires propres.
+3. **Maximalement 1 surface `.wise-liquid-glass` floutée (`backdrop-filter: blur(14px)`) par viewport** : l'imbrication `.wise-liquid-glass .wise-liquid-glass` et le mode `:root[data-gpu-tier="low"]` basculent automatiquement sur `--wise-glass-bg-strong` sans flou coûteux.
+4. **Animations 100 % GPU** (`transform`, `opacity`, `clip-path`) : aucune animation sur `width`, `height`, `top`, `left` ou `margin`.
+5. **Respect strict de `prefers-reduced-motion: reduce`** : désactivation immédiate des transitions, du splash d'accueil (`.wise-splash-veil`), du décalage hover d'élévation et révélation instantanée des masques (`.wise-mask-reveal`).
+6. **Typographie & Lisibilité** : `Plus Jakarta Sans` + `Inter`, échelle fluide `--wise-scale`, chiffres tabulaires (`.tabular-nums`) sur tous les compteurs/scores/minuteurs, largeur de lecture bornée (`max-w-[65ch]`).
+7. **Géométrie cohérente** : rayons harmonisés par `--wise-ui-style` (`crisp`, `soft`, `rounded`), `.wise-squircle` avec support progressif `corner-shape: squircle`.
 
-### Règles d'intégration R-025
-1. Stack Hibou avancée : Modéliser dans **Glaxnimate** → empaqueter `.lottie` → exécuter via `dotlottie-web` (`DotLottieWorker` Canvas2D) → ancrer via `Floating UI`.
-2. Stack Mobile hybride : **Capacitor** + **Angular Zoneless / Signals** + **Spartan UI** (`Taiga UI` / `SparkNG` / `Konsta`) + **Open Props** (`:host`) + **Embla Carousel**.
-3. Tout paquet intégré en runtime doit être épinglé dans `.agents/skills-lock.json` et stylé exclusivement via `--wise-*`.
+---
+
+## 2. Surfaces, Élevation & Palette OKLCH (Thèmes Clair & Sombre)
+
+| Surface / Principe | Classe / Tokens | Rôle Pédagogique |
+| :--- | :--- | :--- |
+| **Glassmorphism 2.0** | `.wise-liquid-glass`, `--wise-glass-bg`, `--wise-glass-specular`, `--wise-glass-tint`, `--wise-glass-bg-strong` | En-tête mobile flottant, carte centrale du splash intro et panneaux contextuels translucides à réfraction douce. |
+| **Veluno Satin** | `.wise-veluno-surface`, `--wise-veluno-sheen`, `--wise-veluno-specular` | Surfaces tactiles satinées d'accueil et d'onboarding (`AuthView`), lisible sans reflet agressif. |
+| **Dark Mode Elevation (Clair & Sombre)** | `--wise-s0`, `--wise-s1`, `--wise-s2`, `--wise-b1..b3`, `.wise-elevation-card`, `--wise-elev-hover-shadow` | Séparation par strate d'élévation et bordure lumineuse fine dans les deux thèmes (pas d'ombres boueuses). |
+| **Hub Bento Dark Mode Elevation (8 tons)** | `--wise-bento-{lime,cream,yellow,orange,sky,rose,violet,mono}-{bg,ink,border,glow}`, `.wise-bento-card`, `.wise-bento-action` | Tuiles d'accueil asymétriques contrastées à lueur ambiante ciblée et flèche circulaire `↗` ([BentoTile.tsx](file:///C:/Users/USER/Downloads/agent-pedagogique/apps/web/components/ui/BentoTile.tsx)), sans aucun dégradé violet. |
+| **Palette sémantique 8 tons (Clair & Sombre)** | `--wise-tile-{sky,lime,yellow,orange,rose,violet,cream,mono}-{bg,ink,border,dot}` & `[data-wise-tone]` | Distinction chromatique calme et homogène (bleu, vert, jaune, orange, rose, violet mat sans dégradé, blanc cassé, noir doux) des onglets, dossiers et studios dans les deux thèmes. |
+| **Typographie éditoriale colorée** | `--wise-font-display`, `--wise-font-sans`, `--wise-font-mono`, `.wise-display-title`, `.wise-eyebrow` | Titres structurés hors ligne à fort contraste, sur-titres colorés accessibles et chiffres tabulaires alignés. |
+| **Accents accessibles WCAG** | `ocean`, `violet`, `mint`, `coral`, `amber` (`--wise-accent`, `--wise-accent-hover`, `--wise-accent-text`, `--wise-accent-subtle`, `--wise-on-accent`) | Contraste validé >= 4.5:1 en mode clair et sombre. |
+
+---
+
+## 3. Mascotte 3D Volumétrique (`WiseOwlMascot`) & Accueil 4 s (`WiseSplashIntro`)
+
+- **Chouette 3D Cobalt & Or** ([WiseOwlMascot.tsx](file:///C:/Users/USER/Downloads/agent-pedagogique/apps/web/components/wise/WiseOwlMascot.tsx)) :
+  - `#layer-body` volumétrique, plumage ventral à chevrons, serres dorées à 3 doigts posées sur une ombre au sol, yeux expressifs à double éclat spéculaire.
+  - **8 états sémantiques** (`idle`, `listening`, `thinking`, `speaking`, `explaining`, `celebrating`, `concerned`, `sleeping`) exposés via `data-owl-state` et `OWL_STATE_LABELS`.
+- **Introduction cinématique 4 secondes** ([WiseSplashIntro.tsx](file:///C:/Users/USER/Downloads/agent-pedagogique/apps/web/components/wise/WiseSplashIntro.tsx)) :
+  - **Style ChainX** : progression chaînée GPU (`scaleX`) sur 4 nœuds — `Initialisation` → `Supports` → `Maîtrise` → `Prêt` — sur carte `.wise-liquid-glass`.
+  - **Sparkly minimaliste** : 4 étoiles CSS à 4 pointes sobres activées par paliers sans surcharge visuelle, suivi d'un voile atmosphérique en fondu avant l'entrée dans l'espace.
+  - Accessibilité : `role="dialog"`, bouton `Passer l'intro` (`min-h-[44px]`), fermeture par touche `Escape`, auto-skip sous `prefers-reduced-motion: reduce`, tests Vitest et navigateurs déjà visités (`sessionStorage`).
+
+---
+
+## 4. Primitives de Mouvement & Loi de Fréquence
+
+### Loi de Fréquence d'Animation (`globals.css`)
+- **Haute fréquence (`[data-motion-freq="high"]` → `--wise-dur-high`)** : actions répétitives (navigation sidebar, barre mobile, toggles, puces de prompt, retour audio) — réponse ultra-vive et contenue (`95ms`).
+- **Fréquence moyenne (`[data-motion-freq="medium"]` → `--wise-dur-medium`)** : actions ponctuelles (conversion en flashcards FSRS, génération de rétro-planning, révélations de cartes) (`200ms`).
+- **Basse fréquence (`[data-motion-freq="low"]` → `--wise-dur-low` / `.wise-success-pulse`)** : célébrations rares de réussite, ouverture modale ou fin de séquence (`420ms`).
+
+### Primitives UI GPU ([components/ui](file:///C:/Users/USER/Downloads/agent-pedagogique/apps/web/components/ui/index.ts))
+- **`BlurIconSwap`** : permutation d'icônes en fondu/flou croisé (`grid-area: 1/1`, attribut `data-active="true"|"false"`) sans démontage brutal du DOM.
+- **`MorphExpand`** : déploiement en place par grille CSS (`grid-rows-[0fr]` ↔ `grid-rows-[1fr]`, `data-expanded`, variantes `elevated` | `glass`) plutôt que de remplacer brutalement la carte.
+- **`MaskReveal`** : apparition directionnelle par `clip-path` + translation GPU échelonnée (`data-mask-reveal="true"`, `.wise-mask-reveal`, `delayMs`).
+- **`ElasticScrollArea`** : défilement élastique aux bornes haut/bas combiné à la barre translucide fine inspirée de **Windows 11** (`.wise-win11-scroll`, `data-elastic-scroll="true"`) et rail de progression de scroll (`showScrollProgress`, `[data-scroll-progress="true"]`).
+- **`AmbientBackdrop`** ([AmbientBackdrop.tsx](file:///C:/Users/USER/Downloads/agent-pedagogique/apps/web/components/ui/AmbientBackdrop.tsx)) : fonds animés GPU (`aurora`, `dot-grid`, `combined`) utilisant `--wise-grid-dot` et `--wise-aurora-{a,b,c}` sans surcharge visuelle.
+- **`SpotlightCard`** ([SpotlightCard.tsx](file:///C:/Users/USER/Downloads/agent-pedagogique/apps/web/components/ui/SpotlightCard.tsx)) & **`TiltCard3D`** ([TiltCard3D.tsx](file:///C:/Users/USER/Downloads/agent-pedagogique/apps/web/components/ui/TiltCard3D.tsx)) : halo lumineux et inclinaison 3D CSS (`perspective(900px)`) suivis au pointeur via variables CSS (`--spot-x/y`, `--tilt-rx/ry`) sans re-rendu React.
+- **`ScrollReveal`** ([ScrollReveal.tsx](file:///C:/Users/USER/Downloads/agent-pedagogique/apps/web/components/ui/ScrollReveal.tsx)), **`BlurText`** ([BlurText.tsx](file:///C:/Users/USER/Downloads/agent-pedagogique/apps/web/components/ui/BlurText.tsx)) & **`AnimatedCounter`** ([AnimatedCounter.tsx](file:///C:/Users/USER/Downloads/agent-pedagogique/apps/web/components/ui/AnimatedCounter.tsx)) : révélation progressive au défilement (`IntersectionObserver`), entrée typographique mot-à-mot floutée avec option `.wise-shiny-text` et compteurs tabulaires animés.
+- **`ToneTab`** ([ToneTab.tsx](file:///C:/Users/USER/Downloads/agent-pedagogique/apps/web/components/ui/ToneTab.tsx)) : composant unifié multi-variantes (`sidebar`, `dock`, `pill`, `card`) animant en GPU tous les onglets intérieurs, filtres et dossiers (`LibraryAndViewer`, `StudyWorkspace`, `ActiveRecallStudio`, `StudySheetsView`, `CasVerifierPanel`, `FlashcardsFsrsView`, `TutorWorkspace`, `LiveWhiteboardPanel`, `InteractiveStemLab`) avec la palette 8 tons homogène (zéro dégradé violet).
+- **`BentoTile`** ([BentoTile.tsx](file:///C:/Users/USER/Downloads/agent-pedagogique/apps/web/components/ui/BentoTile.tsx)) : bloc chromatique élevé **Dark Mode Elevation** (`data-bento-tone`, inclinaison 3D `tilt3d`, reflet spéculaire `.wise-3d-glare`, étoile Sparkly optionnelle, flèche d'action circulaire `.wise-bento-action`) pilotant le Hub du tableau de bord ([DashboardWorkspace.tsx](file:///C:/Users/USER/Downloads/agent-pedagogique/apps/web/features/dashboard/DashboardWorkspace.tsx)).
+- **`Button` tactile** : props `motionFreq` et `confirmed` déclenchant `.wise-click-confirm` (`scale3d(0.97, 0.97, 1)`) et `.wise-success-pulse` avec anneau lumineux `--wise-success`.
+
+---
+
+## 5. Ergonomie Cognitive (Hick, Fitts & Point Focal Unique)
+
+- **Loi de Hick (réduction de charge décisionnelle)** :
+  - Sidebar regroupée en deux pôles clairs (`Étude`, `Profil & Pilotage`).
+  - Barre mobile inférieure limitée à 5 accès directs (`mobile-bottom-nav`, indicateur actif supérieur 4 px).
+  - Espace d'étude ([StudyWorkspace.tsx](file:///C:/Users/USER/Downloads/agent-pedagogique/apps/web/features/study/StudyWorkspace.tsx)) filtrable en 4 pôles (`Vue complète`, `Réviser`, `Structurer`, `Analyser`).
+- **Loi de Fitts (cibles larges et proches de l'action)** :
+  - Toutes les actions primaires et tactiles respectent `min-h-[44px]` à `min-h-[48px]` et sont ancrées immédiatement à côté des champs ou cartes concernés (`AuthView`, `TutorWorkspace`, `StudySheetsView`, `WeeklyScheduleView`).
+- **Point Focal Unique** :
+  - Un seul CTA principal (`variant="focal"` / `primary`) mis en avant par vue, les actions secondaires restant hiérarchiquement discrètes (`outline` / `ghost`).
+
+---
+
+## 6. Critères de Validation QA (`apps/web`)
+
+1. TypeScript strict (`npx tsc --noEmit`) : 0 erreur.
+2. ESLint (`npx eslint . --max-warnings=0`) : 0 avertissement, 0 erreur.
+3. Suite Vitest (`npx vitest run`) : 100 % verte, dont [wise-design-v3.test.tsx](file:///C:/Users/USER/Downloads/agent-pedagogique/apps/web/tests/wise-design-v3.test.tsx) et [design-v3-1-glass-motion.test.tsx](file:///C:/Users/USER/Downloads/agent-pedagogique/apps/web/tests/design-v3-1-glass-motion.test.tsx).
+4. Audit statique ([verify_frontend_static.mjs](file:///C:/Users/USER/Downloads/agent-pedagogique/scripts/verify_frontend_static.mjs)) + audit zéro hex dans `components/` et `features/`.
+5. Build Next.js de production (`npm run build`) : exit `0`.

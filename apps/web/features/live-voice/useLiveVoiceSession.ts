@@ -105,8 +105,34 @@ export function useLiveVoiceSession({
   const activeSourcesRef = useRef<Set<AudioBufferSourceNode>>(new Set());
   const mediaStreamRef = useRef<MediaStream | null>(null);
   const playQueueTimeRef = useRef<number>(0);
+  const mutedRef = useRef<boolean>(false);
+  mutedRef.current = muted;
   const onNavigateRef = useRef(onNavigatePdfPage);
   onNavigateRef.current = onNavigatePdfPage;
+
+  useEffect(() => {
+    const stream = mediaStreamRef.current;
+    if (stream) {
+      const tracks =
+        typeof stream.getAudioTracks === 'function'
+          ? stream.getAudioTracks()
+          : typeof stream.getTracks === 'function'
+            ? stream.getTracks()
+            : [];
+      tracks.forEach((track) => {
+        track.enabled = !muted;
+      });
+    }
+    if (muted) {
+      recognitionStoppedByUserRef.current = true;
+      try {
+        recognitionRef.current?.stop();
+      } catch {
+        // Ignore already-stopped recognition
+      }
+      setListening(false);
+    }
+  }, [muted]);
 
   const stopPlayback = useCallback(() => {
     if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
@@ -220,6 +246,16 @@ export function useLiveVoiceSession({
   }, []);
 
   const attachSilentMicMonitor = useCallback((stream: MediaStream) => {
+    const tracks =
+      typeof stream.getAudioTracks === 'function'
+        ? stream.getAudioTracks()
+        : typeof stream.getTracks === 'function'
+          ? stream.getTracks()
+          : [];
+    tracks.forEach((track) => {
+      track.enabled = !mutedRef.current;
+    });
+    mediaStreamRef.current = stream;
     if (typeof window === 'undefined') return;
     const win = window as WindowWithMedia;
     const AudioCtor = window.AudioContext || win.webkitAudioContext;
@@ -233,7 +269,6 @@ export function useLiveVoiceSession({
     zeroGain.gain.value = 0;
     source.connect(zeroGain);
     zeroGain.connect(ctx.destination);
-    mediaStreamRef.current = stream;
   }, []);
 
   const startCall = useCallback(async () => {
@@ -294,6 +329,10 @@ export function useLiveVoiceSession({
           const msg = JSON.parse(String(evt.data)) as {
             type?: string;
             text?: string;
+            replacement?: string;
+            reason?: string;
+            detail?: string;
+            message?: string;
             page?: number;
             page_number?: number;
             is_simulated?: boolean;
@@ -303,6 +342,52 @@ export function useLiveVoiceSession({
           };
           if (msg.type === 'interrupted') {
             stopPlayback();
+          } else if (msg.type === 'retract') {
+            stopPlayback();
+            if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+              window.speechSynthesis.cancel();
+            }
+            const replacement =
+              msg.replacement ||
+              msg.text ||
+              'Cette réponse vocale a été retirée par le contrôle de sécurité pédagogique.';
+            setTranscript((prev) => {
+              const lastAgentOffset = [...prev]
+                .reverse()
+                .findIndex((line) => line.speaker === 'agent');
+              if (lastAgentOffset === -1) {
+                return [
+                  ...prev,
+                  { id: `a-retract-${Date.now()}`, speaker: 'agent', text: replacement },
+                ];
+              }
+              const targetIdx = prev.length - 1 - lastAgentOffset;
+              return prev.map((line, idx) =>
+                idx === targetIdx ? { ...line, text: replacement } : line
+              );
+            });
+            setLiveCitations([]);
+            if (msg.reason || msg.detail) {
+              setError(msg.reason || msg.detail || null);
+            }
+          } else if (msg.type === 'session_expired') {
+            stopPlayback();
+            setError(
+              msg.detail ||
+                msg.message ||
+                msg.text ||
+                'Session vocale expirée. Veuillez relancer un appel vocal.'
+            );
+            cleanupMedia();
+            setCallState('ended');
+          } else if (msg.type === 'error') {
+            stopPlayback();
+            setError(
+              msg.detail ||
+                msg.message ||
+                msg.text ||
+                'Une erreur est survenue pendant la session vocale.'
+            );
           } else if (msg.type === 'nav_page' || msg.type === 'point_pdf_page') {
             const target = msg.page ?? msg.page_number;
             if (typeof target === 'number' && target >= 1) {
@@ -354,7 +439,7 @@ export function useLiveVoiceSession({
       setError(err instanceof Error ? err.message : "Impossible de démarrer l'appel live.");
       setCallState('idle');
     }
-  }, [courseId, mode, playPcm24kBase64, resourceId, session.access_token, session.user.active_org_id, speakBrowserFrench, stopPlayback, supportOnly]);
+  }, [cleanupMedia, courseId, mode, playPcm24kBase64, resourceId, session.access_token, session.user.active_org_id, speakBrowserFrench, stopPlayback, supportOnly]);
 
   const sendTranscriptTurn = useCallback(
     async (text: string) => {
@@ -375,6 +460,7 @@ export function useLiveVoiceSession({
           {
             method: 'POST',
             token: session.access_token,
+            orgId: session.user.active_org_id,
             body: JSON.stringify({ transcript: clean, mode }),
           }
         );
@@ -393,11 +479,14 @@ export function useLiveVoiceSession({
         setError(err instanceof Error ? err.message : "Erreur lors de l'envoi vocal.");
       }
     },
-    [liveSessionId, mode, session.access_token, speakBrowserFrench, stopPlayback]
+    [liveSessionId, mode, session.access_token, session.user.active_org_id, speakBrowserFrench, stopPlayback]
   );
 
   const startBrowserVoiceListening = useCallback(() => {
     if (typeof window === 'undefined') return;
+    if (mutedRef.current) {
+      setMuted(false);
+    }
     const win = window as WindowWithMedia;
     const SR = win.SpeechRecognition || win.webkitSpeechRecognition;
     if (!SR) {
@@ -464,10 +553,11 @@ export function useLiveVoiceSession({
       await apiFetch(`/live-voice/sessions/${liveSessionId}/end`, {
         method: 'POST',
         token: session.access_token,
+        orgId: session.user.active_org_id,
       }).catch(() => undefined);
     }
     setCallState('ended');
-  }, [cleanupMedia, liveSessionId, session.access_token]);
+  }, [cleanupMedia, liveSessionId, session.access_token, session.user.active_org_id]);
 
   return {
     callState,
